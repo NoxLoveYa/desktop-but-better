@@ -1615,3 +1615,28 @@ In `dbb-shell`: `apps/admin/` (`mod.rs` entry points `activate` and `minimize`, 
 per process, `route.rs` the pure routing, `state.rs` the helper's state, `worker.rs` the thread that starts the task and owns
 the connection), called from `apps/focus.rs`; `app/admin.rs` wires `apps.admin_windows`. In `dbb-settings`: `admin.rs` (the
 status lines) and the toggle in `os.rs` and `app/actions.rs`. In `dbb-config`: the `apps` section.
+
+
+## `dbb-trayhook` (2026-12-07)
+
+A tiny DLL that runs **inside explorer**: one `WH_CALLWNDPROC` procedure that `dbb-shell` hooks onto the thread of explorer's
+`Shell_TrayWnd` so every `Shell_NotifyIcon` call explorer receives is also reported to dbb (`shell-design.md` 6.5, the
+explorer observer). `crate-type = ["cdylib", "rlib"]`: the cdylib is `dbb_trayhook.dll` (shipped next to `dbb-shell.exe`, loaded
+from a copy named by its hash), the rlib gives `dbb-shell` the shared names. The one dependency is `windows`; `dbb-win` is a
+dev-dependency (a test compares the payload bound).
+
+```text
+crates/dbb-trayhook/
+  src/
+    lib.rs          OBSERVER_CLASS, OBSERVED_TRAY_CALL, HOOK_EXPORT; the hook procedure dbb_tray_hook: no allocation, no
+                    parsing, no panic path (lints deny unwrap, expect, indexing, arithmetic, panic)  (Windows)
+    filter.rs       what is reported: dwData 1, 1..=64 KiB with data, class Shell_TrayWnd                (pure)
+    tests.rs        the procedure on every path that must not report
+  build.rs          link args for the DLL: static CRT, /DEPENDENTLOADFLAG:0x800
+  tests/imports.rs  the built DLL imports KnownDLLs only (PE import table against the registry list) and exports the hook
+```
+
+In `dbb-shell`: `tray/host/observe/` (`mod.rs` the handle and the `hook`/`unhook` steps, `thread.rs` the observer thread, its
+message-only window and the report, `hook.rs` load/install/remove and the elevation check, `cache.rs` + `sha256.rs` the copy
+named by the content hash, `own.rs` our own forwards, `stamps.rs` the order of direct and reported calls, `plan.rs` when to
+install or follow explorer, `apply.rs` the host side), `tray/host/refusals.rs` (the windows that refuse `TaskbarCreated`).

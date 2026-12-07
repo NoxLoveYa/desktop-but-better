@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::explorer::{on_restart_timer, on_taskbar_created, raise_if_needed};
 use super::forward::{calls, forward, on_copydata, Payload};
+use super::observe;
 use super::{
     bump, end_session, guarded, hwnd_of, process_has_ended, with_state, Watch, HOST_HWND,
     MAX_WATCHES, ORDER_ARMED, RAISE_ARMED, SNAPSHOT_ARMED, TASKBAR_CREATED_MSG, TIMER_ORDER,
@@ -227,6 +228,11 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         policy::WM_COPYDATA => on_copydata(wp, lp),
+        // The observer queued calls explorer received (anyone can post this: it only makes us look at the queue).
+        observe::WM_APP_OBSERVED => {
+            observe::on_observed();
+            LRESULT(0)
+        }
         WM_APP_PROCESS_EXIT => {
             on_process_ended(wp.0 as u32);
             LRESULT(0)

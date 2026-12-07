@@ -7,15 +7,17 @@ use dbb_taskbar::os::windows::appbar_wire::WIRE_SIZE;
 use dbb_win::tray::payload::{self, Packet, NIF_ICON, NIM_ADD, NIM_MODIFY};
 use dbb_win::tray::policy;
 use dbb_win::tray::rect;
-use dbb_win::tray::table::Outcome;
+use dbb_win::tray::table::{key_of, Outcome};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    InSendMessageEx, IsWindow, PostMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    InSendMessageEx, IsWindow, PostMessageW, SendMessageTimeoutW, SendNotifyMessageW,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK,
 };
 
 use super::explorer::find_explorer_tray;
 use super::messages::{unwatch_process, watch_process};
+use super::observe;
 use super::taskbar_pos;
 use super::{
     bump, hwnd_of, pid_of, with_state, DW_DATA_APPBAR, DW_DATA_TRAY, FORWARD_TIMEOUT_MS,
@@ -166,6 +168,10 @@ pub(super) fn forward(msg: u32, wp: WPARAM, lp: LPARAM, payload: Payload) -> Opt
         }
     });
     let _depth = DepthGuard::enter();
+    // Explorer's hook reports this very call to the observer while we wait: it knows it by these bytes (`observe::own`).
+    let _own = (payload == Payload::Tray && msg == policy::WM_COPYDATA)
+        .then(|| observe::push_forward(lp))
+        .flatten();
     let flags = if mode.block {
         SMTO_ABORTIFHUNG | SMTO_BLOCK
     } else {
@@ -193,6 +199,8 @@ struct Call {
     dw: usize,
     size: usize,
     bytes: Vec<u8>,
+    /// The number the call took when it arrived (`observe::next_stamp`): what orders it against the calls explorer reported.
+    stamp: u64,
 }
 
 /// Copies what the call carries; `None`: no `COPYDATASTRUCT`.
@@ -201,6 +209,7 @@ fn read_call(lp: LPARAM) -> Option<Call> {
     if cds.is_null() {
         return None;
     }
+    let stamp = observe::next_stamp();
     // SAFETY: for `WM_COPYDATA` the system passes a valid `COPYDATASTRUCT` whose `lpData` addresses `cbData` readable bytes
     // for the duration of this call. The kind is read first; the size is capped before the slice is made, and only a tray
     // message is copied out.
@@ -222,6 +231,7 @@ fn read_call(lp: LPARAM) -> Option<Call> {
             dw: c.dwData,
             size,
             bytes,
+            stamp,
         })
     }
 }
@@ -232,6 +242,8 @@ fn understand(call: &Call) -> (Seen, bool) {
     if call.dw == DW_DATA_TRAY {
         return match payload::parse(&call.bytes) {
             Ok(p) => {
+                // A report of explorer's older than this call is stale (`observe::stamps`).
+                with_state(|s| s.stamps.note_direct(key_of(&p.nid), call.stamp));
                 let (handled, outcome) = handle_packet(&p);
                 (Seen::Tray(Box::new(p), outcome), handled)
             }
@@ -340,9 +352,14 @@ pub(super) fn tell_once(pid: u32, hwnd: isize) {
     if !go {
         return;
     }
-    // SAFETY: a post of a registered message to a window of the app; a window that went away fails harmlessly.
-    let posted = unsafe { PostMessageW(Some(hwnd_of(hwnd)), msg, WPARAM(0), LPARAM(0)) }.is_ok();
-    log::info!("tray host: TaskbarCreated posted to {hwnd:#x} of pid {pid} (icon taken without its add, once per process): {posted}");
+    // SAFETY: a notify message of a registered id to a window of the app; a window that went away fails harmlessly.
+    let sent = unsafe { SendNotifyMessageW(hwnd_of(hwnd), msg, WPARAM(0), LPARAM(0)) };
+    let result = match sent {
+        Ok(()) => "sent".to_owned(),
+        Err(e) if super::refusals::is_uipi_refusal(e.code()) => "refused by UIPI".to_owned(),
+        Err(e) => format!("not sent ({e})"),
+    };
+    log::info!("tray host: TaskbarCreated sent to {hwnd:#x} of pid {pid} (icon taken without its add, once per process): {result}");
 }
 
 /// What the app is told. A call on an icon we hold is answered `TRUE` by us: explorer, hidden and not the tray, says `FALSE`
@@ -357,7 +374,7 @@ pub(super) fn app_answer(held: bool, explorer: Option<LRESULT>) -> LRESULT {
     }
 }
 
-fn note_parse_error(why: &str, len: usize) {
+pub(super) fn note_parse_error(why: &str, len: usize) {
     with_state(|s| {
         s.parse_errors += 1;
         if s.parse_errors <= MAX_PARSE_LOGS {
@@ -368,28 +385,41 @@ fn note_parse_error(why: &str, len: usize) {
     });
 }
 
-/// The picture of a call that carries one (`NIF_ICON` of an add or a modify), read now while the app waits in its call.
-fn picture(p: &Packet) -> Option<Arc<Image>> {
+/// Whether a call carries a picture to read (`NIF_ICON` of an add or a modify, with a handle).
+pub(super) fn wants_icon(p: &Packet) -> bool {
     let n = &p.nid;
-    let wants_icon =
-        matches!(p.message, NIM_ADD | NIM_MODIFY) && n.flags & NIF_ICON != 0 && n.hicon != 0;
-    if !wants_icon {
+    matches!(p.message, NIM_ADD | NIM_MODIFY) && n.flags & NIF_ICON != 0 && n.hicon != 0
+}
+
+/// The picture of a call that carries one, read now while the app waits in its call (any thread may read it: an `HICON` is a
+/// handle of the session).
+pub(super) fn read_picture(p: &Packet) -> Option<Image> {
+    if !wants_icon(p) {
         return None;
     }
-    match icons::extract(n.hicon) {
-        Ok(img) => with_state(|s| s.cache.intern(img)),
+    match icons::extract(p.nid.hicon) {
+        Ok(img) => Some(img),
         Err(e) => {
-            log::debug!("tray host: icon {:#x} unreadable: {e}", n.hicon);
+            log::debug!("tray host: icon {:#x} unreadable: {e}", p.nid.hicon);
             None
         }
     }
 }
 
+fn picture(p: &Packet) -> Option<Arc<Image>> {
+    read_picture(p).and_then(|img| with_state(|s| s.cache.intern(img)))
+}
+
 /// Keeps what a call means: the picture, the table, the wait on the app's process. `true` when the call was one we hold; the
 /// outcome is what the table made of it.
 fn handle_packet(p: &Packet) -> (bool, Outcome) {
+    handle_packet_with(p, picture(p))
+}
+
+/// [`handle_packet`] with the picture already read (a call explorer reported: the observer read it).
+pub(super) fn handle_packet_with(p: &Packet, image: Option<Arc<Image>>) -> (bool, Outcome) {
     let pid = pid_of(p.nid.hwnd);
-    let applied = crate::tray::apply(p, picture(p), pid);
+    let applied = crate::tray::apply(p, image, pid);
     settled(pid, &applied);
     if let Outcome::VersionSet(v) = applied.outcome {
         log::info!(
@@ -412,7 +442,7 @@ fn handle_packet(p: &Packet) -> (bool, Outcome) {
 }
 
 /// What follows a change of the model: the UI is woken, the waits on the processes follow the icons.
-fn settled(pid: u32, applied: &Applied) {
+pub(super) fn settled(pid: u32, applied: &Applied) {
     if applied.changed {
         crate::msgs::post_tray();
     }

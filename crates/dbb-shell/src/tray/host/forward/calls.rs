@@ -107,6 +107,19 @@ pub(super) fn log_call(sender: u32, seen: &Seen, ours: Option<isize>, explorer: 
         );
     }
 }
+
+/// The line of a call explorer received and the observer reported (`observe`): the same facts as [`log_call`], and the same
+/// rate limits, with what the table made of it. Nothing was forwarded and no reply was given.
+pub(in crate::tray::host) fn log_observed(sender: u32, p: &Packet, outcome: Outcome) {
+    if allowed(sender, Kind::of_message(p.message)) {
+        log::info!(
+            "tray observed from {}: {} -> {outcome:?}",
+            who(sender),
+            trace::describe_packet(p)
+        );
+    }
+}
+
 /// A message other than `WM_COPYDATA` sent or posted to our window that is for the taskbar (the private range) or that
 /// nobody here understands: `forwarded` says whether explorer got it.
 pub(in crate::tray::host) fn log_message(msg: u32, wp: usize, lp: isize, forwarded: bool) {

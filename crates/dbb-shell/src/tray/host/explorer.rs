@@ -9,14 +9,15 @@ use windows::Win32::UI::Accessibility::{
     SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK, WINEVENTPROC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, GetDesktopWindow, PostMessageW,
-    RegisterWindowMessageW, SetTimer, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    EnumWindows, FindWindowW, GetClassNameW, GetDesktopWindow, RegisterWindowMessageW,
+    SendNotifyMessageW, SetTimer, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE,
 };
 
 use dbb_win::tray::trace::Kind;
 
 use super::forward::calls;
+use super::refusals::{is_uipi_refusal, Refusals};
 use super::settle;
 use super::steps::{
     broadcast_target, check_when, needs_raise, raise_verdict, window_target, CheckWhen,
@@ -268,18 +269,35 @@ pub(super) fn taskbar_created() -> u32 {
 }
 
 /// What one `TaskbarCreated` broadcast did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Posted {
-    /// Windows that were posted the message (each once).
+    /// Windows that were sent the message (each once).
     pub windows: u32,
     /// Raises of our window made between two posts because explorer's was found first.
     pub raises: u32,
+    /// Windows that refused it with `ERROR_ACCESS_DENIED` (UIPI: a process of a higher integrity level that did not open the
+    /// message with `ChangeWindowMessageFilterEx`).
+    pub refused: Refusals,
 }
 
-/// Posts `TaskbarCreated` once to every top-level window except those of the processes in `skip` and **explorer's taskbar
-/// windows** ([`taskbar_class`]): the taskbar answering the message by taking the top of the z-order put it above ours right
-/// after every broadcast, so the apps' re-adds went to it. Explorer's other windows (the ones that add the shell's own icons)
-/// are told. Not `HWND_BROADCAST`. `ours` (0: none, the last broadcast after our window is gone): before each post the
+impl Posted {
+    /// What the broadcast line adds about the windows that refused: empty when none did.
+    pub fn refusal_text(&self) -> String {
+        if self.refused.is_empty() {
+            String::new()
+        } else {
+            format!("; {}", self.refused.describe(super::forward::calls::who))
+        }
+    }
+}
+
+/// Sends `TaskbarCreated` once to every top-level window except those of the processes in `skip` and **explorer's taskbar
+/// windows** ([`taskbar_class`]), with `SendNotifyMessageW`: to a window of another thread it returns at once like a post,
+/// but the message is a *sent* one, which `GetMessage` and `PeekMessage` dispatch whatever filter the app's loop uses, before
+/// its posted messages; and it reports a refusal of UIPI (`ERROR_ACCESS_DENIED`), which a post left unseen
+/// ([`Posted::refused`]). Explorer's taskbar answering the message by taking the top of the z-order put it above ours right
+/// after every broadcast, so the apps' re-adds went to it; explorer's other windows (the ones that add the shell's own
+/// icons) are told. Not `HWND_BROADCAST`. `ours` (0: none, the last broadcast after our window is gone): before each post the
 /// lookup is checked and our window raised when another taskbar is first. `retry`: a repeat of a broadcast, which leaves out
 /// the processes that own an icon we hold ([`window_target`]). `None` when the message is not registered or the enumeration
 /// failed.
@@ -341,9 +359,15 @@ unsafe extern "system" fn post_to(h: HWND, lp: LPARAM) -> BOOL {
         raise_to_top(args.ours);
         args.posted.raises += 1;
     }
-    // SAFETY: a post of a registered message to a top-level window; a window that went away fails harmlessly.
-    if unsafe { PostMessageW(Some(h), args.msg, WPARAM(0), LPARAM(0)) }.is_ok() {
-        args.posted.windows += 1;
+    // SAFETY: a notify message of a registered id to a top-level window of another process (this one is in `skip`); a
+    // window that went away fails harmlessly.
+    match unsafe { SendNotifyMessageW(h, args.msg, WPARAM(0), LPARAM(0)) } {
+        Ok(()) => args.posted.windows += 1,
+        Err(e) if is_uipi_refusal(e.code()) => {
+            args.posted.refused.note(pid);
+            bump(|c| &c.uipi_refused);
+        }
+        Err(_) => {}
     }
     BOOL(1)
 }
@@ -387,8 +411,10 @@ pub(super) fn on_taskbar_created(h: HWND) -> LRESULT {
     })
     .unwrap_or(false);
     if real {
-        // The new explorer has its own pid: the reorder hook listens to it from now on.
+        // The new explorer has its own pid: the reorder hook listens to it from now on, and the observer's hook (which died with
+        // the old tray thread) goes on the new one, well before the apps are told again.
         follow_explorer();
+        super::observe::follow();
         if calls::allowed(0, Kind::Structural) {
             log::info!(
                 "tray host: explorer restarted (TaskbarCreated, taskbar window now {:#x}): raising the window, telling the apps again in {REBROADCAST_AFTER_RESTART_MS} ms",
@@ -414,6 +440,7 @@ pub(super) fn on_taskbar_created(h: HWND) -> LRESULT {
 pub(super) fn on_restart_timer() {
     // Explorer's window may not have existed yet at `TaskbarCreated`: look again (no-op when the hook already follows it).
     follow_explorer();
+    super::observe::follow();
     let Some(allowed) = with_state(|s| s.gate.allow(s.start.elapsed().as_millis() as u64)) else {
         return;
     };
