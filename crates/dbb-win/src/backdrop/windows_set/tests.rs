@@ -62,6 +62,18 @@ fn a_mirror_that_is_not_in_the_z_order_has_nothing_behind_it() {
 fn a_window_that_is_gone_has_no_rect_and_the_default_margin() {
     assert_eq!(window_rect(1), None);
     assert_eq!(frame_bounds(1), None);
+    let visible = Rect {
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 40,
+    };
+    assert!(!hides_region(1, &visible, None));
+    let screen = RegionScreen {
+        rect: visible,
+        dpi: 96,
+    };
+    assert!(!hides_region(1, &visible, Some(&screen)));
     assert_eq!(window_margin(1, true), shadow_margin(96));
     assert_eq!(window_margin(1, false), Margin::ZERO);
     assert_eq!(window_dpi(1), 0);

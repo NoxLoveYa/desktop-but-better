@@ -166,6 +166,55 @@ fn an_opaque_window_that_covers_the_region_culls_what_is_below() {
 }
 
 #[test]
+fn a_frame_based_cull_keeps_a_superset_of_the_rect_only_cull() {
+    let e = |h, l, t, rr, b| Entry(h, r(l, t, rr, b));
+    let visible = r(0, 0, 100, 40);
+    let list = || {
+        vec![
+            e(1, 0, 0, 500, 500),
+            e(2, -5, -5, 300, 300),
+            e(3, 10, 0, 60, 40),
+            e(4, 0, 0, 100, 40),
+        ]
+    };
+    let hwnds = |v: Vec<Entry>| v.into_iter().map(|e| e.0).collect::<Vec<_>>();
+    // Frames: the rect less a 7 px invisible border (window 2 then misses the region's top edge), rounded corners.
+    let frame_of = |h: isize| {
+        let b = list().into_iter().find(|x| x.0 == h).unwrap().1;
+        r(b.left + 7, b.top + 7, b.right - 7, b.bottom - 7)
+    };
+    let by_frame = |h: isize| frame_covers(frame_of(h), false, 16, &visible);
+    let all = hwnds(cull_occluded(list(), &visible, |_| true));
+    let kept = hwnds(cull_occluded(list(), &visible, by_frame));
+    assert!(all.iter().all(|h| kept.contains(h)), "{kept:?} vs {all:?}");
+    // Here no frame covers the region: nothing is culled at all.
+    assert_eq!(kept, vec![1, 2, 3, 4]);
+    // Frames equal to the rects, square: the same cut as the rect-only rule.
+    let rect_of = |h: isize| list().into_iter().find(|x| x.0 == h).unwrap().1;
+    let square = |h: isize| frame_covers(rect_of(h), true, 0, &visible);
+    assert_eq!(hwnds(cull_occluded(list(), &visible, square)), all);
+}
+
+#[test]
+fn negative_coordinates_cover_like_positive_ones() {
+    // A monitor left of the primary one: the bar is the top strip of it.
+    let bar = r(-2560, 0, 0, 40);
+    let frame = r(-2560, 0, 0, 1440);
+    assert!(frame_covers(frame, true, 0, &bar));
+    assert!(!frame_covers(frame, false, 16, &bar));
+}
+
+#[test]
+fn an_odd_small_frame_clamps_the_corner_to_half_its_shorter_side() {
+    let frame = r(0, 0, 21, 21);
+    // The corner is cut to 10: the centre pixel and a one pixel wide strip through it clear the corner squares.
+    assert!(frame_covers(frame, false, 16, &r(10, 10, 11, 11)));
+    assert!(frame_covers(frame, false, 16, &r(9, 10, 12, 11)));
+    // One pixel further in on both axes reaches a corner square.
+    assert!(!frame_covers(frame, false, 16, &r(9, 9, 12, 12)));
+}
+
+#[test]
 fn the_corner_square_scales_with_the_dpi() {
     assert_eq!(corner_size(96), 16);
     assert_eq!(corner_size(144), 24);

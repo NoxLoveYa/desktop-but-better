@@ -20,8 +20,10 @@ use ::windows::core::{w, PCWSTR};
 use ::windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::UI::Accessibility::HWINEVENTHOOK;
+#[cfg(debug_assertions)]
+use ::windows::Win32::UI::WindowsAndMessaging::KillTimer;
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, KillTimer, PostQuitMessage,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, CHILDID_SELF, MSGFLT_ALLOW, OBJID_WINDOW, WM_CLOSE,
     WM_DESTROY, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };

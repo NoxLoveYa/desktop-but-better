@@ -14,7 +14,7 @@ use windows::{
         Foundation::{LPARAM, RECT},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
-            Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST},
+            Gdi::HMONITOR,
         },
         UI::{
             HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
@@ -32,7 +32,7 @@ use super::{
     fidelity::{corner_size, cull_occluded, frame_covers, hwnd, is_opaque, HasRect, WindowFacts},
     geometry::{shadow_margin, Margin, Rect, Region},
 };
-use crate::monitor::{monitor_at, monitor_info};
+use crate::monitor::{monitor_at, MonitorInfo};
 
 /// A window behind the glass.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,49 +250,82 @@ pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Be
     entries.reverse();
     if rules.occlusion_cull {
         let animating = rules.animating;
-        let visible = visible_region(region);
+        let monitor = region_monitor(region);
+        let visible = visible_on(region, monitor.as_ref());
+        let screen = monitor.as_ref().map(region_screen);
         entries = cull_occluded(entries, &visible, |h| {
-            is_opaque(h) && !animating(h) && hides_region(h, &visible)
+            is_opaque(h) && !animating(h) && hides_region(h, &visible, screen.as_ref())
         });
     }
     Behind { entries, order }
 }
 
+/// The monitor a rebuild's region is on, read once: its rectangle (a window whose frame covers it is fullscreen) and its
+/// effective DPI (0 when the system does not say).
+struct RegionScreen {
+    rect: Rect,
+    dpi: u32,
+}
+
 /// True when window `h` hides all of `visible` with what it shows: its visible frame (not `GetWindowRect`, which
 /// holds the invisible resize border) covers it outside the rounded corners ([`frame_covers`]). A window whose frame DWM
-/// cannot say covers nothing. Maximised and fullscreen (frame covers its monitor) windows have square corners; the
-/// corner size follows the larger of the window's DPI and its monitor's.
-fn hides_region(h: isize, visible: &Rect) -> bool {
+/// cannot say, or whose frame does not cover `visible`, covers nothing (decided before any other OS call). Maximised and
+/// fullscreen (frame covers `screen`, the monitor `visible` is on) windows have square corners; the corner size
+/// follows the larger of the window's DPI and that monitor's.
+fn hides_region(h: isize, visible: &Rect, screen: Option<&RegionScreen>) -> bool {
     let Some(frame) = frame_bounds(h).filter(|f| f.width() > 0 && f.height() > 0) else {
         return false;
     };
-    // SAFETY: plain calls with a handle by value and live out pointers; a stale handle gives false / the nearest monitor.
-    let (zoomed, monitor) = unsafe {
-        (
-            IsZoomed(hwnd(h)).as_bool(),
-            MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST),
-        )
-    };
-    let fullscreen = monitor_info(monitor).is_some_and(|m| frame.covers(&Rect::of_monitor(&m)));
-    let (mut dx, mut dy) = (0u32, 0u32);
-    // SAFETY: as above.
-    let monitor_dpi = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) }
-        .map_or(0, |()| dx);
-    let dpi = window_dpi(h).max(monitor_dpi);
+    if !frame.covers(visible) {
+        return false;
+    }
+    // SAFETY: a plain call with a handle by value; a stale handle gives false.
+    let zoomed = unsafe { IsZoomed(hwnd(h)) }.as_bool();
+    let fullscreen = screen.is_some_and(|s| frame.covers(&s.rect));
+    let dpi = window_dpi(h).max(screen.map_or(0, |s| s.dpi));
     frame_covers(frame, zoomed || fullscreen, corner_size(dpi), visible)
 }
 
-/// The part of `region` that is on a monitor: what an opaque window has to cover to hide what is
-/// below it.
-pub fn visible_region(region: Region) -> Rect {
-    let clip = region.rect();
+/// The monitor that holds the centre of `region` (the nearest one when it is on none).
+fn region_monitor(region: Region) -> Option<MonitorInfo> {
     let (cx, cy) = (
         region.x + (region.w / 2) as i32,
         region.y + (region.h / 2) as i32,
     );
     monitor_at(cx, cy)
-        .and_then(|m| clip.intersect(&Rect::of_monitor(&m)))
+}
+
+/// The monitor's rectangle and effective DPI, for [`hides_region`].
+fn region_screen(m: &MonitorInfo) -> RegionScreen {
+    let (mut dx, mut dy) = (0u32, 0u32);
+    // SAFETY: a plain call with a handle by value and live out pointers; a stale handle fails and leaves 0.
+    let dpi = unsafe {
+        GetDpiForMonitor(
+            HMONITOR(m.handle as *mut c_void),
+            MDT_EFFECTIVE_DPI,
+            &mut dx,
+            &mut dy,
+        )
+    }
+    .map_or(0, |()| dx);
+    RegionScreen {
+        rect: Rect::of_monitor(m),
+        dpi,
+    }
+}
+
+/// The part of `region` that is on `monitor`; the whole region when it is on none.
+fn visible_on(region: Region, monitor: Option<&MonitorInfo>) -> Rect {
+    let clip = region.rect();
+    monitor
+        .and_then(|m| clip.intersect(&Rect::of_monitor(m)))
         .unwrap_or(clip)
+}
+
+/// The part of `region` that is on a monitor: what an opaque window has to cover to hide what is
+/// below it.
+pub fn visible_region(region: Region) -> Rect {
+    visible_on(region, region_monitor(region).as_ref())
 }
 
 #[cfg(test)]
