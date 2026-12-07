@@ -8,6 +8,32 @@ use std::{
 use super::*;
 use crate::fsid::id_of_path;
 
+#[test]
+fn network_redirector_devices_are_told_from_local_ones() {
+    for network in [
+        r"\Device\Mup\server\share\dbb-admin-helper.exe",
+        r"\Device\Mup",
+        r"\device\mup\server\share\x.exe",
+        r"\Device\LanmanRedirector\;Z:0\server\share\x.exe",
+        r"\Device\WebDavRedirector\host\x.exe",
+        r"\Device\MRxDAV\x.exe",
+        r"\Device\VBoxMiniRdr\;Z:\VBoxSvr\share\x.exe",
+    ] {
+        assert!(is_network_device(network), "{network}");
+    }
+    for local in [
+        r"\Device\HarddiskVolume3\Users\me\x.exe",
+        r"\Device\HarddiskVolume3\Mup\x.exe",
+        r"\Device\MupLike\x.exe",
+        r"\Device\VhdHardDisk{1}\x.exe",
+        r"C:\x.exe",
+        r"\Dev",
+        "",
+    ] {
+        assert!(!is_network_device(local), "{local}");
+    }
+}
+
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("dbb-source-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -36,7 +62,10 @@ fn a_device_path_becomes_a_global_root_path_and_nothing_else_does() {
 fn the_running_file_is_opened_and_copied_from_the_handle() {
     let source = open_running_image().expect("the running image");
     let exe = std::env::current_exe().unwrap();
-    assert_eq!(id_of_path(exe.to_str().unwrap()), Some(source.id));
+    assert_eq!(
+        id_of_path(exe.to_str().unwrap()),
+        id_of_handle(source.file.as_raw_handle())
+    );
     assert_eq!(
         id_of_path(source.dir.to_str().unwrap()),
         id_of_path(exe.parent().unwrap().to_str().unwrap())

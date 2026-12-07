@@ -8,14 +8,17 @@ use windows::{
     Win32::{
         Foundation::{LocalFree, ERROR_SUCCESS, HLOCAL},
         Security::{
-            Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT},
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
+                SetNamedSecurityInfoW, SE_FILE_OBJECT,
+            },
             GetAce, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION,
             OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
         },
     },
 };
 
-use crate::trust::{ace_problem, owner_problem};
+use crate::trust::{ace_problem, owner_problem, ADMINISTRATORS_SID};
 
 /// The smallest `ACCESS_ALLOWED_ACE`: header, mask and a SID of one sub-authority (8 + 12 bytes).
 const MIN_ALLOWED_ACE: u16 = 20;
@@ -70,6 +73,41 @@ unsafe fn first_problem(owner: PSID, dacl: *const ACL) -> Option<String> {
         }
     }
     None
+}
+
+/// Makes the Administrators group the owner of `path`. A token whose default owner is the user (a policy setting) would
+/// leave a folder it creates owned by the user, who could then rewrite its DACL: the owner is set explicitly, before
+/// [`check`] judges the folder. The caller does this only for a folder it created itself, never for one that was already
+/// there.
+pub fn set_owner_administrators(path: &Path) -> Result<(), String> {
+    let name = HSTRING::from(path.as_os_str());
+    let mut sid = PSID::default();
+    // SAFETY: the string is a constant; the SID is freed below after the call that uses it.
+    unsafe { ConvertStringSidToSidW(&HSTRING::from(ADMINISTRATORS_SID), &mut sid) }
+        .map_err(|e| format!("the Administrators group could not be named: {e}"))?;
+    // SAFETY: `name` outlives the call; `sid` is a live SID.
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            &name,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(sid),
+            None,
+            None,
+            None,
+        )
+    };
+    // SAFETY: allocated by `ConvertStringSidToSidW` and not used again.
+    let _ = unsafe { LocalFree(Some(HLOCAL(sid.0))) };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: its owner could not be set ({})",
+            path.display(),
+            status.0
+        ))
+    }
 }
 
 /// `Ok` when only SYSTEM, Administrators and TrustedInstaller own `path` and may write, delete or re-permission it;

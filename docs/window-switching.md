@@ -395,22 +395,41 @@ succeeded (a cancelled prompt leaves the switch as it was). The elevated run:
   admin rights. What is copied is **the running file itself, not a path**: the elevated run starts from the folder of
   `dbb-settings.exe`, which the user can write, and Windows lets a running file be renamed, so a copy by path (`current_exe`
   keeps the starting path) after the prompt would carry whatever program was put at that path into Program Files. Instead
-  the run reads the name the system has mapped as its image (`GetMappedFileNameW` on the image base follows a rename), opens
-  that file for reading **without** `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE` (from then on it cannot be written, renamed
-  or deleted), reads the mapped name again, opens the file at it and requires the same volume serial and file index as the
-  open handle and the same name from `GetFinalPathNameByHandleW`, and copies by reading from the handle (to a new file,
-  then a rename). A swap after the user approved the prompt therefore no longer works. **What this does not cover: code of the
-  same user that swapped the file before the user approved the prompt.** The prompt names `dbb-admin-helper.exe` and the
-  file is not signed, so Windows shows "Unknown publisher" and the user cannot tell the copy from a replaced one; only code
-  signing (a certificate this project does not have) would close that. The helper also calls `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` as the
-  first statement of `main` and is linked with `/DEPENDENTLOADFLAG:0x800`, so a DLL planted next to the file is never
-  loaded by name;
+  the run reads the name the system has mapped as its image (`K32GetMappedFileNameW` on the image base follows a rename),
+  opens that file for reading **without** `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE` (from then on it cannot be written,
+  renamed or deleted), reads the mapped name again, opens the file at it and requires the same volume serial and 128-bit
+  file ID (`FileIdInfo`; the 64-bit index only where the file system has no `FileIdInfo`) as the open handle and the same
+  name from `GetFinalPathNameByHandleW`, and copies by reading from the handle (to a new file, then a rename). A swap after
+  the user approved the prompt therefore no longer works. A file on a network redirector (`\Device\Mup`,
+  `\Device\LanmanRedirector`, `\Device\WebDavRedirector`, and the handle's own `FileRemoteProtocolInfo` answer) is refused
+  with exit code 10: its server can change the bytes under any lock. Every open the elevated run makes of a path the user
+  controls (the running file, the file ID and canonical-name opens, `dbb-shell.exe` next to it) carries
+  `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`, so no server behind such a path can impersonate the elevated token.
+  **What this does not cover: code of the same user that swapped the file before the user approved the prompt.** The prompt
+  names `dbb-admin-helper.exe` and the file is not signed, so Windows shows "Unknown publisher" and the user cannot tell the
+  copy from a replaced one; only code signing (a certificate this project does not have) would close that.
+  **Static imports are KnownDLLs only.** The exe starts from a folder the user can write, and for a DLL that is not a
+  KnownDLL the loader looks in the exe's own folder first: a `VCRUNTIME140.dll` or `psapi.dll` planted there would run
+  elevated before any of our code. Whether `/DEPENDENTLOADFLAG` covers an exe's own static imports is not something to rely
+  on, and `SetDefaultDllDirectories` runs too late for them. So the question is removed instead: the C runtime is linked
+  statically for this binary only (`crates/dbb-admin-helper/build.rs`: `/NODEFAULTLIB` for `msvcrt`, `vcruntime`, `ucrt`;
+  `/DEFAULTLIB` for `libcmt`, `libvcruntime`, `libucrt`; no change to other crates or `.cargo/config.toml`), and the code
+  calls `K32GetMappedFileNameW` from `kernel32` instead of `GetMappedFileNameW` from `psapi.dll`. The exe imports only
+  KnownDLLs (`user32`, `advapi32`, `shell32`, `combase`, `oleaut32`), `kernel32`, `ntdll` and the `api-ms-win-core-*` API
+  sets (resolved by the loader's own schema to System32, never to a folder). `tests/imports.rs` parses the built exe's import
+  table and fails when any other DLL appears, reading the machine's KnownDLLs list from
+  `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs` at test time; `cargo test --release -p dbb-admin-helper
+  --test imports` checks the release exe. As defence in depth the helper still calls
+  `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` as the first statement of `main` and is linked with
+  `/DEPENDENTLOADFLAG:0x800`, so a DLL loaded later by name is never taken from the file's folder either;
 - checks the permissions before and after: the install folder (after it is created or found) and the installed file
   (after the rename) must be owned by SYSTEM, Administrators or TrustedInstaller, and none of write, append, delete,
   delete-child, `WRITE_DAC` or `WRITE_OWNER` may be granted to anyone else (`trust::ace_problem`; a deny entry only narrows;
   an entry type that cannot be read is refused; a `CREATOR OWNER` entry flagged inherit-only is accepted: it does not apply
   to the folder, and in a file created in it it turns into an entry for that file's owner, which the check of the installed
-  file covers). Otherwise the run ends with exit code 9, removes the task and the installed file (an older task would still
+  file covers). A folder the run creates itself gets the Administrators group as owner explicitly before the check (the
+  token's default owner may be the user); a folder that was there before is never re-owned, only judged. Otherwise the run
+  ends with exit code 9, removes the task and the installed file (an older task would still
   run a file others can change), and the settings window says the folder's permissions are the problem;
 - writes the task definition into that same folder (never `%TEMP%`: the file is read by an elevated process), creates the
   Task Scheduler task `desktop-but-better admin helper` from it (`schtasks /Create /XML`) and deletes the file: one user (the

@@ -68,6 +68,50 @@ fn the_identity_ignores_how_the_path_is_spelled() {
 }
 
 #[test]
+fn the_identity_is_the_128_bit_file_id_when_the_file_system_has_one() {
+    let dir = scratch("wide");
+    let f = dir.join("f.exe");
+    fs::write(&f, b"x").unwrap();
+    let file = open_for_attributes(f.to_str().unwrap()).expect("open");
+    let handle = file.as_raw_handle();
+    let narrow = id_narrow(handle).expect("narrow id");
+    // NTFS (the temp folder's usual file system) has FileIdInfo; a file system without it falls back to the narrow form.
+    match id_wide(handle) {
+        Some(wide) => {
+            assert_eq!(id_of_handle(handle), Some(wide));
+            assert_eq!(wide.index & u128::from(u64::MAX), narrow.index);
+        }
+        None => assert_eq!(id_of_handle(handle), Some(narrow)),
+    }
+    assert!(!is_remote(&file), "a temp file is local");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_canonical_path_comes_from_an_opened_handle() {
+    let dir = scratch("canon");
+    let f = dir.join("Canon.exe");
+    fs::write(&f, b"x").unwrap();
+    let lower = f.to_str().unwrap().to_lowercase();
+    let canonical = canonical_path(&lower).expect("canonical");
+    assert!(canonical.starts_with(r"\\?\"), "{canonical}");
+    assert!(
+        canonical.ends_with(r"\Canon.exe"),
+        "case as stored: {canonical}"
+    );
+    assert_eq!(canonical_path(r"C:\no\such\Dir\x.exe"), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_open_of_a_user_path_asks_for_identification_level() {
+    assert_eq!(
+        SAFE_OPEN_FLAGS & (SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0),
+        SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0
+    );
+}
+
+#[test]
 fn a_file_that_cannot_be_opened_falls_back_to_the_text() {
     let (a, b) = (r"C:\no\such\Dir\x.exe", r"c:\NO\such\dir\X.EXE");
     assert_eq!(id_of_path(a), None);

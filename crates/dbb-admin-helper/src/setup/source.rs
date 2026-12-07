@@ -3,12 +3,14 @@
 //! `std::env::current_exe` (`GetModuleFileNameW`) keeps returning the path the process started from. That folder is the
 //! user's: after the UAC prompt, code of the same user can rename the running file (Windows allows it) and put its own
 //! program at the old path, and a copy by path would carry that program into `%ProgramFiles%` and run it elevated.
-//! `GetMappedFileNameW` on the image base follows the rename and names the file that is really running. This opens that
+//! `K32GetMappedFileNameW` on the image base follows the rename and names the file that is really running. This opens that
 //! file for reading without `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE`, so from the moment it is open nobody can write,
-//! rename or delete it, and checks that the open file is the running one:
+//! rename or delete it, and checks that the open file is the running one. A file on a network redirector (`\Device\Mup`,
+//! ...: [`is_network_device`], and the handle's own answer, [`is_remote`]) is refused first: its server can change it under
+//! any lock.
 //!
-//! 1. the mapped name is read again after the open, and the file at that name is opened for its attributes: its file index
-//!    and volume serial (`GetFileInformationByHandle`) must equal the open handle's;
+//! 1. the mapped name is read again after the open, and the file at that name is opened for its attributes: its file ID
+//!    and volume serial ([`crate::fsid::FileId`]) must equal the open handle's;
 //! 2. the name that file reports for itself (`GetFinalPathNameByHandleW`) must equal the open handle's own: a swap between
 //!    the first read and the open leaves the two apart.
 //!
@@ -26,19 +28,17 @@ use std::{
 use windows::{
     core::PCWSTR,
     Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{
-            GetFinalPathNameByHandleW, FILE_SHARE_READ, GETFINALPATHNAMEBYHANDLE_FLAGS,
-            VOLUME_NAME_DOS, VOLUME_NAME_NT,
-        },
+        Storage::FileSystem::{FILE_SHARE_READ, VOLUME_NAME_DOS, VOLUME_NAME_NT},
         System::{
-            LibraryLoader::GetModuleHandleW, ProcessStatus::GetMappedFileNameW,
+            LibraryLoader::GetModuleHandleW, ProcessStatus::K32GetMappedFileNameW,
             Threading::GetCurrentProcess,
         },
     },
 };
 
-use crate::fsid::{id_of_handle, open_for_attributes, same_path_text, FileId};
+use crate::fsid::{
+    final_path, id_of_handle, is_remote, open_for_attributes, same_path_text, SAFE_OPEN_FLAGS,
+};
 
 /// A device path as the system names a mapped file (`\Device\HarddiskVolume3\dir\file.exe`) as a path `CreateFileW` opens:
 /// the global root of the object namespace, `\\?\GLOBALROOT\Device\...`. `None` for anything else. Pure.
@@ -47,45 +47,72 @@ pub fn device_path_to_win32(nt: &str) -> Option<String> {
         .then(|| format!(r"\\?\GLOBALROOT{nt}"))
 }
 
+/// The devices that are network redirectors: a file behind one can be swapped by the server at any time, and its identity
+/// and lock mean nothing.
+const NETWORK_DEVICES: [&str; 7] = [
+    "Mup",
+    "LanmanRedirector",
+    "WebDavRedirector",
+    "MRxDAV",
+    "MRxSmb",
+    "VBoxMiniRdr",
+    "vmhgfs",
+];
+
+/// Whether the device path `nt` (`\Device\Mup\server\share\x.exe`) is on a network redirector. The device name is the
+/// segment after `\Device\`, compared without regard to case. Pure.
+pub fn is_network_device(nt: &str) -> bool {
+    let Some(rest) = nt
+        .get(..8)
+        .filter(|p| p.eq_ignore_ascii_case(r"\Device\"))
+        .map(|_| &nt[8..])
+    else {
+        return false;
+    };
+    let device = rest.split('\\').next().unwrap_or("");
+    NETWORK_DEVICES
+        .iter()
+        .any(|d| device.eq_ignore_ascii_case(d))
+}
+
 /// The running helper, open and checked.
 pub struct Source {
     file: File,
-    /// The id of the file (volume serial and index).
-    pub id: FileId,
     /// The folder the file is in, as `\\?\C:\...`: where `dbb-shell.exe` is looked for.
     pub dir: PathBuf,
 }
 
-/// The name (`\Device\...`) of the file mapped as this process's image.
+/// The name (`\Device\...`) of the file mapped as this process's image. Read through `kernel32` (`K32GetMappedFileNameW`),
+/// not `psapi.dll`: the exe imports KnownDLLs only (build.rs).
 fn mapped_image_name() -> Option<String> {
     let mut buf = vec![0u16; 4096];
     // SAFETY: plain calls; `buf` is a live buffer of the length passed. The module handle of `None` is the image base.
     let n = unsafe {
         let base = GetModuleHandleW(PCWSTR::null()).ok()?;
-        GetMappedFileNameW(GetCurrentProcess(), base.0 as *const c_void, &mut buf)
+        K32GetMappedFileNameW(GetCurrentProcess(), base.0 as *const c_void, &mut buf)
     } as usize;
     (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
 }
 
-/// The name of the file behind `file` in the form `flags` asks for.
-fn final_path(file: &File, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Option<String> {
-    let mut buf = vec![0u16; 4096];
-    // SAFETY: the handle is valid while `file` lives; `buf` is a live buffer.
-    let n = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut buf, flags) }
-        as usize;
-    (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
-}
-
-/// Opens the running helper's own file, locked against write, rename and delete, and proves it is that file.
+/// Opens the running helper's own file, locked against write, rename and delete, and proves it is that file. A file on a
+/// network location is refused.
 pub fn open_running_image() -> Result<Source, String> {
     const NOT_FOUND: &str = "the running helper's file could not be found";
+    const NETWORK: &str = "the running helper's file is on a network location";
     let first = mapped_image_name().ok_or(NOT_FOUND)?;
+    if is_network_device(&first) {
+        return Err(NETWORK.into());
+    }
     let path = device_path_to_win32(&first).ok_or(NOT_FOUND)?;
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
+        .custom_flags(SAFE_OPEN_FLAGS)
         .open(&path)
         .map_err(|e| format!("the running helper's file could not be opened: {e}"))?;
+    if is_remote(&file) {
+        return Err(NETWORK.into());
+    }
     // From here the open file cannot be renamed or deleted. Is it still the running one? The mapped name is read again
     // and the file at it opened: it must be this very file (same identity, same name as the handle itself reports; the
     // mapped name may spell a folder in its 8.3 form, so the name is compared after the system expanded it).
@@ -103,7 +130,7 @@ pub fn open_running_image() -> Result<Source, String> {
     }
     let dos = final_path(&file, VOLUME_NAME_DOS).ok_or(NOT_FOUND)?;
     let dir = Path::new(&dos).parent().ok_or(NOT_FOUND)?.to_path_buf();
-    Ok(Source { file, id, dir })
+    Ok(Source { file, dir })
 }
 
 impl Source {

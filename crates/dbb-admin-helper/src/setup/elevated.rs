@@ -16,7 +16,7 @@ use super::{
     source::{open_running_image, Source},
     system_dir, task_xml,
 };
-use crate::{fsid::id_of_path, names, registration::Registration, state::exit, winproc};
+use crate::{fsid::canonical_path, names, registration::Registration, state::exit, winproc};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -74,24 +74,32 @@ impl From<io::Error> for CopyError {
     }
 }
 
+/// Makes sure the install folder exists. A folder made here gets the Administrators group as its owner at once (the owner
+/// can rewrite the DACL, and the token's default owner may be the user); a folder that was there before is left as it is,
+/// and [`acl::check`] judges it.
+fn make_dir(dir: &Path) -> Result<(), CopyError> {
+    match std::fs::create_dir(dir) {
+        Ok(()) => acl::set_owner_administrators(dir).map_err(|_| CopyError::Unsafe),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Copies the running file into the install folder, after checking the folder, and checks the installed file. The folder
 /// keeps its inherited permissions (administrators write there); a folder that was there before, or whose inheritance gave
-/// somebody else a write right, is refused.
+/// somebody else a write right, is refused. The install runs from the settings window's folder, never from the installed
+/// file, so the copy always happens.
 fn install_copy(source: &Source, dir: &Path) -> Result<PathBuf, CopyError> {
-    std::fs::create_dir_all(dir)?;
+    make_dir(dir)?;
     acl::check(dir).map_err(|_| CopyError::Unsafe)?;
     let dest = dir.join(names::HELPER_EXE);
-    // Started from the installed file already (the task's own): nothing to copy.
-    let already = id_of_path(&dest.to_string_lossy()).is_some_and(|id| id == source.id);
-    if !already {
-        let staged = dir.join(names::STAGED_EXE);
-        match std::fs::remove_file(&staged) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
-        source.copy_to(&staged)?;
-        retry_a_while(|| std::fs::rename(&staged, &dest))?;
+    let staged = dir.join(names::STAGED_EXE);
+    match std::fs::remove_file(&staged) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
     }
+    source.copy_to(&staged)?;
+    retry_a_while(|| std::fs::rename(&staged, &dest))?;
     acl::check(&dest).map_err(|_| CopyError::Unsafe)?;
     Ok(dest)
 }
@@ -144,8 +152,9 @@ pub fn install(sid: &str) -> i32 {
     let Ok(source) = open_running_image() else {
         return exit::SOURCE_CHANGED;
     };
-    // The one client the helper will serve: the `dbb-shell.exe` that ships next to this file.
-    let Ok(client) = source.dir.join(names::CLIENT_EXE).canonicalize() else {
+    // The one client the helper will serve: the `dbb-shell.exe` that ships next to this file, named by an identification-
+    // level open (the folder is the user's).
+    let Some(client) = canonical_path(&source.dir.join(names::CLIENT_EXE).to_string_lossy()) else {
         return exit::NO_CLIENT;
     };
     end_task();
@@ -165,7 +174,7 @@ pub fn install(sid: &str) -> i32 {
         return exit::TASK_FAILED;
     }
     let registration = Registration {
-        client_image: client.to_string_lossy().into_owned(),
+        client_image: client,
         sid: sid.to_string(),
     };
     let written = registration

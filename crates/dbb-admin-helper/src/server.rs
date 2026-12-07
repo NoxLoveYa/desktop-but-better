@@ -7,7 +7,7 @@
 //!   compared by file identity); a
 //!   refused one gets one [`Status::Rejected`] reply with the reason and is disconnected, and the helper waits for the next;
 //! - once a client is accepted the helper lives and dies with it: it waits on the client's process handle and on the pipe,
-//!   and returns when either ends ([`Exit`]). Nothing polls: the wait is one kernel wait on three handles.
+//!   and returns when either ends ([`Exit`]). Nothing polls: the wait is one kernel wait on two handles.
 
 use std::time::{Duration, Instant};
 

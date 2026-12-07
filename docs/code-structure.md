@@ -1596,11 +1596,19 @@ crates/dbb-admin-helper/
     pipe.rs           overlapped read and write on a message pipe, cancel on timeout            (Windows)
     server.rs         the helper's pipe: DACL for one SID, first instance, client check, serve until the client ends (Windows)
     client.rs         dbb-shell's pipe: connect (SECURITY_IDENTIFICATION, server image check, handshake), call (Windows)
+    trust.rs          who may change what the helper runs: trusted SIDs, the verdict on one ACE or owner   (pure)
+    fsid.rs           file identity (128-bit file ID, volume serial), the SQOS-flagged open of a user path,
+                      canonical path, remote-file test                                          (Windows)
     setup/            install_dir, status, the UAC request (request.rs), the elevated install and removal (elevated.rs),
                       the task XML (xml.rs)                                                     (Windows)
+      source.rs       the running exe opened by its mapped image name, locked and proven, network
+                      redirectors refused (exit 10)                                             (Windows)
+      acl.rs          owner and DACL walk of the install folder and file, set-owner to Administrators (Windows)
     winproc.rs        owned handle, image path and session of a process, the user's SID         (Windows)
     main.rs, run.rs   the program: the three modes as exit codes
     ops.rs            the three commands on a window (the helper's handler)
+  build.rs            link args for the exe: static CRT, /DEPENDENTLOADFLAG:0x800
+  tests/imports.rs    the built exe imports KnownDLLs only (PE import table against the registry list)
 ```
 
 In `dbb-shell`: `apps/admin/` (`mod.rs` entry points `activate` and `minimize`, `elevation.rs` the integrity read and its cache
