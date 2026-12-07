@@ -112,9 +112,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if !dwell {
                         post(hwnd, Event::Enter);
                     }
-                } else if flags & (MOVES | MOVE_PENDING) == MOVES {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, flags | MOVE_PENDING);
-                    post(hwnd, Event::Move);
+                } else {
+                    let next = after_move(flags, || post(hwnd, Event::Move));
+                    if next != flags {
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, next);
+                    }
                 }
             }
             LRESULT(0)
@@ -153,9 +155,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-fn post(hwnd: HWND, event: Event) {
-    crate::msgs::post(wm::TRIGGER, hwnd.0 as usize, event as isize);
+/// `false` when the message was not posted.
+fn post(hwnd: HWND, event: Event) -> bool {
+    crate::msgs::post(wm::TRIGGER, hwnd.0 as usize, event as isize)
 }
+
+/// The user data after a move of a visit that is already entered: the move is posted (`post` says whether it was) only with
+/// [`MOVES`] set and no move in flight, and then [`MOVE_PENDING`] is set; a post that failed leaves the flags as they were,
+/// so the next move tries again.
+fn after_move(flags: isize, post: impl FnOnce() -> bool) -> isize {
+    if flags & (MOVES | MOVE_PENDING) == MOVES && post() {
+        flags | MOVE_PENDING
+    } else {
+        flags
+    }
+}
+
+/// The user data once the posted move was received.
+fn after_take(flags: isize) -> isize {
+    flags & !MOVE_PENDING
+}
+
+#[cfg(test)]
+mod tests;
 
 /// The trigger window of one dock. Hidden until [`Trigger::place`].
 pub struct Trigger {
@@ -348,7 +370,7 @@ impl Trigger {
         // SAFETY: plain calls on our own window.
         unsafe {
             let flags = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA);
-            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, flags & !MOVE_PENDING);
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, after_take(flags));
         }
     }
 

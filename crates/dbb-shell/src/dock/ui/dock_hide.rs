@@ -57,12 +57,16 @@ impl DockUi {
             owned = true;
             if event == Event::Move {
                 t.take_move();
+                // A slide reads the cursor every frame already.
+                if v.is_sliding() {
+                    return;
+                }
             } else {
                 v.trigger_over = event == Event::Enter;
             }
             // The cursor passed between the trigger and the dock: the dock hears it from the system, not from a
             // message of its own window (see `View::sync_cursor`). Before `sync_over`, so the rule sees both at once.
-            v.sync_cursor(sh, b, event == Event::Move);
+            v.sync_cursor(sh, b, Some(event));
             v.sync_over(b);
             if let (Event::Enter, Some(m)) = (event, v.ah.filter(autohide::Machine::is_hidden)) {
                 autohide::notes::refused(

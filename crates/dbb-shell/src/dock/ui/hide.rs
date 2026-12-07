@@ -10,7 +10,7 @@ use crate::bar::Rect;
 use crate::dock::autohide::{self, notes, Machine, Phase};
 use crate::dock::dodge;
 use crate::dock::input::{Kind, Mouse};
-use crate::dock::trigger::Trigger;
+use crate::dock::trigger::{Event, Trigger};
 
 impl View {
     /// The rule of a dock switched into the mode: new (no window placed yet) it starts hidden; one on the screen is shown
@@ -276,9 +276,16 @@ impl View {
     ///
     /// The magnification that starts here is eased in by the slide (`magnify::reveal_strength`), so a hover that begins
     /// on a rising dock grows with it instead of snapping on at full size. A hover faked on a settled dock tracks the leave
-    /// of the input window ([`View::arm_leave_if_inside`]). `moved`: the trigger saw the cursor move while the dock is up
-    /// ([`View::cursor_moved`]): a hover that stays on follows the cursor too, along the strip under the glass.
-    pub(super) fn sync_cursor(&mut self, sh: &mut Shared, bar: &mut BarWindow, moved: bool) {
+    /// of the input window ([`View::arm_leave_if_inside`]). `from`: what the trigger said (`None`: a frame of the slide).
+    /// An enter or a move: a hover that stays on follows the cursor too, along the strip under the glass
+    /// ([`View::cursor_moved`]). A leave: the hover ends when something else than the trigger or the dock's window lies
+    /// under the cursor ([`View::covered_leave`]).
+    pub(super) fn sync_cursor(
+        &mut self,
+        sh: &mut Shared,
+        bar: &mut BarWindow,
+        from: Option<Event>,
+    ) {
         if self.ah.is_none() || self.is_hidden() || self.drag.is_some() {
             return;
         }
@@ -286,14 +293,24 @@ impl View {
             return;
         };
         let window = bar.glass().rect();
-        let event = if moved {
-            self.cursor_moved(window, cursor)
-        } else {
-            self.cursor_event(window, cursor)
+        let event = match from {
+            Some(Event::Enter | Event::Move) => self.cursor_moved(window, cursor),
+            Some(Event::Leave) => self.cursor_event(window, cursor).or_else(|| {
+                // Read only for a hover that is on.
+                if !self.state.inside {
+                    return None;
+                }
+                self.covered_leave(dbb_win::window::window_from_point(cursor.0, cursor.1))
+            }),
+            None => self.cursor_event(window, cursor),
         };
         if let Some(m) = event {
+            let was_inside = self.state.inside;
             self.on_mouse(sh, bar, m);
-            self.arm_leave_if_inside(bar);
+            // Only the event that turns the hover on starts a leave tracking.
+            if !was_inside {
+                self.arm_leave_if_inside(bar);
+            }
         }
     }
 

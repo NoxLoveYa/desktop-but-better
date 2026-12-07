@@ -294,3 +294,67 @@ fn the_trigger_posts_moves_while_the_dock_is_up_and_the_event_decodes() {
     }
     assert_eq!(Event::from_lparam(7), Event::Leave);
 }
+
+#[test]
+fn below_the_window_the_strip_is_the_columns_of_the_band_not_the_magnified_ones() {
+    let mut v = view_with(shown());
+    v.settings.bottom_gap_px = 12;
+    v.settings.reveal_zone_px = 8;
+    v.geom = Some(geometry(&v.settings, 96, &v.kinds, 2542.0));
+    let w = window_of(&v);
+    let band = v.trigger_zone().unwrap().bounds;
+    let p = crate::dock::piece(&v.geom.unwrap().metrics).rect;
+    // The icons are raised and magnified: the hover columns are wider than the band's.
+    v.hover_bounds = Some((p.left - 300, p.top - 40, p.right + 300, p.bottom));
+    v.state.inside = true;
+    let last = v.monitor.bottom - 1;
+    assert!(w.bottom < last && band.top <= w.bottom, "a joined band");
+    assert!(band.right + 1 < w.left + p.right + 300 && band.left - 1 > w.left + p.left - 300);
+    // The window's own rows have the magnified columns (the input window reports them).
+    assert!(v.hover_holds(w, band.right + 1, w.bottom - 1));
+    // Under the window only the band's columns have a reporter: elsewhere nobody would tell the dock the cursor left.
+    for x in [band.right + 1, band.left - 1] {
+        assert!(!v.hover_holds(w, x, last), "x = {x}");
+        assert_eq!(
+            v.cursor_event(w, (x, last)).map(|m| m.kind),
+            Some(Btn::Leave)
+        );
+    }
+    for x in [band.right - 1, band.left, (band.left + band.right) / 2] {
+        assert!(v.hover_holds(w, x, last), "x = {x}");
+    }
+}
+
+#[test]
+fn the_trigger_leave_ends_the_hover_when_something_else_lies_under_the_cursor() {
+    let mut v = view_with(shown());
+    let foreign = v.input_hwnd as isize + 1;
+    v.state.inside = true;
+    // The input window is what is there (the cursor went on to the glass): the hover stays.
+    assert_eq!(v.covered_leave(Some(v.input_hwnd as isize)), None);
+    // A window that went topmost over the band, or nothing at all: nobody reports the cursor, the hover ends.
+    for under in [Some(foreign), None] {
+        let m = v.covered_leave(under).expect("a leave");
+        assert_eq!(m.kind, Btn::Leave, "{under:?}");
+    }
+    // A hover that is off has nothing to end.
+    v.state.inside = false;
+    assert_eq!(v.covered_leave(Some(foreign)), None);
+}
+
+#[test]
+fn an_overlay_dock_keeps_the_glass_only_in_its_input_and_its_hover() {
+    let mut v = reserve_view();
+    assert!(v.strip_in_input(), "reserve");
+    assert!(view_with(shown()).strip_in_input(), "autohide");
+    v.settings.space = DockSpace::Overlay;
+    assert!(!v.strip_in_input(), "overlay");
+    let (w, g) = (window_of(&v), v.rest_glass().unwrap());
+    let mid = (g.left + g.right) / 2;
+    assert!(v.hover_holds(w, mid, g.bottom - 1));
+    assert!(
+        !v.hover_holds(w, mid, g.bottom + 1),
+        "under the glass is not the dock's"
+    );
+    assert!(!v.hover_holds(w, mid, v.monitor.bottom - 1));
+}

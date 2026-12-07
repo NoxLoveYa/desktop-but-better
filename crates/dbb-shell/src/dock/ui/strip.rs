@@ -2,17 +2,20 @@
 //! the monitor's bottom edge (docs/shell-design.md 4): a cursor pushed to the bottom edge, below the dock, still magnifies
 //! the icons from its x. Clicks are not widened: the strip takes no press ([`View::eats_strip_click`]).
 //!
-//! Who tells the dock about the cursor in the strip: the input window for the window's own rows under the glass (its
-//! region reaches the window's bottom, [`View::strip_span`]; always, in every mode), and the trigger window for the rows
-//! the band covers while the dock is up ([`View::trigger_feeds`]). Where the two meet, and where the cursor goes from the
-//! glass to the strip, the hover state stays on: the input window's leave is not heard when the cursor went on to the
-//! trigger ([`View::is_handover`]).
+//! Who tells the dock about the cursor in the strip: the input window for the window's own rows under the glass, across
+//! the hover's columns (its region reaches the window's bottom, [`View::strip_span`]; auto-hide and reserve docks, not
+//! overlay ones, [`View::strip_in_input`]), and the trigger window for the rows under the window, across the band's
+//! columns only, while the dock is up ([`View::trigger_feeds`], [`View::band_below`]). Where the two meet, and where the
+//! cursor goes from the glass to the strip, the hover state stays on: the input window's leave is not heard when the
+//! cursor went on to the trigger ([`View::is_handover`]); the trigger's own leave is heard when something else lies
+//! under the cursor ([`View::covered_leave`]).
 
 use super::View;
 use crate::bar::Rect;
 use crate::dock::autohide::Phase;
 use crate::dock::input::{Kind, Mouse};
 use crate::dock::layout;
+use dbb_config::DockSpace;
 use dbb_win::hit_test::Span;
 
 impl View {
@@ -52,30 +55,44 @@ impl View {
     }
 
     /// The screen point is in the dock's hover area: [`View::input_holds`] and the strip under it, from the bottom of the
-    /// glass (and the raised icons) down to [`View::strip_bottom`], across the same columns. Only x counts for the
-    /// magnification there, so it is the same as on the glass.
+    /// glass (and the raised icons) down to the monitor's edge. Only x counts for the magnification there, so it is the
+    /// same as on the glass. The rows of the window under the glass have the hover's columns (the input window reports
+    /// them, [`View::strip_span`]); the rows under the window have the band's columns only ([`View::band_below`]), as the
+    /// trigger is all that reports them.
     pub(super) fn hover_holds(&self, window: Rect, sx: i32, sy: i32) -> bool {
         let Some((l, t, r, b)) = self.hover_rect().filter(|_| self.on_monitor(sx, sy)) else {
             return false;
         };
         let (x, y) = (sx - window.left, sy - window.top);
-        let bottom = b.max(self.strip_bottom(window) - window.top);
-        (l..r).contains(&x) && (t..bottom).contains(&y)
+        if !(l..r).contains(&x) || y < t {
+            return false;
+        }
+        let own = if self.strip_in_input() {
+            b.max(window.bottom.min(self.monitor.bottom) - window.top)
+        } else {
+            b
+        };
+        y < own
+            || self
+                .band_below(window)
+                .is_some_and(|zone| (zone.left..zone.right).contains(&sx))
     }
 
-    /// The lowest screen row (exclusive) of the strip for the dock at `window`: where something of ours tells the dock about
-    /// the cursor. The rows of the window under the glass are the input window's; with the trigger's band (an auto-hiding
-    /// dock that is not under a fullscreen app) reaching them, the strip goes on to the monitor's edge. A band that stays
+    /// The dock's input window has the rows under the glass ([`View::strip_span`]): an auto-hiding dock (the trigger joins
+    /// them) and a reserve one. An overlay dock keeps the glass only, as before the strip.
+    pub(super) fn strip_in_input(&self) -> bool {
+        self.ah.is_some() || self.settings.space == DockSpace::Reserve
+    }
+
+    /// The trigger's band (an auto-hiding dock that is not under a fullscreen app) when it reaches the rows of the window
+    /// under the glass: the strip goes on from there to the monitor's edge, across the band's columns. A band that stays
     /// below a stretch of dead rows (a gap taller than the film and a small zone) is not joined to them.
-    fn strip_bottom(&self, window: Rect) -> i32 {
+    fn band_below(&self, window: Rect) -> Option<Rect> {
         let reach = window.bottom.min(self.monitor.bottom);
         let band = (self.ah.is_some() && !self.fullscreen)
             .then(|| self.trigger_zone())
-            .flatten();
-        match band {
-            Some(zone) if zone.bounds.top <= reach => self.monitor.bottom,
-            _ => reach,
-        }
+            .flatten()?;
+        (band.bounds.top <= reach).then_some(band.bounds)
     }
 
     /// The rows of the dock's window under `base` (the glass, or the glass and the raised icons; window pixels), across its
@@ -145,5 +162,15 @@ impl View {
             .as_ref()
             .is_some_and(|t| Some(t.hwnd()) == under);
         self.hands_over(window, cursor, under_trigger)
+    }
+
+    /// The leave of the trigger: the hover stays on only while the trigger or the input window is what lies under the cursor
+    /// (`under`, read from the system). Anything else (a window that went topmost over the band) hears the cursor and tells
+    /// the dock nothing, so the hover would never end: the leave is sent, as [`View::is_handover`] does for the input window.
+    pub(super) fn covered_leave(&self, under: Option<isize>) -> Option<Mouse> {
+        let ours = under.is_some_and(|h| {
+            h as u32 == self.input_hwnd || self.trigger.as_ref().is_some_and(|t| t.hwnd() == h)
+        });
+        (self.state.inside && !ours).then(|| Mouse::new(Kind::Leave, 0.0, 0.0))
     }
 }

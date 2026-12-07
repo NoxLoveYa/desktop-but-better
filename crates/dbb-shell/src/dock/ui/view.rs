@@ -373,7 +373,7 @@ impl View {
         self.step_hide(bar);
         // The window moved under a cursor that may be still: the hover follows it, in the same turn as the slide.
         if sliding {
-            self.sync_cursor(sh, bar, false);
+            self.sync_cursor(sh, bar, None);
         }
         // A refraction frame that arrives while the dock animates rides on this tick's present (and the next ones).
         bar.glass().set_animating(running || self.slide.is_some());
@@ -501,7 +501,7 @@ impl View {
             Some(b) => vec![b],
             None => crate::bar::input_spans(&[piece]),
         };
-        if !self.is_hidden() {
+        if !self.is_hidden() && self.strip_in_input() {
             let p = piece.rect;
             let base = self
                 .hover_bounds

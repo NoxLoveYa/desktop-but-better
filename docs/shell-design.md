@@ -316,20 +316,27 @@ Only one autohide app bar per edge.
   event-driven) instead of the first move, so a slow move down to the lower monitor does not flash the dock. A hidden
   dock that follows the cursor to another monitor jumps (no slide) and is not drawn while hidden; the reveal draws it
   once.
-- Dock hover area, the strip (owner, 2026-12-07; `dock/ui/strip.rs`; every mode): a cursor below the dock, between the
+- Dock hover area, the strip (owner, 2026-12-07; `dock/ui/strip.rs`; auto-hide and reserve modes, not overlay: an
+  overlay dock keeps the glass only, `View::strip_in_input`): a cursor below the dock, between the
   bottom of the glass and the monitor's bottom edge, counts as hovered and magnifies the icons from its x, exactly as on
   the glass (the curve depends only on x; the label of the icon above it shows too, with the same delays and preview
-  rule). The area is the glass (and the raised icons while hovered, the same columns) down to `View::strip_bottom`. Who
-  tells the dock: **the input window** for the rows of its own window under the glass (its region reaches the window's
-  bottom, `View::strip_span`; the window is the glass plus `min(film, bottom_gap)` rows below it, so a gap up to the
-  9 px film is covered whole and a taller one only that far; reserve and overlay docks have nothing else there), and
+  rule). The area is the glass (and the raised icons while hovered, the same columns) down to the window's bottom, and
+  below the window only the **band's columns** (`zone.bounds.left..right`, the glass at rest ±16 px; `View::band_below`)
+  down to the monitor's edge: the trigger is all that reports those rows, so a column it does not cover would keep the
+  hover on with nobody to end it. Who tells the dock: **the input window** for the rows of its own window under the
+  glass, across the hover's columns (its region reaches the window's bottom, `View::strip_span`, only when the dock
+  auto-hides or reserves; the window is the glass plus `min(film, bottom_gap)` rows below it, so a gap up to the 9 px
+  film is covered whole and a taller one only that far; a reserve dock has nothing else there), and
   **the trigger** for its band while the dock is up (Revealing or Shown, `View::trigger_feeds`): the trigger window
   also posts its `WM_MOUSEMOVE` (`trigger::Event::Move`, `lParam` 2 of `wm::TRIGGER`, `Trigger::set_moves`, coalesced
   to one in flight per window through a user-data bit, `Trigger::take_move`; none while hidden or hiding, so nothing
   changes at rest). The handler reads the cursor from the system (`sync_cursor`, `View::cursor_moved`): an enter or
   leave as before, and a move at the cursor's column while the hover stays on. When the band touches the window's rows
-  (`zone.top <= window.bottom`) the strip runs on to the monitor's edge; a small zone under a tall gap leaves dead rows
-  between them, which are not the dock's. The hand-over is seamless: the hover is "inside" on both sides of the border,
+  (`zone.top <= window.bottom`) the strip runs on to the monitor's edge across the band's columns; a small zone under a
+  tall gap leaves dead rows between them, which are not the dock's. The trigger's own leave is heard when something other
+  than the trigger or the dock's input window lies under the cursor (a window that went topmost over the band,
+  `View::covered_leave`), so the hover cannot stay on with nobody reporting. The trigger's moves are skipped while the
+  dock slides (the frame reads the cursor), and its enter also follows the cursor's x. The hand-over is seamless: the hover is "inside" on both sides of the border,
   so crossing it either way sends no leave and enter and resets no spring; the leave of the input window that the
   system posts when the cursor goes on to the trigger is dropped (`View::is_handover`: the dock is up, the window under
   the cursor is the trigger, the cursor is in the hover area), but heard when anything else is under the cursor (a
