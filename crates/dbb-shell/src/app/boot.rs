@@ -190,6 +190,17 @@ impl App {
         }
     }
 
+    /// `--simulate-removal`: the glass device is removed once, as a driver reset does; the device watch then drives the
+    /// rebuild (docs/shell-design.md 5.7).
+    pub(super) fn on_sim_removal_timer(&mut self) {
+        // SAFETY: our own window and timer id; a one-shot.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_SIM_REMOVAL) };
+        match crate::glass_window::simulate_removal() {
+            Ok(()) => log::warn!("simulate-removal: the glass device was removed on purpose"),
+            Err(e) => log::warn!("simulate-removal: {e}"),
+        }
+    }
+
     /// The machine goes to sleep or wakes up. The time spent asleep is not the warm-up's: the deadlines start over
     /// (`warm_restart`), at the suspend (no timer fires on the way down) and again at the resume.
     pub(super) fn on_power_change(&mut self, resumed: bool) {

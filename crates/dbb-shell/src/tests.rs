@@ -102,6 +102,23 @@ fn standalone_takes_the_development_options() {
     assert!(args(&["--standalone", "--only-monitor"]).is_err());
     assert!(args(&["--standalone", "--run-secs", "0"]).is_err());
     assert!(args(&["--standalone", "--run-secs", "x"]).is_err());
+    let dev = DevOpts {
+        only_monitor: Some(monitors::Only::Device("DISPLAY2".into())),
+        simulate_removal: Some(5),
+        ..DevOpts::default()
+    };
+    assert_eq!(
+        args(&[
+            "--standalone",
+            "--only-monitor",
+            "DISPLAY2",
+            "--simulate-removal",
+            "5"
+        ]),
+        Ok(Command::Run(Mode::Standalone, dev))
+    );
+    assert!(args(&["--standalone", "--simulate-removal", "0"]).is_err());
+    assert!(args(&["--guard", "1", "--simulate-removal", "5"]).is_err());
     assert!(args(&["--guard", "1", "--only-monitor", "primary"]).is_err());
 }
 

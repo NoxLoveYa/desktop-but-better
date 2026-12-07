@@ -11,6 +11,7 @@ use dbb_glass::{wgpu, LayerPipelines};
 use dbb_win::{
     backdrop::OneShot,
     comp::OverlayTarget,
+    gpu_watch::RemovalWatch,
     surface::{LayerDevice, PresentRequest, WindowSurface},
 };
 
@@ -18,11 +19,27 @@ use super::warm::{Warm, WARM};
 
 /// The device and what is built on it once.
 pub struct Shared {
+    /// Hears of a driver reset while nothing draws (`None` when the device cannot be watched). First: it is dropped
+    /// (fields drop in order) before the device it watches.
+    _removal: Option<RemovalWatch>,
     pub(super) device: LayerDevice,
     pub(super) pipelines: LayerPipelines,
     lost: Arc<AtomicBool>,
     /// The LUID of the device's adapter (`None` when it cannot be read).
     luid: Option<i64>,
+}
+
+/// Flags the device lost; the first call logs it and wakes the app (`WM_APP_SYSTEM`), which has every window drop its
+/// render and a worker build a new device. `place` says which layer noticed, `reason` what that layer reported. `true`
+/// for the first call.
+fn flag_removed(lost: &AtomicBool, place: &str, reason: &str) -> bool {
+    if lost.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    log::warn!("GPU device removed ({place}, reason {reason}): rebuilding");
+    crate::memtrace::clear_device();
+    crate::msgs::post_system();
+    true
 }
 
 /// What the display-change check needs to know about the device the windows draw on.
@@ -112,11 +129,12 @@ impl Shared {
 
     /// Flags the device as lost (a surface that stays `Lost` after a reconfigure) and asks the app to redraw.
     pub(super) fn mark_lost(&self, why: &str) {
-        if !self.lost.swap(true, Ordering::AcqRel) {
-            log::error!("GPU device treated as lost: {why}");
-        }
-        crate::memtrace::clear_device();
-        crate::msgs::post_system();
+        flag_removed(&self.lost, "present", why);
+    }
+
+    /// Removes this device the way a driver reset does (`--simulate-removal`, tests): the watch hears of it.
+    pub(super) fn simulate_removal(&self) -> Result<(), String> {
+        dbb_win::gpu_watch::simulate_removal(&self.device.gpu.device)
     }
 }
 
@@ -153,6 +171,15 @@ pub fn device_lost() -> bool {
     CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| s.is_lost()))
 }
 
+/// `--simulate-removal`: removes the shared device as a driver reset does. The device watch tells the app, which then
+/// rebuilds like after a real reset. `Err` when there is no device yet.
+pub fn simulate_removal() -> Result<(), String> {
+    CURRENT.with(|c| match c.borrow().as_ref() {
+        Some(shared) => shared.simulate_removal(),
+        None => Err("no GPU device yet".into()),
+    })
+}
+
 /// The device with its lost flag and its pipelines.
 pub(super) fn build_shared(device: LayerDevice) -> Shared {
     let gpu = &device.gpu;
@@ -166,11 +193,16 @@ pub(super) fn build_shared(device: LayerDevice) -> Shared {
         if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
             return;
         }
-        log::error!("GPU device lost ({reason:?}): {message}");
-        flag.store(true, Ordering::Release);
-        crate::memtrace::clear_device();
-        crate::msgs::post_system();
+        flag_removed(&flag, "wgpu callback", &format!("{reason:?}: {message}"));
     });
+    // wgpu hears of a removal only when one of its own calls fails, and an idle bar makes none: the driver's own event
+    // tells at once (nothing runs while the device lives).
+    let flag = lost.clone();
+    let removal = dbb_win::gpu_watch::watch_removal(&gpu.device, move |reason| {
+        flag_removed(&flag, "device watch", reason);
+    })
+    .map_err(|e| log::warn!("GPU removal watch: {e}; a reset is found when a present fails"))
+    .ok();
     // dbb-glass prints uncaptured errors to stderr (the tools want that); the shell has no console: the log gets each
     // distinct message once.
     let seen = ErrorsOnce::default();
@@ -192,6 +224,7 @@ pub(super) fn build_shared(device: LayerDevice) -> Shared {
         pipelines,
         lost,
         luid,
+        _removal: removal,
     }
 }
 

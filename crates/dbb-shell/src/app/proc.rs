@@ -214,6 +214,7 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
         WM_TIMER if wp.0 == TIMER_FOLLOW => with_app(tag, |a| a.on_follow_timer()),
         WM_TIMER if wp.0 == TIMER_SIM_CURSOR => with_app(tag, |a| a.on_sim_cursor_timer()),
         WM_TIMER if wp.0 == TIMER_WARM_DEADLINE => with_app(tag, |a| a.on_warm_deadline()),
+        WM_TIMER if wp.0 == TIMER_SIM_REMOVAL => with_app(tag, |a| a.on_sim_removal_timer()),
         WM_TIMER if wp.0 == msgs::TIMER_MEDIA_GRACE => with_app(tag, |a| a.on_media_grace()),
         WM_TIMER if wp.0 == msgs::TIMER_ACTIVATE_RETRY => {
             with_app(tag, |_| crate::apps::focus::on_retry_timer())

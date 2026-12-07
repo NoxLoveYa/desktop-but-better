@@ -8,6 +8,7 @@ use dbb_glass::{Alpha, Fill, Gpu, LayerPipelines, RectF};
 
 mod bench;
 mod dock;
+mod removal;
 mod scene;
 mod timing;
 mod warm;

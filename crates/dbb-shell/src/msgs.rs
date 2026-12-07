@@ -89,6 +89,8 @@ pub const TIMER_WORK_AREA: usize = 9;
 pub const TIMER_MEDIA_GRACE: usize = 10;
 /// The one retry of an Alt+Tab switch the system refused (`apps::focus::RETRY_MS` after it): a one-shot, killed when it runs.
 pub const TIMER_ACTIVATE_RETRY: usize = 11;
+/// `--simulate-removal`: removes the glass device once, as a driver reset does (a development run on a secondary monitor).
+pub const TIMER_SIM_REMOVAL: usize = 12;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
@@ -181,6 +183,7 @@ pub(crate) const APP_TIMERS: &[(&str, usize)] = &[
     ("TIMER_MENU_START", TIMER_MENU_START),
     ("TIMER_WORK_AREA", TIMER_WORK_AREA),
     ("TIMER_MEDIA_GRACE", TIMER_MEDIA_GRACE),
+    ("TIMER_SIM_REMOVAL", TIMER_SIM_REMOVAL),
     ("dock::wm::TIMER_STARTING", crate::dock::wm::TIMER_STARTING),
     ("dock::wm::TIMER_AUTOHIDE", crate::dock::wm::TIMER_AUTOHIDE),
     ("dock::wm::TIMER_PREVIEW", crate::dock::wm::TIMER_PREVIEW),

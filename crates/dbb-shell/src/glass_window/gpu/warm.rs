@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Mutex,
 };
 
@@ -33,6 +33,14 @@ pub(super) static WARM: Mutex<Warm<Box<Shared>>> = Mutex::new(Warm::Idle);
 /// How many times a failed warm-up is started again on the worker thread before the UI gives up.
 const WARM_RETRIES: u8 = 1;
 static WARM_RETRIES_LEFT: AtomicU8 = AtomicU8::new(WARM_RETRIES);
+
+/// How many times the warm-up that replaces a lost device is started again: the driver may still be resetting.
+const REBUILD_RETRIES: u8 = 3;
+/// The wait before each such attempt, on the worker thread (never the UI thread): a device made while the driver resets
+/// fails or blocks.
+const REBUILD_WAIT: std::time::Duration = std::time::Duration::from_millis(750);
+/// The warm-up in progress replaces a lost device.
+static REBUILDING: AtomicBool = AtomicBool::new(false);
 
 /// A warm-up that runs this long is slow (`App::on_warm_deadline`): it is logged once and the windows keep waiting off
 /// the UI thread. A healthy warm-up takes about 0.3 s; a cold driver cache took 17.5 s once. The guard keeps the Windows
@@ -194,12 +202,50 @@ pub fn warm_up() {
     start_worker();
 }
 
+/// A lost device is to be replaced: the slot goes from `Idle` to `Running` and the retries are set. `false` when the
+/// device is not lost or a warm-up has the slot already (running, or its result waits to be taken). The caller starts the
+/// worker.
+pub(super) fn begin_rebuild<T>(
+    lost: bool,
+    slot: &Mutex<Warm<T>>,
+    retries: &AtomicU8,
+    rebuilding: &AtomicBool,
+) -> bool {
+    if !lost {
+        return false;
+    }
+    let Ok(mut w) = slot.lock() else { return false };
+    if !matches!(*w, Warm::Idle) {
+        return false;
+    }
+    *w = Warm::Running;
+    retries.store(REBUILD_RETRIES, Ordering::SeqCst);
+    rebuilding.store(true, Ordering::SeqCst);
+    true
+}
+
+/// The shared device was flagged lost (a driver reset, a failed present): a new one is made on the worker thread, and
+/// the windows, which dropped their renders and show the DWM glass alone, wait for the message that ends it. Once per
+/// loss; `true` when it started the worker.
+pub fn rebuild_lost_device() -> bool {
+    let lost = CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| s.is_lost()));
+    if !begin_rebuild(lost, &WARM, &WARM_RETRIES_LEFT, &REBUILDING) {
+        return false;
+    }
+    log::info!("GPU device lost: a new one is made on the worker thread; the bars show the DWM glass meanwhile");
+    start_worker();
+    true
+}
+
 /// The worker thread of a warm-up whose slot is `Running`. A thread that cannot start is a failed warm-up.
 fn start_worker() {
     let started = std::thread::Builder::new()
         .name("gpu-warm".into())
         .spawn(|| {
             let finisher = Finisher::new(&WARM, crate::msgs::post_system);
+            if REBUILDING.load(Ordering::SeqCst) {
+                std::thread::sleep(REBUILD_WAIT);
+            }
             let made =
                 crate::trace::timed("GPU warm-up (instance, adapter, device, pipelines)", || {
                     LayerDevice::headless("dbb-shell").map(|d| Box::new(build_shared(d)))
@@ -262,6 +308,10 @@ pub(super) fn acquire(
     if has_failed(&WARM) {
         return Err("the GPU warm-up failed".into());
     }
+    // A lost device is replaced by the worker (a device made here while the driver resets can block).
+    if rebuild_lost_device() {
+        return Err("the GPU device is being rebuilt".into());
+    }
     // The warm device was made without a surface: this is the first time it meets one. A surface it cannot make
     // (format, alpha mode, adapter that cannot present) sends the window to the old path with a device of its own.
     let warm = take(&WARM).and_then(|shared| {
@@ -287,6 +337,7 @@ pub(super) fn acquire(
         Some(made) => made,
         None => new_shared(overlay, size)?,
     };
+    REBUILDING.store(false, Ordering::SeqCst);
     track(&shared);
     CURRENT.with(|c| *c.borrow_mut() = Some(shared.clone()));
     Ok((shared, surface))

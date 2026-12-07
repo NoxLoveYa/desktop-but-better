@@ -267,13 +267,26 @@ struct RegionScreen {
     dpi: u32,
 }
 
+/// The frame [`hides_region`] judges: DWM's visible frame; when DWM cannot say, the window rectangle of a window that
+/// fills the monitor (`screen`): a fullscreen window has no invisible resize border, so the two are the same. Without
+/// the fallback a game whose DWM query fails would hide nothing, and the glass would mirror it and every window below.
+fn judged_frame(
+    dwm: Option<Rect>,
+    window: impl FnOnce() -> Option<Rect>,
+    screen: Option<&Rect>,
+) -> Option<Rect> {
+    dwm.or_else(|| window().filter(|w| screen.is_some_and(|s| w.covers(s))))
+        .filter(|f| f.width() > 0 && f.height() > 0)
+}
+
 /// True when window `h` hides all of `visible` with what it shows: its visible frame (not `GetWindowRect`, which
 /// holds the invisible resize border) covers it outside the rounded corners ([`frame_covers`]). A window whose frame DWM
 /// cannot say, or whose frame does not cover `visible`, covers nothing (decided before any other OS call). Maximised and
 /// fullscreen (frame covers `screen`, the monitor `visible` is on) windows have square corners; the corner size
 /// follows the larger of the window's DPI and that monitor's.
 fn hides_region(h: isize, visible: &Rect, screen: Option<&RegionScreen>) -> bool {
-    let Some(frame) = frame_bounds(h).filter(|f| f.width() > 0 && f.height() > 0) else {
+    let Some(frame) = judged_frame(frame_bounds(h), || window_rect(h), screen.map(|s| &s.rect))
+    else {
         return false;
     };
     if !frame.covers(visible) {

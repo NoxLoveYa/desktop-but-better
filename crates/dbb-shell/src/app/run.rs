@@ -211,6 +211,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     // Every start: `dock.pinned` is synced with the Windows taskbar pins (`actions::pin_sync`), before the settings load.
     let _ = crate::trace::timed("sync_pins", crate::actions::sync_pins);
     let run_secs = dev.run_secs;
+    let remove_after = dev.simulate_removal;
     let app = new_app(hwnd, host, guard, system, dev);
     APP.with(|serial| serial.set(app));
     with_app(LOOP_WAKE, move |a| {
@@ -224,6 +225,17 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_switcher();
         a.sync_admin();
     });
+    if let Some(secs) = remove_after {
+        // SAFETY: our own window; a one-shot timer, killed when it fires.
+        unsafe {
+            SetTimer(
+                Some(hwnd),
+                TIMER_SIM_REMOVAL,
+                secs.saturating_mul(1000),
+                None,
+            )
+        };
+    }
     if let Some(secs) = run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.
         unsafe { SetTimer(Some(hwnd), TIMER_RUN_END, secs.saturating_mul(1000), None) };

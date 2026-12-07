@@ -34,11 +34,11 @@ mod readback;
 mod timing;
 mod warm;
 
-pub use device::{device_lost, display_changed, release};
+pub use device::{device_lost, display_changed, release, simulate_removal};
 pub use readback::ReadState;
 pub use warm::{
-    abandon_warm_up, settle_warm_failure, warm_restart, warm_step, warm_up, warming, WarmFailure,
-    WarmStep, WARM_FATAL_MS, WARM_SLOW_MS,
+    abandon_warm_up, rebuild_lost_device, settle_warm_failure, warm_restart, warm_step, warm_up,
+    warming, WarmFailure, WarmStep, WARM_FATAL_MS, WARM_SLOW_MS,
 };
 
 /// What one `present` did.

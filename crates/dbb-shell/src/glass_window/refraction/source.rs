@@ -1,6 +1,6 @@
 //! `impl GlassWindow`: the source's wake-ups and deadlines, and making, resuming and stopping the source.
 
-use std::time::Instant;
+use std::{sync::atomic::Ordering, time::Instant};
 
 use dbb_win::backdrop::{
     BackdropSource, HideMode, MirrorOptions, SourceContext, ThumbnailMirror, Wake,
@@ -27,9 +27,22 @@ impl GlassWindow {
             return;
         };
         if source.counters().is_closed() {
-            log::warn!("refraction {:#x}: the capture closed (secure desktop or the mirror window went away)", self.hwnd());
+            // A removed capture device is not a closed capture: the driver reset, so nothing waits for an unlock. The
+            // app is asked for a system pass (the retry trigger) once the source is stopped.
+            let removed = source.counters().device_removed.load(Ordering::Acquire);
+            if removed {
+                log::warn!(
+                    "GPU device removed (capture device {:#x}, reason DXGI_ERROR_DEVICE_REMOVED or RESET): rebuilding",
+                    self.hwnd()
+                );
+            } else {
+                log::warn!("refraction {:#x}: the capture closed (secure desktop or the mirror window went away)", self.hwnd());
+            }
             let actions = self.refraction.machine.fail(Failure::CaptureClosed);
             self.run(actions, now);
+            if removed {
+                crate::msgs::post_system();
+            }
             return;
         }
         // The wake-up is the process's, not this window's: a window whose source has no frame waiting has nothing to do

@@ -164,9 +164,9 @@ that time, and a UI that makes the device on its own thread would block for it.
 - The guard's 90 s and the UI's 4 s / 60 s warm-up deadlines start over at a resume from sleep (`UiWait::resumed`,
   `WM_POWERBROADCAST`), because the tick count includes the time asleep.
 - A GPU warm-up that fails (error, panic, no thread) is started again once on the worker; the second failure ends the
-  UI with exit code 1. No device is ever made on the UI thread during start-up. Left as it was: a device lost after
-  start-up is rebuilt on the UI thread (the bars are visible by then), and a warm device that cannot present to the
-  first window is replaced by one made on that thread (its driver is warm by then).
+  UI with exit code 1. No device is ever made on the UI thread during start-up. A device lost after start-up is made
+  again on the worker too (5.7). Left as it was: a warm device that cannot present to the first window is replaced by one
+  made on that thread (its driver is warm by then).
 - Known gap: after a UI crash the Windows taskbar is shown again (`ui_down`), but the auto-hide setting the guard wrote
   before the crash stays until the next hide sweep (`sweep.rs`), so the taskbar can be auto-hidden during the wait. Left as is.
 - Not done: the bars register their app-bar strips as before, so during a slow GPU start the top and bottom strips are
@@ -561,11 +561,50 @@ bar window (HWND)
   are per `Scene`. Multi-adapter laptops: the capture device must sit on the wgpu adapter; a monitor on the other
   adapter costs DWM a cross-adapter copy [U]. Device lost: rebuild device, pipelines, scenes and swap chains from the
   model (the model holds no GPU objects).
+- Device removal (a driver reset, TDR): 5.7.
 - Idle, option B: 0 frames, 0 wake-ups except the clock (one-shot coalescable timer to the next minute,
   `SetCoalescableTimer` [U: tolerance value], re-armed on `WM_TIMECHANGE` and resume). DWM's cost for the host backdrop
   is [U]: measured in S1a and in the M1 milestone.
 - Idle, refraction: 0 frames when nothing behind changes [M: LB4 A4]; `dwm.exe` +2.8 points and the app 2.9 % with
   content animating behind a 200 % top bar [M: LB4 A5]; accepted by the owner.
+
+### 5.7 Device removal (driver reset, TDR)
+
+Seen 2026-12-07: NVIDIA event 153 (`nvlddmkm`) eight times in a morning while gaming; the bars stayed white until the
+owner chose "Restart dbb". wgpu only learns that its DX12 device is gone when one of its own calls fails, and an idle
+bar makes none, so the log had no "device lost" line and nothing rebuilt. Now every layer that can notice a removal does,
+and all of them end in one flag (`Shared::lost`, `gpu/device.rs` `flag_removed`), logged once at warn as
+`GPU device removed (<where>, reason <…>): rebuilding`:
+
+| Where | What tells | Notes |
+|---|---|---|
+| `device watch` | `dbb_win::gpu_watch::watch_removal`: a fence with an event registered for `u64::MAX` on the thread pool | The driver sets every fence to that value when it removes the device. Nothing runs and no thread waits while the device lives. The reason is `GetDeviceRemovedReason`. |
+| `wgpu callback` | `set_device_lost_callback` | After any failed wgpu call. |
+| `present` | the swap chain stays `Lost` after a reconfigure | `Outcome::Lost`. |
+| `capture device` | `SourceCounters::device_removed` (the device pool's `RegisterDeviceRemovedEvent`) | The source fails, a system pass retries it on the new device. |
+
+The flag posts `WM_APP_SYSTEM`. Then, on the UI thread, per window (`glass_window/draw.rs` `drop_lost_render`): the
+refraction source stops (its textures live on the old device), the render is dropped, the overlay visual is emptied
+(`OverlayTarget::clear_content`: the dead swap chain would show white), so the bar shows **option B** (the DWM glass,
+which does not depend on wgpu), and the model stays dirty. The first window starts the replacement
+(`warm::rebuild_lost_device`, once for all windows): the warm-up worker makes instance, adapter, device and pipelines
+after a wait of 750 ms (the driver may still be resetting; never on the UI thread, where the call can block), and its
+end posts `WM_APP_SYSTEM`, which redraws every bar; each makes its swap chain on the new device, and refraction starts
+again at that pass (the retry trigger). A worker that fails is started again up to 3 times; a fourth failure ends the UI
+with exit code 1 and the guard starts a new one. Rebuilds are event driven: no timer, no polling.
+
+Hypothesis, not proven: dbb's GPU work is small (about 15 µs of GPU time per frame per bar, `DBB_TRACE`), so it is
+unlikely to cause the resets itself; the recovery makes sure a reset by something else (a game, the driver) does not leave
+the bars white.
+
+Check on a development run (second instance, secondary monitor only):
+`dbb-shell --standalone --only-monitor DISPLAY2 --simulate-removal 5 --run-secs 30` removes the glass device after 5 s
+(`ID3D12Device5::RemoveDevice`, our own process only). The log must show `simulate-removal: the glass device was removed`,
+`GPU device removed (device watch, reason DXGI_ERROR_DEVICE_REMOVED …): rebuilding`, `GPU device lost: a new one is made
+on the worker thread`, then `glass GPU: …` for the new device, and the bars drawn again with no white bar in between.
+Tests: `gpu_watch` in dbb-win and `glass_window::gpu::tests::removal` in dbb-shell; the two that remove a device are
+`#[ignore]` (D3D12 gives one device per adapter to a process, so a removal reaches the other tests): run them alone with
+`cargo test -p dbb-win gpu_watch -- --ignored` and `cargo test -p dbb-shell removal -- --ignored`.
 
 ---
 

@@ -89,18 +89,31 @@ impl GlassWindow {
     }
 
     /// A render that belongs to a lost device is dropped; the next `draw` builds a new one from the model. Refraction
-    /// ends with it: the source's textures live on the old device, and the new render starts in option B.
+    /// ends with it: the source's textures live on the old device, and the new render starts in option B. Until it does,
+    /// the overlay visual is emptied (the dead swap chain would show white) and the DWM glass alone shows; a worker
+    /// makes the new device.
     fn check_device(&mut self) {
         if self.render.as_ref().is_some_and(Render::is_lost) {
             log::warn!(
                 "glass window {:#x}: rebuilding the GPU side after a lost device",
                 self.hwnd()
             );
-            self.refraction_device_gone();
-            self.render = None;
-            self.rebuilds += 1;
-            self.dirty = true;
+            self.drop_lost_render();
         }
+    }
+
+    /// The render goes, the overlay shows nothing, the new device is started (once for all windows).
+    fn drop_lost_render(&mut self) {
+        self.refraction_device_gone();
+        self.render = None;
+        if let Some(Err(e)) = self.overlay.as_ref().map(|o| o.clear_content()) {
+            self.report(format!(
+                "glass overlay: could not blank the lost swap chain: {e}"
+            ));
+        }
+        gpu::rebuild_lost_device();
+        self.rebuilds += 1;
+        self.dirty = true;
     }
 
     /// Step 1 of the tick: the scene and its present. At most two tries: a device found lost while presenting is
@@ -163,11 +176,8 @@ impl GlassWindow {
                     return false;
                 }
                 Ok(Outcome::Lost) => {
-                    self.refraction_device_gone();
-                    self.render = None;
-                    self.rebuilds += 1;
+                    self.drop_lost_render();
                     if attempt == 1 {
-                        self.dirty = true;
                         return false;
                     }
                 }
