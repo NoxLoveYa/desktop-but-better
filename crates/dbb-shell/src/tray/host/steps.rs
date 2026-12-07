@@ -14,16 +14,23 @@ pub trait Steps {
     fn ready(&mut self);
     /// Puts the window above explorer's in the z-order.
     fn raise(&mut self);
+    /// Starts watching explorer's tray (the explorer observer, `observe`), so what the apps do in answer to the broadcast
+    /// is seen wherever it lands. A failure is logged and the host runs without it.
+    fn hook(&mut self);
     /// Tells the other programs to add their icons again.
     fn broadcast(&mut self);
     /// Answers messages until the host is asked to end.
     fn pump(&mut self);
+    /// Stops watching explorer's tray: the hook is removed.
+    fn unhook(&mut self);
     /// Destroys the window and what lives with it.
     fn destroy(&mut self);
 }
 
-/// Create, announce, raise, broadcast, pump; then, however the pump ended (also a panic that unwinds), destroy and broadcast
-/// again: apps go back to explorer. The second broadcast is after the window is gone, or they would add their icons to us
+/// Create, announce, raise, hook, broadcast, pump; then, however the pump ended (also a panic that unwinds), unhook, destroy
+/// and broadcast again: apps go back to explorer. The hook is in before the first broadcast (the apps' re-adds are seen
+/// wherever they land) and out before the window is destroyed and before the second broadcast. The second broadcast is after
+/// the window is gone, or they would add their icons to us
 /// again. A stop asked for right after the start ends before the apps were told anything, so it tells them nothing either.
 pub fn run_steps(steps: &mut impl Steps) -> Result<(), String> {
     steps.create()?;
@@ -34,6 +41,7 @@ pub fn run_steps(steps: &mut impl Steps) -> Result<(), String> {
     struct Restore<'a, S: Steps>(&'a mut S);
     impl<S: Steps> Drop for Restore<'_, S> {
         fn drop(&mut self) {
+            self.0.unhook();
             self.0.destroy();
             self.0.broadcast();
         }
@@ -41,6 +49,7 @@ pub fn run_steps(steps: &mut impl Steps) -> Result<(), String> {
     let guard = Restore(steps);
     guard.0.ready();
     guard.0.raise();
+    guard.0.hook();
     guard.0.broadcast();
     guard.0.pump();
     Ok(())

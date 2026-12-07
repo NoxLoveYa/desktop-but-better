@@ -23,6 +23,7 @@ use super::explorer::{
     taskbar_created,
 };
 use super::messages::{end_watch, wndproc};
+use super::observe;
 use super::settle;
 use super::steps::{OncePerPid, RaiseLimiter, RebroadcastGate, Steps};
 use super::{
@@ -42,6 +43,8 @@ pub(super) struct Win32Steps {
     test_restore: Option<SavedSet>,
     shared: Arc<Shared>,
     gen: u64,
+    /// What the `hook` step is told (the explorer observer).
+    observe: observe::Config,
 }
 
 impl Win32Steps {
@@ -59,6 +62,12 @@ impl Win32Steps {
             test_restore: opts.restore,
             shared,
             gen,
+            observe: observe::Config {
+                isolated,
+                test_thread: opts.observe_thread,
+                dll: opts.observe_dll,
+                cache: opts.observe_cache,
+            },
         }
     }
 
@@ -194,6 +203,9 @@ impl Win32Steps {
                 0
             },
             foreground_hook,
+            observer: None,
+            observed_rx: None,
+            stamps: observe::Stamps::default(),
         };
         STATE.with(|s| *s.borrow_mut() = Some(state));
         explorer
@@ -246,6 +258,14 @@ impl Steps for Win32Steps {
         raise_to_top(raw(h));
     }
 
+    fn hook(&mut self) {
+        observe::start(&self.observe, &self.shared);
+    }
+
+    fn unhook(&mut self) {
+        observe::stop();
+    }
+
     /// The first broadcast (the state exists: our window is first, then the re-add window is watched) or the last one, after
     /// `destroy` (no state: a plain broadcast, the apps go back to explorer).
     fn broadcast(&mut self) {
@@ -260,8 +280,9 @@ impl Steps for Win32Steps {
                 log::info!(
                     "tray host: TaskbarCreated broadcast {}",
                     posted.map_or("failed".to_owned(), |p| format!(
-                        "posted to {} windows",
-                        p.windows
+                        "sent to {} windows{}",
+                        p.windows,
+                        p.refusal_text()
                     ))
                 );
             }

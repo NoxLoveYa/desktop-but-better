@@ -35,10 +35,15 @@
 //!   re-added their icons to explorer's new taskbar first), with our window first and the same watch. It cannot loop: the
 //!   broadcast skips this process and the guard, and a gate allows one start every [`RebroadcastGate::MIN_GAP_MS`].
 //! * **Restore on every way out** ([`run_steps`]): the window is destroyed, the class unregistered and `TaskbarCreated` is
-//!   posted to the other programs' windows (apps then add their icons to explorer again) when the loop ends, on a panic
+//!   sent to the other programs' windows (apps then add their icons to explorer again) when the loop ends, on a panic
 //!   that unwinds, and on `WM_ENDSESSION`. A process that dies outright is covered by the guard (`DBB_TRAY_HOSTING`).
 //! * **The broadcast skips this process and the guard**: the UI would register its app bars again, and the guard would
-//!   take it for a new explorer and sweep. (`HWND_BROADCAST` reaches both.)
+//!   take it for a new explorer and sweep. (`HWND_BROADCAST` reaches both.) It is made with `SendNotifyMessageW`, per
+//!   window, and the windows that refuse it (UIPI) are counted and named in the log (`refusals`).
+//! * **The explorer observer** (`observe`): a hook DLL on the thread of explorer's `Shell_TrayWnd` reports every tray call
+//!   explorer receives, so an icon added to explorer before this host existed, or in a z-order gap, is held too. It is
+//!   installed after the window exists and before the first broadcast, follows explorer to a new thread when it restarts, and
+//!   is removed before the window is destroyed and before the last broadcast.
 //! * **Dead apps.** A process of an icon is waited on (`RegisterWaitForSingleObject`, one wait per process, an event); when
 //!   it ends, its icons go (the message is believed only when the process handle is signalled), and the wait goes with the
 //!   last icon of the process. A window that goes away while its process lives is found the next time the UI reads the icons
@@ -51,6 +56,7 @@
 //! * `steps`: the sequence of a host's life (pure, tested with a fake), the raise limiter and the broadcast gate.
 //! * `win32`: the steps with Win32 calls (class, window, hook, destroy). `explorer`: explorer's window, the z-order and the
 //!   `TaskbarCreated` broadcast. `settle`: the broadcast with our window first and the watch of the re-add window after it.
+//! * `observe`: the explorer observer; `refusals`: the windows that refused `TaskbarCreated`.
 //! * `restore`: the saved icons put back once per start, when the re-add window is over (apps that ignore `TaskbarCreated`).
 //! * `forward`: the calls handed on to explorer and the `WM_COPYDATA` of the apps. `messages`: the process waits and the
 //!   window procedure.
@@ -58,6 +64,8 @@
 mod explorer;
 mod forward;
 mod messages;
+mod observe;
+mod refusals;
 mod restore;
 mod settle;
 mod steps;
@@ -259,6 +267,11 @@ pub struct Options {
     /// Tests: an isolated host with `forward_to` puts these icons back when `restore::run_pending` runs (a real host reads
     /// the icons file; an isolated one never does).
     pub restore: Option<dbb_win::tray::saved::SavedSet>,
+    /// Tests: an isolated host hooks this thread (a window of class `Shell_TrayWnd` made by the test) with the built DLL
+    /// (`observe_dll`, copied into `observe_cache`). Without it an isolated host installs no hook.
+    pub observe_thread: Option<u32>,
+    pub observe_dll: Option<std::path::PathBuf>,
+    pub observe_cache: Option<std::path::PathBuf>,
 }
 
 /// What the host's thread counts, for the log when it stops and for the owner's measurements (`DBB_TRACE` shows the hook's
@@ -284,6 +297,17 @@ pub struct Counters {
     pub foreign_close: AtomicU32,
     /// `WM_APP_PROCESS_EXIT` messages that named a process that still runs (ignored).
     pub false_process_exit: AtomicU32,
+    /// The explorer observer (`observe`): calls explorer received that were applied; our own forwards it dropped; reports
+    /// older than a call that reached us (dropped); reports lost because the queue was full; reports that came after the hook
+    /// stopped waiting for them and were not our own forwards (dropped, never applied); hooks installed (the start's and one
+    /// per explorer restart); windows that refused a `TaskbarCreated` with `ERROR_ACCESS_DENIED` (UIPI).
+    pub observed: AtomicU32,
+    pub own_dropped: AtomicU32,
+    pub stale_dropped: AtomicU32,
+    pub observed_lost: AtomicU32,
+    pub observed_late: AtomicU32,
+    pub hook_installs: AtomicU32,
+    pub uipi_refused: AtomicU32,
 }
 
 /// What the handle and the thread share.
@@ -443,6 +467,11 @@ struct State {
     reorder_pid: u32,
     /// The `EVENT_SYSTEM_FOREGROUND` hook (every process).
     foreground_hook: Option<HWINEVENTHOOK>,
+    /// The explorer observer (`observe`): its thread, the queue it fills (`WM_APP_OBSERVED` says it did), and the last direct
+    /// call of each icon, which orders the two inputs.
+    observer: Option<observe::Observer>,
+    observed_rx: Option<mpsc::Receiver<observe::Observed>>,
+    stamps: observe::Stamps,
 }
 
 thread_local! {

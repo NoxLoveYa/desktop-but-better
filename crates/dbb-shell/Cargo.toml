@@ -17,6 +17,7 @@ dbb-admin-helper = { workspace = true }
 dbb-config = { path = "../dbb-config" }
 dbb-glass = { workspace = true }
 dbb-taskbar = { workspace = true }
+dbb-trayhook = { workspace = true }
 dbb-win = { workspace = true }
 log = { workspace = true }
 windows = { workspace = true }

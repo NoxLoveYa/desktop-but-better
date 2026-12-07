@@ -407,6 +407,7 @@ dependencies = [
  "dbb-config",
  "dbb-glass",
  "dbb-taskbar",
+ "dbb-trayhook",
  "dbb-win",
  "log",
  "windows",
@@ -418,6 +419,14 @@ name = "dbb-taskbar"
 version = "0.1.1"
 dependencies = [
  "log",
+ "windows",
+]
+
+[[package]]
+name = "dbb-trayhook"
+version = "0.1.1"
+dependencies = [
+ "dbb-win",
  "windows",
 ]
 

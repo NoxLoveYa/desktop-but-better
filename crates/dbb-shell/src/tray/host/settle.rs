@@ -59,7 +59,12 @@ pub(super) fn broadcast(why: &str, retry: bool) {
     log::info!(
         "tray host: TaskbarCreated broadcast ({why}) {}; our window is the one FindWindow finds: before {first_before}, right after {first_after}; {} icons held so far",
         match posted {
-            Some(p) => format!("posted to {} windows (explorer's left out, {} raises between posts)", p.windows, p.raises),
+            Some(p) => format!(
+                "sent to {} windows (explorer's left out, {} raises between sends){}",
+                p.windows,
+                p.raises,
+                p.refusal_text()
+            ),
             None => "failed".to_owned(),
         },
         held()

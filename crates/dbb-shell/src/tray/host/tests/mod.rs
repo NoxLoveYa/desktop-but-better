@@ -7,6 +7,8 @@ use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
 mod diag;
 mod forward;
+mod observed;
+mod refusals;
 mod restore;
 mod settle;
 mod steps;
@@ -17,12 +19,12 @@ mod window;
 /// at a time.
 static ONE_HOST: Mutex<()> = Mutex::new(());
 
-fn one_host() -> MutexGuard<'static, ()> {
+pub(in crate::tray::host) fn one_host() -> MutexGuard<'static, ()> {
     ONE_HOST.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Waits for the window of `host` (the thread makes it after `spawn` returned).
-fn window_of(host: &HostHandle) -> HWND {
+pub(in crate::tray::host) fn window_of(host: &HostHandle) -> HWND {
     let until = Instant::now() + Duration::from_secs(5);
     while host.hwnd() == 0 {
         assert!(Instant::now() < until, "the host made no window");
@@ -31,7 +33,7 @@ fn window_of(host: &HostHandle) -> HWND {
     hwnd_of(host.hwnd())
 }
 
-fn isolated(tag: &str) -> Options {
+pub(in crate::tray::host) fn isolated(tag: &str) -> Options {
     Options {
         isolated_class: Some(format!("dbb_tray_host_test_{tag}_{}", std::process::id())),
         ..Options::default()

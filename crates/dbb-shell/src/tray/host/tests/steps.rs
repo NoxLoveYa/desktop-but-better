@@ -36,6 +36,9 @@ impl Steps for Fake {
     fn raise(&mut self) {
         self.log.push("raise");
     }
+    fn hook(&mut self) {
+        self.log.push("hook");
+    }
     fn broadcast(&mut self) {
         self.log.push("broadcast");
     }
@@ -45,24 +48,30 @@ impl Steps for Fake {
             panic!("the host thread panicked");
         }
     }
+    fn unhook(&mut self) {
+        self.log.push("unhook");
+    }
     fn destroy(&mut self) {
         self.log.push("destroy");
     }
 }
 
 #[test]
-fn a_host_creates_announces_raises_and_tells_the_apps_then_undoes_it_in_that_order() {
+fn a_host_creates_announces_raises_hooks_and_tells_the_apps_then_undoes_it_in_that_order() {
     let mut f = Fake::default();
     run_steps(&mut f).unwrap();
-    // The UI and the guard know the window before the apps are told, and it is gone before they are told again.
+    // The UI and the guard know the window before the apps are told, the hook is in before the first broadcast (the apps'
+    // re-adds are seen wherever they land), and it is out and the window gone before they are told again.
     assert_eq!(
         f.log,
         [
             "create",
             "ready",
             "raise",
+            "hook",
             "broadcast",
             "pump",
+            "unhook",
             "destroy",
             "broadcast"
         ]
@@ -116,8 +125,10 @@ fn a_panic_in_the_loop_still_destroys_the_window_and_tells_the_apps_to_go_back_t
             "create",
             "ready",
             "raise",
+            "hook",
             "broadcast",
             "pump",
+            "unhook",
             "destroy",
             "broadcast"
         ]

@@ -21,6 +21,7 @@ members = [
     "crates/dbb-settings",
     "crates/dbb-admin-helper",
     "crates/dbb-activate",
+    "crates/dbb-trayhook",
 ]
 
 [workspace.package]
@@ -35,6 +36,7 @@ dbb-win = { path = "crates/dbb-win" }
 dbb-taskbar = { path = "crates/dbb-taskbar" }
 dbb-admin-helper = { path = "crates/dbb-admin-helper" }
 dbb-activate = { path = "crates/dbb-activate" }
+dbb-trayhook = { path = "crates/dbb-trayhook" }
 # Phase 1 (docs/taskbar-hide-restore.md 8.2): debug and trace calls compile to nothing in release builds.
 log = { version = "0.4", features = ["release_max_level_info"] }
 # The libraries build wgpu with DX12 only (that is all DirectComposition presentation needs). Only glass-lab adds

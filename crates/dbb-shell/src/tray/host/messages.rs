@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::explorer::{on_restart_timer, on_taskbar_created, raise_if_needed};
 use super::forward::{calls, forward, on_copydata, Payload};
+use super::observe;
 use super::{
     bump, end_session, guarded, hwnd_of, process_has_ended, with_state, Watch, HOST_HWND,
     MAX_WATCHES, ORDER_ARMED, RAISE_ARMED, SNAPSHOT_ARMED, TASKBAR_CREATED_MSG, TIMER_ORDER,
@@ -205,6 +206,11 @@ pub(super) const WM_APP_TEST_RESTORE: u32 = windows::Win32::UI::WindowsAndMessag
 pub(super) const WM_APP_TEST_RESTORE_FIRST: u32 =
     windows::Win32::UI::WindowsAndMessaging::WM_APP + 97;
 
+/// Tests: the host takes the receiver in `observe::TEST_RX` as the queue the observer fills.
+#[cfg(test)]
+pub(super) const WM_APP_TEST_OBSERVED_RX: u32 =
+    windows::Win32::UI::WindowsAndMessaging::WM_APP + 96;
+
 pub(super) unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // A panic must not unwind out of a window procedure. The message gets 0 and the host ends (`guarded`).
     guarded("the window procedure", LRESULT(0), || {
@@ -222,11 +228,21 @@ fn handle_message(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         #[cfg(test)]
+        WM_APP_TEST_OBSERVED_RX => {
+            observe::take_test_rx();
+            LRESULT(0)
+        }
+        #[cfg(test)]
         WM_APP_TEST_RESTORE_FIRST => {
             restore::run_first();
             LRESULT(0)
         }
         policy::WM_COPYDATA => on_copydata(wp, lp),
+        // The observer queued calls explorer received (anyone can post this: it only makes us look at the queue).
+        observe::WM_APP_OBSERVED => {
+            observe::on_observed();
+            LRESULT(0)
+        }
         WM_APP_PROCESS_EXIT => {
             on_process_ended(wp.0 as u32);
             LRESULT(0)

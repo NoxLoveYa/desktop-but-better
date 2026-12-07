@@ -49,6 +49,8 @@ Techniques and fixes learned from it, with the file each was learned from:
   the `dbb-activate` ladder (`docs/window-switching.md` 2.5, 2.8; option C of `docs/proposals/fullscreen-activation.md`,
   chosen by the owner on 2026-12-07). The design agent studied the behaviour; the implementing agent worked from the proposal and
   Microsoft's documentation only.
+- Watch explorer's own tray instead of racing it: a `WH_CALLWNDPROC` hook limited to the thread of explorer's `Shell_TrayWnd` sees every `Shell_NotifyIcon` call explorer receives (none lost to the z-order race, elevated and SYSTEM senders included); load the hook DLL from a copy named by its content hash, since explorer keeps it mapped after unhooking.
+  Learned from the project's behaviour as the design phase described it (`docs/shell-design.md` 6.5, "How Seelen UI gets them"); the design record names no file, so none is linked, and the code here (`crates/dbb-trayhook`, `host/observe/`) was written from Microsoft's documentation only.
 
 ### ManagedShell (Cairo Shell)
 
