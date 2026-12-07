@@ -213,6 +213,9 @@ pub fn set_look(look: Look) {
     }
 }
 
+/// The "list in use" warning of [`drop_gpu`] was logged and the list has not been free since.
+static BUSY_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The GPU device was lost: every popup window, open or parked, lets go of it (renders, sources) so that the new device
 /// can be made. The open popups keep their windows and draw again when the new device is there; the pool of parked
 /// windows is released (a popup that opens later makes new ones). Called from the app's `WM_APP_SYSTEM` handler.
@@ -232,7 +235,10 @@ pub fn drop_gpu() -> bool {
             Err(_) => true,
         })
         .unwrap_or(false);
-    if busy {
+    // Once per loss: the retries run until the list is free, and a pass that finds it free ends the streak.
+    if !busy {
+        BUSY_LOGGED.store(false, std::sync::atomic::Ordering::Relaxed);
+    } else if !BUSY_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         log::warn!(
             "popups: the list is in use; their GPU side is dropped at the next replacement check"
         );

@@ -39,3 +39,30 @@ fn a_worker_guard_counts_the_thread_from_before_it_starts_until_it_ends() {
     tx.send(()).unwrap();
     handle.join().unwrap();
 }
+
+#[test]
+fn an_ending_worker_lowers_its_count_before_the_end_hook_runs() {
+    // A counter and a hook of this test only (the global ones are shared with the other tests).
+    static LOCAL: AtomicUsize = AtomicUsize::new(0);
+    static HOOK_SAW: AtomicUsize = AtomicUsize::new(usize::MAX);
+    static HOOK_RAN: AtomicBool = AtomicBool::new(false);
+    fn hook() {
+        HOOK_SAW.store(LOCAL.load(Ordering::SeqCst), Ordering::SeqCst);
+        HOOK_RAN.store(true, Ordering::SeqCst);
+    }
+    LOCAL.store(2, Ordering::SeqCst);
+    end_worker(&LOCAL, Some(hook));
+    assert_eq!(LOCAL.load(Ordering::SeqCst), 1, "one worker less");
+    assert!(HOOK_RAN.load(Ordering::SeqCst), "the end hook ran");
+    assert_eq!(
+        HOOK_SAW.load(Ordering::SeqCst),
+        1,
+        "the hook saw the count already lowered"
+    );
+    end_worker(&LOCAL, None);
+    assert_eq!(
+        LOCAL.load(Ordering::SeqCst),
+        0,
+        "no hook set: still counted"
+    );
+}

@@ -442,11 +442,10 @@ pub(super) fn finish_stop_in_background(watcher: WinEventWatcher) {
     // The watcher travels in a cell the closure owns, so a failed spawn can still end it here.
     let cell = Arc::new(std::sync::Mutex::new(Some(WatcherBox(watcher))));
     let thread_cell = cell.clone();
-    let counted = WorkerGuard::new();
+    // Not a `WorkerGuard`: this thread holds the watcher only, no GPU object, so the device does not wait for it.
     let spawned = thread::Builder::new()
         .name("mirror-stop".into())
         .spawn(move || {
-            let _counted = counted;
             let taken = thread_cell.lock().unwrap_or_else(|p| p.into_inner()).take();
             if let Some(mut w) = taken {
                 w.0.stop();
