@@ -119,9 +119,20 @@ fn admin_helper_exe() -> Option<PathBuf> {
 }
 
 /// The administrator helper as the system has it (`apps.admin_windows`): off, on, or out of date against the one that ships
-/// with this program.
-pub fn admin_helper_status() -> dbb_admin_helper::state::Status {
+/// with this program. Compares two files, so it runs on a worker ([`spawn_admin_status`]), never on the UI thread.
+fn admin_helper_status() -> dbb_admin_helper::state::Status {
     dbb_admin_helper::setup::status(&admin_helper_exe().unwrap_or_default())
+}
+
+/// Reads the administrator helper's state on a worker thread and sends [`UserEvent::AdminStatus`] when it has it: the
+/// window never reads the two executables itself. `Err` when the thread could not start.
+pub fn spawn_admin_status(proxy: EventLoopProxy<UserEvent>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("dbb-admin-status".into())
+        .spawn(move || {
+            let _ = proxy.send_event(UserEvent::AdminStatus(admin_helper_status()));
+        })
+        .map(|_| ())
 }
 
 /// Installs (`on`) or removes the administrator helper on a worker thread: one UAC prompt, which the window never waits

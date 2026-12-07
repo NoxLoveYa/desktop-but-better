@@ -63,10 +63,10 @@ fn allow_helper() {
     }
 }
 
-fn front_fullscreen() -> bool {
+/// The foreground window now (`0`: none).
+fn foreground() -> Hwnd {
     // SAFETY: a plain call.
-    let front = unsafe { GetForegroundWindow() };
-    !front.0.is_null() && crate::fullscreen::is_fullscreen_app(front.0 as isize)
+    unsafe { GetForegroundWindow() }.0 as isize
 }
 
 /// Hands an activation of an elevated window to the helper. `Some(detail)` when it was queued (the helper's answer is logged
@@ -82,19 +82,23 @@ pub fn activate(a: &Activation) -> Option<String> {
     if a.grant {
         allow_helper();
     }
-    // The fullscreen rules are read only when the helper may join a thread at all.
-    let (front_fs, target_fs) = if a.attach {
+    // The fullscreen rules are read only when the helper may join a thread at all, on one foreground window that goes in
+    // the request: the helper joins only while that window still is in front (a game may have come up since).
+    let (front, front_fs, target_fs) = if a.attach {
+        let front = foreground();
         (
-            front_fullscreen(),
+            front,
+            front != 0 && crate::fullscreen::is_fullscreen_app(front),
             crate::fullscreen::is_fullscreen_target(a.hwnd),
         )
     } else {
-        (false, false)
+        (0, false, false)
     };
-    let flags = route::join_flags(a.attach, front_fs, target_fs);
+    let flags = route::join_flags(a.attach, front, front_fs, target_fs);
     let job = Job::Activate {
         hwnd: a.foreground_to as i64,
         flags,
+        front: route::front_for_request(flags, front),
         restore: a.restore.then_some(a.hwnd as i64),
     };
     if !post(job) {

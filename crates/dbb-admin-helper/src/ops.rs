@@ -113,7 +113,25 @@ pub fn joins(
     v
 }
 
-fn activate(hwnd: i64, flags: Flags) -> Reply {
+/// The handle of `w` as the number the protocol carries.
+fn number(w: HWND) -> i64 {
+    w.0 as isize as i64
+}
+
+/// Whether the foreground window is still `expected`, the one dbb-shell judged the join flags on (the fullscreen rules are
+/// its, decided on that window; a foreground window that changed since may be a fullscreen app it never judged). `Err` with
+/// the reason for the reply. Pure.
+pub fn front_unchanged(expected: i64, now: i64) -> Result<(), String> {
+    if expected == now {
+        Ok(())
+    } else {
+        Err(format!(
+            "the foreground window changed ({expected:#x}, now {now:#x})"
+        ))
+    }
+}
+
+fn activate(hwnd: i64, flags: Flags, front: i64) -> Reply {
     let w = window(hwnd);
     if !usable(w) {
         return Reply::new(Status::NotUsable, "not a visible top-level window");
@@ -122,16 +140,26 @@ fn activate(hwnd: i64, flags: Flags) -> Reply {
     if set_foreground(target) {
         return Reply::new(Status::Ok, "plain ok");
     }
+    // The threads come from the window the flags were judged on, not from whatever is in front now.
+    let front_window = window(front);
     // SAFETY: a plain call.
-    let front = unsafe { GetForegroundWindow() };
     let ours = unsafe { GetCurrentThreadId() };
     let mut detail = String::from("plain refused");
     for (what, thread) in joins(
         flags,
         ours,
-        (thread_of(front), hung(front)),
+        (thread_of(front_window), hung(front_window)),
         (thread_of(target), hung(target)),
     ) {
+        // Checked right before each join: a join of a thread needs the situation the flags were judged in.
+        // SAFETY: a plain call.
+        let now = number(unsafe { GetForegroundWindow() });
+        if let Err(why) = front_unchanged(front, now) {
+            detail.push_str(&format!(
+                "; attach {what} thread {thread}: not joined, {why}"
+            ));
+            break;
+        }
         match attached_set(target, thread) {
             Ok(true) => {
                 return Reply::new(
@@ -145,7 +173,6 @@ fn activate(hwnd: i64, flags: Flags) -> Reply {
     }
     Reply::new(Status::Refused, detail)
 }
-
 fn minimize(hwnd: i64) -> Reply {
     let w = window(hwnd);
     if !usable(w) {
@@ -180,7 +207,7 @@ fn restore(hwnd: i64) -> Reply {
 impl Handler for Ops {
     fn handle(&mut self, command: Command) -> Reply {
         match command {
-            Command::Activate { hwnd, flags } => activate(hwnd, flags),
+            Command::Activate { hwnd, flags, front } => activate(hwnd, flags, front),
             Command::Minimize { hwnd } => minimize(hwnd),
             Command::Restore { hwnd } => restore(hwnd),
         }

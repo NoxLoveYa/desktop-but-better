@@ -12,6 +12,10 @@ pub mod exit {
     pub const COPY_FAILED: i32 = 6;
     pub const TASK_FAILED: i32 = 7;
     pub const REMOVE_FAILED: i32 = 8;
+    /// The install folder or the installed file can be changed by accounts other than administrators.
+    pub const UNSAFE_FOLDER: i32 = 9;
+    /// The running helper's file was replaced or changed while it was being installed.
+    pub const SOURCE_CHANGED: i32 = 10;
 }
 
 /// What the settings window shows for the helper.
@@ -48,6 +52,8 @@ pub fn message_for_exit(code: i32, installing: bool) -> String {
         exit::COPY_FAILED => "The helper could not be copied into the Program Files folder.".into(),
         exit::TASK_FAILED => "The scheduled task for the helper could not be created.".into(),
         exit::REMOVE_FAILED => "The helper could not be removed completely.".into(),
+        exit::UNSAFE_FOLDER => "The helper was not installed: the Program Files folder for it can be changed by accounts other than administrators. Fix its permissions (only SYSTEM and Administrators may write there) or delete the folder, then try again.".into(),
+        exit::SOURCE_CHANGED => "The helper was not installed: it could not confirm that the file it copies is the one that was started (it was replaced or is in use). Try again.".into(),
         other => format!(
             "The helper's {} failed (exit code {other}).",
             if installing { "setup" } else { "removal" }

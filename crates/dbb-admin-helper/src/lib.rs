@@ -4,11 +4,11 @@
 //!
 //! This library is what dbb-shell, dbb-settings and the helper's own program share:
 //!
-//! - [`protocol`], [`policy`], [`registration`], [`names`], [`cli`], [`state`]: pure rules (the wire format and its strict
-//!   decoding, who may connect, what setup registered, the names, the command line, the status the settings window
-//!   shows), tested on any OS;
-//! - `server` (the helper's side of the pipe), `client` (dbb-shell's side), `setup` (install, remove, status, the UAC
-//!   request), on the Windows API.
+//! - [`protocol`], [`policy`], [`registration`], [`names`], [`cli`], [`state`], [`trust`]: pure rules (the wire format and
+//!   its strict decoding, who may connect, what setup registered, the names, the command line, who may write the install
+//!   folder, the status the settings window shows), tested on any OS;
+//! - `fsid` (file identity), `server` (the helper's side of the pipe), `client` (dbb-shell's side), `setup` (install,
+//!   remove, status, the UAC request), on the Windows API.
 //!
 //! The helper takes three commands, each on one window handle: activate, minimise, restore. It starts nothing and reads no
 //! path from a client.
@@ -19,9 +19,12 @@ pub mod policy;
 pub mod protocol;
 pub mod registration;
 pub mod state;
+pub mod trust;
 
 #[cfg(windows)]
 pub mod client;
+#[cfg(windows)]
+pub mod fsid;
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]

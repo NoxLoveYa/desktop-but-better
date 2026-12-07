@@ -361,7 +361,12 @@ the z-order step: the plain `SetForegroundWindow` (dbb-shell calls `AllowSetFore
 while the click is still the last input), then the attach to the foreground window's thread, then the target's thread,
 each checked with `GetForegroundWindow`, never a hung thread. **The fullscreen rules stay dbb-shell's** and travel as flags
 (`join_front`, `join_target`): the thread of a fullscreen app, in front or as the target, is never joined, and no flag at
-all when the input that entitles us is no longer the last one. Never an Alt key, never synthetic input. Minimise and Restore
+all when the input that entitles us is no longer the last one. The answers are read on one foreground window, and
+that window's handle goes in the request too (`front`, protocol version 2): the helper attaches to the front thread or to
+the target's only while `GetForegroundWindow()` still equals it, checked right before each attach, and otherwise does not
+join and replies `Refused` with the reason ("the foreground window changed (0x.., now 0x..)"). Without it a game that came
+up fullscreen between dbb-shell's check and the helper's attach would have been joined. Never an Alt key, never synthetic
+input. Minimise and Restore
 only queue (`ShowWindowAsync`), so a hung window cannot stall the helper; Restore leaves a window that is not minimised
 alone (`SW_RESTORE` would un-maximise it). The order of an activation is raise, then restore (step 5 of §2.5).
 
@@ -387,7 +392,26 @@ succeeded (a cancelled prompt leaves the switch as it was). The elevated run:
 
 - copies the helper into `%ProgramFiles%\desktop-but-better\` (the folder keeps its inherited permissions: administrators
   write, users do not), because a task that ran a file the user can write would give every program of the user silent
-  admin rights;
+  admin rights. What is copied is **the running file itself, not a path**: the elevated run starts from the folder of
+  `dbb-settings.exe`, which the user can write, and Windows lets a running file be renamed, so a copy by path (`current_exe`
+  keeps the starting path) after the prompt would carry whatever program was put at that path into Program Files. Instead
+  the run reads the name the system has mapped as its image (`GetMappedFileNameW` on the image base follows a rename), opens
+  that file for reading **without** `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE` (from then on it cannot be written, renamed
+  or deleted), reads the mapped name again, opens the file at it and requires the same volume serial and file index as the
+  open handle and the same name from `GetFinalPathNameByHandleW`, and copies by reading from the handle (to a new file,
+  then a rename). A swap after the user approved the prompt therefore no longer works. **What this does not cover: code of the
+  same user that swapped the file before the user approved the prompt.** The prompt names `dbb-admin-helper.exe` and the
+  file is not signed, so Windows shows "Unknown publisher" and the user cannot tell the copy from a replaced one; only code
+  signing (a certificate this project does not have) would close that. The helper also calls `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` as the
+  first statement of `main` and is linked with `/DEPENDENTLOADFLAG:0x800`, so a DLL planted next to the file is never
+  loaded by name;
+- checks the permissions before and after: the install folder (after it is created or found) and the installed file
+  (after the rename) must be owned by SYSTEM, Administrators or TrustedInstaller, and none of write, append, delete,
+  delete-child, `WRITE_DAC` or `WRITE_OWNER` may be granted to anyone else (`trust::ace_problem`; a deny entry only narrows;
+  an entry type that cannot be read is refused; a `CREATOR OWNER` entry flagged inherit-only is accepted: it does not apply
+  to the folder, and in a file created in it it turns into an entry for that file's owner, which the check of the installed
+  file covers). Otherwise the run ends with exit code 9, removes the task and the installed file (an older task would still
+  run a file others can change), and the settings window says the folder's permissions are the problem;
 - writes the task definition into that same folder (never `%TEMP%`: the file is read by an elevated process), creates the
   Task Scheduler task `desktop-but-better admin helper` from it (`schtasks /Create /XML`) and deletes the file: one user (the
   SID), interactive logon only, highest privileges, **no trigger**, one instance, runs `<install>\dbb-admin-helper.exe --serve`;
@@ -397,36 +421,63 @@ succeeded (a cancelled prompt leaves the switch as it was). The elevated run:
 
 The settings window shows the state: the toggle is on or off; a line at start says "out of date" when the installed copy
 differs byte for byte from the one next to `dbb-settings.exe`, "not installed" when the key is on without a helper, and
-"still installed" when the key is off with one. The installed copy is replaced by switching the setting off and on.
+"still installed" when the key is off with one. The two files are compared on a worker thread (sizes first, bytes only when
+the sizes match), never on the UI thread; the line appears when the worker is done, if nothing else is on the status line.
+The installed copy is replaced by switching the setting off and on. The elevated run is waited for without a time limit, and
+the toggle stays busy until it ends, so a second request cannot start while the first is still running; it starts in the
+system folder.
+
+**Accepted risk, said plainly.** With the helper on, **any program that runs as you can bring an elevated window (an admin
+console, say) to the front while you type**: the pipe takes only the one registered `dbb-shell.exe`, but code of the same user
+can run that file itself and send the commands, and the helper cannot tell the difference. What it can do is only what the
+three commands do (raise, minimise, restore a visible top-level window), never run anything. The settings toggle says the
+same in its hint.
 
 **Lifetime.** While the setting is on, dbb-shell starts the task once at its start (`schtasks /Run`, from the worker) and
 connects, waiting up to 6 s for the pipe (the one bounded wait, on the worker). The helper has no timer and no poll: one
 kernel wait on two handles (the pipe read and the client's process). It exits when the accepted client's process
-ends, when the pipe breaks, or when no client was accepted within 120 s (a single wait deadline, so a helper whose dbb-shell
-died first does not linger). Switching the setting off drops the connection, which ends the helper.
+ends, when the pipe breaks, or when no client was accepted within 120 s of its start (one deadline taken before the loop, so
+neither a refused client nor anything else moves it, and a helper whose dbb-shell died first does not linger). If the pipe
+has not appeared a second after the task was run, the worker runs the task once more (the first run may have been lost).
+Switching the setting off drops the connection, which ends the helper. The helper serves only while its token is elevated
+(`--serve` exits with failure otherwise, so an unelevated copy never makes the pipe).
 
 **Pipe and security model.**
 
 - The pipe `\\.\pipe\dbb-admin-helper-<SID>` is made by the helper as the first instance of its name
   (`FILE_FLAG_FIRST_PIPE_INSTANCE`, one instance), message mode, `PIPE_REJECT_REMOTE_CLIENTS`, with a protected DACL
-  `D:P(A;;GRGW;;;<SID>)` and an explicit medium mandatory label `S:(ML;;NW;;;ME)` (the helper is high, dbb-shell medium):
+  `D:P(A;;0x120183;;;<SID>)` (read and write data, read and write attributes, read control, synchronize: **not**
+  `FILE_CREATE_PIPE_INSTANCE`, so the user can talk to the pipe but never make another instance of it; dbb-shell opens it with
+  exactly those rights) and an explicit medium mandatory label `S:(ML;;NW;;;ME)` (the helper is high, dbb-shell medium):
   only the current user. A program that made the name first makes the helper fail instead of being
-  served, and dbb-shell checks that the pipe's server is the installed helper's image before sending anything. dbb-shell opens
-  the pipe with `SECURITY_IDENTIFICATION`, so the server cannot impersonate it.
-- The helper checks the connecting client (`GetNamedPipeClientProcessId`): same session as the helper, and its image path is
-  exactly the `dbb-shell.exe` registered at setup (case, separators and a `\\?\` prefix ignored). A refused client gets one
+  served. dbb-shell checks, before sending anything, that the pipe's server is the installed helper's file (compared by file
+  identity: volume serial and file index) **and that the server process's token is elevated**
+  (`TokenIsElevated`, and high integrity or above when it can be read; a medium process reads this on a high one with
+  `PROCESS_QUERY_LIMITED_INFORMATION` and `TOKEN_QUERY`; an unreadable token counts as not elevated): an unelevated stand-in
+  that is the installed file, started by the user and listening on the name before the helper, is refused (`NotElevated`).
+  dbb-shell opens the pipe with `SECURITY_IDENTIFICATION`, so the server cannot impersonate it.
+- The helper checks the connecting client (`GetNamedPipeClientProcessId`): same session as the helper, and its image is the
+  `dbb-shell.exe` registered at setup, by file identity (both files are opened for attributes and their volume serial and
+  file index compared; when one cannot be opened, a text comparison with `CompareStringOrdinal(..., TRUE)` after unifying
+  separators and dropping a `\\?\` prefix decides). **This stops a program that connects by accident or a moved or renamed
+  dbb-shell; it does not stop code of the same user**, which can run the registered file itself (the accepted risk above). A refused client gets one
   `Rejected` reply with the reason ("switch the setting off and on to register it again"), is disconnected, and the helper
   waits for the next. A dbb-shell that moved (a rebuild elsewhere) is therefore refused until the setting is switched off and
   on, and the log says so.
-- The protocol is a fixed 20-byte request (magic, version, operation, flags, reserved zero bytes, handle) with strict
-  decoding (`protocol::decode_request`): wrong length, magic, version, operation, flags, reserved bytes or a handle that is
-  not one (zero, or outside the 32 significant bits) is refused, never guessed. Version mismatch: the helper replies
-  `Version` with its own, dbb-shell falls back to its normal path and marks the helper out of date.
+- The protocol is a fixed 28-byte request (magic, version, operation, flags, reserved zero bytes, handle, front window;
+  version 2) with strict decoding (`protocol::decode_request`): wrong length, magic, version, operation, flags, reserved
+  bytes or a handle that is not one (zero, or outside the 32 significant bits; the front window may also be zero) is
+  refused, never guessed. The version is read before the length, so a version 1 client (20 bytes) still learns that it is out
+  of date. Version mismatch: the helper replies `Version` with its own, dbb-shell falls back to its normal path and marks the
+  helper out of date.
 - What a stolen or rogue client could do is what the helper does: raise, minimise or restore a visible top-level window. The
   consent is the UAC prompt of the setup; the registration binds one `dbb-shell.exe` and one user. The remaining weakness is
   the prompt itself: a program of the user can start the same prompt (it names `dbb-admin-helper.exe`) and, if the user
-  approves, register a `dbb-shell.exe` placed next to its own copy of the helper. The result is still only window control,
-  never code execution, because the task runs the copy in Program Files and the pipe takes no path.
+  approves, register a `dbb-shell.exe` placed next to its own copy of the helper, **or put its own program in place of the
+  helper before the user approves**; nothing short of code signing tells the copy from a replaced one (the copy taken after
+  approval is the file that was started, see Setup). A swap *after* approval no longer works. Without such a swap the result
+  is still only window control, never code execution, because the task runs the copy in Program Files and the pipe takes no
+  path.
 - The helper never touches explorer or the taskbar (AGENTS.md "Safety" is unchanged).
 
 **Decisions that were not obvious.**

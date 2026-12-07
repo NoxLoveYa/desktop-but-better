@@ -10,10 +10,12 @@ fn every_request() -> Vec<Request> {
         Request::Command(Command::Activate {
             hwnd: 0x164c0f7a,
             flags: Flags::default(),
+            front: 0,
         }),
         Request::Command(Command::Activate {
             hwnd: 0x164c0f7a,
             flags: both,
+            front: 0x2a0b1c,
         }),
         Request::Command(Command::Activate {
             hwnd: -0x1000,
@@ -21,6 +23,7 @@ fn every_request() -> Vec<Request> {
                 join_front: false,
                 join_target: true,
             },
+            front: 0,
         }),
         Request::Command(Command::Minimize { hwnd: 7 }),
         Request::Command(Command::Restore {
@@ -42,10 +45,11 @@ fn every_request_round_trips() {
 fn a_message_of_the_wrong_length_is_refused() {
     let m = encode_request(&Request::Hello);
     assert_eq!(decode_request(&[]), Err(DecodeError::Length(0)));
-    assert_eq!(decode_request(&m[..19]), Err(DecodeError::Length(19)));
+    assert_eq!(decode_request(&m[..7]), Err(DecodeError::Length(7)));
+    assert_eq!(decode_request(&m[..27]), Err(DecodeError::Length(27)));
     let mut long = m.to_vec();
     long.push(0);
-    assert_eq!(decode_request(&long), Err(DecodeError::Length(21)));
+    assert_eq!(decode_request(&long), Err(DecodeError::Length(29)));
 }
 
 #[test]
@@ -87,6 +91,7 @@ fn undefined_flags_are_refused_and_only_activate_takes_flags() {
     let mut m = encode_request(&Request::Command(Command::Activate {
         hwnd: 5,
         flags: Flags::default(),
+        front: 0,
     }));
     m[9] = 4;
     assert_eq!(decode_request(&m), Err(DecodeError::Flags(4)));
@@ -107,6 +112,7 @@ fn a_command_needs_a_window_handle_and_hello_takes_none() {
         Command::Activate {
             hwnd: 0,
             flags: Flags::default(),
+            front: 0,
         },
         Command::Minimize { hwnd: 0 },
         Command::Restore { hwnd: 0 },
@@ -117,6 +123,64 @@ fn a_command_needs_a_window_handle_and_hello_takes_none() {
     let mut m = encode_request(&Request::Hello);
     m[12] = 9;
     assert_eq!(decode_request(&m), Err(DecodeError::Handle(9)));
+}
+
+#[test]
+fn another_version_is_reported_whatever_the_length() {
+    // A version 1 client sends 20 bytes, a future one more: both learn that they are out of date.
+    for len in [20usize, 28, 40] {
+        let mut m = vec![0u8; len];
+        m[0..4].copy_from_slice(b"DBBA");
+        m[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(decode_request(&m), Err(DecodeError::Version(1)), "{len}");
+    }
+}
+
+#[test]
+fn the_front_window_is_a_handle_or_zero_and_only_an_activation_has_one() {
+    let activate = |flags, front| {
+        encode_request(&Request::Command(Command::Activate {
+            hwnd: 5,
+            flags,
+            front,
+        }))
+    };
+    let target = Flags {
+        join_front: false,
+        join_target: true,
+    };
+    // No front window and a target join: the target is joined while there still is none.
+    assert!(decode_request(&activate(target, 0)).is_ok());
+    for bad in [1i64 << 32, i64::MAX, i64::MIN] {
+        assert_eq!(
+            decode_request(&activate(target, bad)),
+            Err(DecodeError::Handle(bad)),
+            "{bad:#x}"
+        );
+    }
+    for r in [
+        Request::Command(Command::Minimize { hwnd: 5 }),
+        Request::Command(Command::Restore { hwnd: 5 }),
+        Request::Hello,
+    ] {
+        let mut m = encode_request(&r);
+        m[20] = 7;
+        assert_eq!(decode_request(&m), Err(DecodeError::Handle(7)), "{r:?}");
+    }
+}
+
+#[test]
+fn joining_the_front_thread_names_the_front_window() {
+    let both = Flags {
+        join_front: true,
+        join_target: true,
+    };
+    let m = encode_request(&Request::Command(Command::Activate {
+        hwnd: 5,
+        flags: both,
+        front: 0,
+    }));
+    assert_eq!(decode_request(&m), Err(DecodeError::Flags(3)));
 }
 
 #[test]
@@ -143,6 +207,7 @@ fn the_command_names_the_window_and_itself() {
     let c = Command::Activate {
         hwnd: 3,
         flags: Flags::default(),
+        front: 0,
     };
     assert_eq!((c.hwnd(), c.name()), (3, "activate"));
     assert_eq!(Command::Minimize { hwnd: 4 }.name(), "minimize");

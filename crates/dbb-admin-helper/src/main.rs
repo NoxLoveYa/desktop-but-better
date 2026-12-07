@@ -9,7 +9,19 @@ mod ops;
 mod run;
 
 #[cfg(windows)]
+use windows::Win32::System::LibraryLoader::{
+    SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
+
+#[cfg(windows)]
 fn main() {
+    // First statement, before anything can load a library: from now on a DLL is found in System32 only, never next to the
+    // program or in the current folder (the program may start from a folder the user can write). The link flag
+    // `/DEPENDENTLOADFLAG:0x800` (build.rs) does the same for the libraries the loader brings in before `main` runs.
+    // SAFETY: a plain call with a documented flag.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_err() {
+        std::process::exit(1);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::process::exit(run::run(&args));
 }

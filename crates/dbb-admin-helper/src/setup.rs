@@ -22,8 +22,10 @@ use crate::{
     state::{status_from, Status},
 };
 
+mod acl;
 mod elevated;
 mod request;
+mod source;
 mod xml;
 
 pub use elevated::{install, uninstall};
@@ -69,12 +71,18 @@ pub fn system_dir() -> Option<PathBuf> {
     (n > 0 && n < buf.len()).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n])))
 }
 
+/// Whether two files hold the same bytes: the sizes first (a different size is an answer without reading anything), the
+/// bytes only when the sizes match. `None` when one cannot be read.
 fn same_file_contents(a: &Path, b: &Path) -> Option<bool> {
+    if std::fs::metadata(a).ok()?.len() != std::fs::metadata(b).ok()?.len() {
+        return Some(false);
+    }
     let (a, b) = (std::fs::read(a).ok()?, std::fs::read(b).ok()?);
     Some(a == b)
 }
 
-/// The helper's state for the settings window. `shipped`: the `dbb-admin-helper.exe` next to the running program.
+/// The helper's state for the settings window. `shipped`: the `dbb-admin-helper.exe` next to the running program. Reads both
+/// files in full when their sizes are equal: call it from a worker thread, never the UI thread.
 pub fn status(shipped: &Path) -> Status {
     let installed = installed_exe();
     let installed_ok = installed.as_deref().is_some_and(Path::is_file);

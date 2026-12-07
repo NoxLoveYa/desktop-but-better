@@ -6,10 +6,11 @@
 use windows::{
     core::{HSTRING, PCWSTR},
     Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE},
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY},
         Storage::FileSystem::{
-            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
-            OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_READ_ATTRIBUTES,
+            FILE_READ_DATA, FILE_SHARE_NONE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING,
+            SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE,
         },
         System::Pipes::{
             GetNamedPipeServerProcessId, SetNamedPipeHandleState, WaitNamedPipeW,
@@ -19,8 +20,8 @@ use windows::{
 };
 
 use crate::{
+    fsid::same_image,
     pipe::{self, Read},
-    policy::same_path,
     protocol::{self, Reply, Request, Status},
     winproc::{self, Handle},
 };
@@ -34,6 +35,9 @@ pub enum ConnectError {
     Open(String),
     /// A program other than the installed helper serves the pipe.
     WrongServer(String),
+    /// The program that serves the pipe runs without administrator rights (a stand-in for the helper), or its token could
+    /// not be read.
+    NotElevated(String),
     /// The helper speaks another protocol version (its own).
     Version(u32),
     /// The helper refused this program (the reason it gave).
@@ -49,6 +53,12 @@ impl std::fmt::Display for ConnectError {
             ConnectError::Open(e) => write!(f, "the helper's pipe could not be opened: {e}"),
             ConnectError::WrongServer(e) => {
                 write!(f, "the pipe is served by {e}, not the installed helper")
+            }
+            ConnectError::NotElevated(e) => {
+                write!(
+                    f,
+                    "the pipe is served by {e}, which has no administrator rights"
+                )
             }
             ConnectError::Version(v) => {
                 write!(
@@ -80,13 +90,21 @@ pub struct Connection {
     pub server_pid: u32,
 }
 
+/// What the client asks of the pipe: read and write data, read and write attributes (the message read mode), synchronize;
+/// the same as the helper's DACL grants and no more (`GENERIC_WRITE` would ask for the right to make a pipe instance).
+const PIPE_CLIENT_RIGHTS: u32 = FILE_READ_DATA.0
+    | FILE_WRITE_DATA.0
+    | FILE_READ_ATTRIBUTES.0
+    | FILE_WRITE_ATTRIBUTES.0
+    | SYNCHRONIZE.0;
+
 fn open_pipe(name: &HSTRING) -> Result<Handle, ConnectError> {
     for attempt in 0..2 {
         // SAFETY: `name` outlives the call.
         let opened = unsafe {
             CreateFileW(
                 PCWSTR(name.as_ptr()),
-                GENERIC_READ.0 | GENERIC_WRITE.0,
+                PIPE_CLIENT_RIGHTS,
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
@@ -113,8 +131,18 @@ fn open_pipe(name: &HSTRING) -> Result<Handle, ConnectError> {
     Err(ConnectError::Open("the pipe stayed busy".into()))
 }
 
-/// Opens the helper's pipe `pipe_name`, checks that `server_image` (the installed helper's path) serves it, and shakes hands.
+/// Opens the helper's pipe `pipe_name`, checks that `server_image` (the installed helper's path) serves it, that the
+/// server runs elevated, and shakes hands.
 pub fn connect(pipe_name: &str, server_image: &str) -> Result<Connection, ConnectError> {
+    connect_with(pipe_name, server_image, true)
+}
+
+/// [`connect`]; `require_elevated` is false only in the tests, whose stand-in server is the unelevated test program.
+pub(crate) fn connect_with(
+    pipe_name: &str,
+    server_image: &str,
+    require_elevated: bool,
+) -> Result<Connection, ConnectError> {
     let pipe = open_pipe(&HSTRING::from(pipe_name))?;
     let mode = PIPE_READMODE_MESSAGE;
     // SAFETY: `mode` is a live local.
@@ -125,10 +153,25 @@ pub fn connect(pipe_name: &str, server_image: &str) -> Result<Connection, Connec
     unsafe { GetNamedPipeServerProcessId(pipe.raw(), &mut server_pid) }
         .map_err(|e| ConnectError::Open(e.to_string()))?;
     let image = winproc::image_of_pid(server_pid).unwrap_or_default();
-    if !same_path(&image, server_image) {
+    if !same_image(&image, server_image) {
         return Err(ConnectError::WrongServer(format!(
             "pid {server_pid} ({image})"
         )));
+    }
+    // The installed file is only ever started elevated, but a program can make the pipe name first and run from anywhere
+    // that file is: the token says whether this is the helper as the task runs it.
+    if require_elevated {
+        match winproc::is_pid_elevated(server_pid) {
+            Some(true) => {}
+            Some(false) => {
+                return Err(ConnectError::NotElevated(format!("pid {server_pid}")));
+            }
+            None => {
+                return Err(ConnectError::NotElevated(format!(
+                    "pid {server_pid} (its token could not be read)"
+                )));
+            }
+        }
     }
     let event = pipe::event().ok_or_else(|| ConnectError::Open("no event".into()))?;
     let mut c = Connection {

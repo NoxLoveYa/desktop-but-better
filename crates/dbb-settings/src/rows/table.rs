@@ -87,7 +87,7 @@ pub const ROWS: &[Row] = &[
         "Admin windows",
         "apps.admin_windows",
         "Control admin windows (such as Task Manager)",
-        "Windows stops a normal program from bringing the window of an administrator program to the front or minimising it, so the dock and Alt+Tab cannot toggle Task Manager. This installs a small helper that runs as administrator (it asks for your approval once when you switch this on, and once when you switch it off). The helper only brings those windows to the front, minimises and restores them, only when dbb asks, and it ends when dbb ends.",
+        "Windows stops a normal program from bringing the window of an administrator program to the front or minimising it, so the dock and Alt+Tab cannot toggle Task Manager. This installs a small helper that runs as administrator (it asks for your approval once when you switch this on, and once when you switch it off). The helper only brings those windows to the front, minimises and restores them, only when dbb asks, and it ends when dbb ends. While it is on, any program that runs as you can also bring an administrator window, such as an admin console, to the front while you type.",
         Control::Toggle,
     ),
     // Appearance (the live preview strip is W15b)

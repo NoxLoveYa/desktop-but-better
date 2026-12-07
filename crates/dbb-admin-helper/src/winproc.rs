@@ -2,13 +2,15 @@
 
 use std::path::PathBuf;
 
+use crate::policy::server_token_ok;
 use windows::{
     core::PWSTR,
     Win32::{
         Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL},
         Security::{
-            Authorization::ConvertSidToStringSidW, GetTokenInformation, TokenElevation, TokenUser,
-            TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+            Authorization::ConvertSidToStringSidW, GetSidSubAuthority, GetSidSubAuthorityCount,
+            GetTokenInformation, TokenElevation, TokenIntegrityLevel, TokenUser, TOKEN_ELEVATION,
+            TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
         },
         System::{
             RemoteDesktop::ProcessIdToSessionId,
@@ -121,11 +123,8 @@ pub fn current_user_sid() -> Option<String> {
     }
 }
 
-/// Whether this process runs with an elevated token.
-pub fn is_elevated() -> bool {
-    let Some(token) = own_token() else {
-        return false;
-    };
+/// Whether `token` is an elevated one (`TokenIsElevated`).
+fn token_elevated(token: &Handle) -> Option<bool> {
     let mut elevation = TOKEN_ELEVATION::default();
     let mut returned = 0u32;
     // SAFETY: `elevation` is a live local of exactly the size passed.
@@ -138,10 +137,51 @@ pub fn is_elevated() -> bool {
             &mut returned,
         )
     }
-    .is_ok()
-        && elevation.TokenIsElevated != 0
+    .ok()?;
+    Some(elevation.TokenIsElevated != 0)
 }
 
+/// The integrity level of `token` as a RID (`0x2000` medium, `0x3000` high, `0x4000` system).
+fn token_integrity_rid(token: &Handle) -> Option<u32> {
+    let mut needed = 0u32;
+    // SAFETY: the size query: no buffer, the call reports the length it needs.
+    let _ = unsafe { GetTokenInformation(token.raw(), TokenIntegrityLevel, None, 0, &mut needed) };
+    // u64 elements: the buffer holds a TOKEN_MANDATORY_LABEL, which needs pointer alignment.
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8).max(1)];
+    // SAFETY: `buf` is at least `needed` bytes and aligned for the structure; the SID it points at lives in `buf`.
+    unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            (buf.len() * 8) as u32,
+            &mut needed,
+        )
+        .ok()?;
+        let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        (count > 0).then(|| *GetSidSubAuthority(sid, u32::from(count) - 1))
+    }
+}
+
+/// Whether this process runs with an elevated token.
+pub fn is_elevated() -> bool {
+    own_token().and_then(|t| token_elevated(&t)) == Some(true)
+}
+
+/// Whether the process `pid` runs with administrator rights: its token elevated and, when readable, at high integrity or
+/// above ([`crate::policy::server_token_ok`]). A medium process may read this from a high one with
+/// `PROCESS_QUERY_LIMITED_INFORMATION` and `TOKEN_QUERY`. `None` when the token cannot be read.
+pub fn is_pid_elevated(pid: u32) -> Option<bool> {
+    let process = open_for_wait(pid)?;
+    let mut token = HANDLE::default();
+    // SAFETY: `token` is a live local; the handle is wrapped at once.
+    unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY, &mut token) }.ok()?;
+    let token = Handle(token);
+    let elevated = token_elevated(&token)?;
+    Some(server_token_ok(elevated, token_integrity_rid(&token)))
+}
 /// The path of the running program.
 pub fn current_exe() -> Option<PathBuf> {
     std::env::current_exe().ok()

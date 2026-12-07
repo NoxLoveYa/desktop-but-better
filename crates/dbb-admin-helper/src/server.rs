@@ -1,11 +1,15 @@
 //! The helper's side of the pipe (docs/window-switching.md 2.8). One pipe instance, one client at a time:
 //!
-//! - the pipe is made with a DACL for the current user's SID only, refuses remote clients, and is the first instance of its
-//!   name (a program that made the name first makes the helper fail instead of being served);
-//! - a connecting client is checked ([`crate::policy::check`]: same session, the `dbb-shell.exe` registered at setup); a
+//! - the pipe is made with a DACL for the current user's SID only (read and write, no right to make another instance),
+//!   refuses remote clients, and is the first instance of its name (a program that made the name first makes the helper
+//!   fail instead of being served);
+//! - a connecting client is checked ([`crate::policy::check_with`]: same session, the `dbb-shell.exe` registered at setup,
+//!   compared by file identity); a
 //!   refused one gets one [`Status::Rejected`] reply with the reason and is disconnected, and the helper waits for the next;
 //! - once a client is accepted the helper lives and dies with it: it waits on the client's process handle and on the pipe,
 //!   and returns when either ends ([`Exit`]). Nothing polls: the wait is one kernel wait on three handles.
+
+use std::time::{Duration, Instant};
 
 use windows::{
     core::{HSTRING, PCWSTR},
@@ -33,6 +37,7 @@ use windows::{
 };
 
 use crate::{
+    fsid,
     pipe::{self, Read},
     policy::{self, Client, Expected},
     protocol::{self, Command, DecodeError, Reply, Request, Status},
@@ -60,8 +65,8 @@ pub struct Options {
     /// The user's SID text: the pipe's DACL grants this user only.
     pub sid: String,
     pub expected: Expected,
-    /// How long to wait for the first accepted client (`FOREVER`: no limit). One deadline, not a timer: a helper whose
-    /// client never came ends instead of lingering.
+    /// How long to wait for the first accepted client (`FOREVER`: no limit), counted from the start of [`serve`]: one
+    /// deadline that a refused client does not move, not a timer. A helper whose client never came ends instead of lingering.
     pub first_client_ms: u32,
 }
 
@@ -76,11 +81,16 @@ pub enum Exit {
     NoClient,
 }
 
-/// The pipe's security descriptor: a protected DACL that allows only `sid`, read and write, and an explicit medium
+/// What the user's entry in the pipe's DACL grants: read and write data, read and write attributes (the client sets
+/// message read mode), read control and synchronize. Not `GENERIC_WRITE`, which on a pipe includes
+/// `FILE_CREATE_PIPE_INSTANCE`: the user may talk to the pipe, never make another instance of it.
+const USER_PIPE_RIGHTS: &str = "0x120183";
+
+/// The pipe's security descriptor: a protected DACL that allows only `sid`, [`USER_PIPE_RIGHTS`], and an explicit medium
 /// mandatory label (the helper runs at high integrity, dbb-shell at medium: with the label said out loud the client's write
 /// does not depend on the default label an elevated creator's object gets).
 fn descriptor_text(sid: &str) -> String {
-    format!("D:P(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)")
+    format!("D:P(A;;{USER_PIPE_RIGHTS};;;{sid})S:(ML;;NW;;;ME)")
 }
 
 /// Creates the pipe. `Err` with a sentence when it cannot be made (the name is taken, the SID is not one).
@@ -229,16 +239,29 @@ fn serve_client(
     }
 }
 
+/// What is left of `total_ms` after `elapsed`; `FOREVER` stays forever. Pure.
+fn remaining_ms(total_ms: u32, elapsed: Duration) -> u32 {
+    if total_ms == FOREVER {
+        return FOREVER;
+    }
+    let left = Duration::from_millis(u64::from(total_ms)).saturating_sub(elapsed);
+    // Rounded up: a millisecond left is a millisecond waited, never a wait of zero that says "no client" early.
+    (left.as_nanos().div_ceil(1_000_000) as u32).min(FOREVER - 1)
+}
+
 /// Makes the pipe and serves until the accepted client ends, the pipe breaks or no client comes in time.
 pub fn serve(opts: &Options, handler: &mut dyn Handler) -> Result<Exit, String> {
+    let began = Instant::now();
     let pipe = create_pipe(opts)?;
     let event = pipe::event().ok_or("could not make an event")?;
     loop {
-        if !wait_for_client(pipe.raw(), &event, opts.first_client_ms) {
+        // The deadline is for the first accepted client: a refused one leaves only what is left of it.
+        let left = remaining_ms(opts.first_client_ms, began.elapsed());
+        if left == 0 || !wait_for_client(pipe.raw(), &event, left) {
             return Ok(Exit::NoClient);
         }
         let (client, process) = read_client(pipe.raw());
-        match policy::check(&client, &opts.expected) {
+        match policy::check_with(&client, &opts.expected, fsid::same_image) {
             Ok(()) => {
                 let exit = serve_client(pipe.raw(), &event, process.as_ref(), handler);
                 // SAFETY: a plain call on our own pipe; the client may already be gone.
@@ -253,6 +276,5 @@ pub fn serve(opts: &Options, handler: &mut dyn Handler) -> Result<Exit, String> 
         }
     }
 }
-
 #[cfg(test)]
 mod tests;

@@ -2,7 +2,7 @@
 
 use dbb_admin_helper::{
     cli::{self, Mode},
-    names,
+    fsid, names,
     policy::Expected,
     server::{self, Exit, Options},
     setup,
@@ -17,7 +17,7 @@ use crate::ops::Ops;
 /// whose client never came (it exited meanwhile) ends instead of lingering.
 const FIRST_CLIENT_MS: u32 = 120_000;
 
-/// Exit code of `--serve` when it cannot serve (not set up, wrong place, wrong user, pipe taken).
+/// Exit code of `--serve` when it cannot serve (not elevated, not set up, wrong place, wrong user, pipe taken).
 const SERVE_FAILED: i32 = 1;
 
 /// Runs the mode `args` ask for.
@@ -30,15 +30,22 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Whether this program is the installed copy (the helper serves only from the folder only administrators can write).
+/// Whether this program is the installed copy (the helper serves only from the folder only administrators can write): the
+/// same file by identity, not by spelling.
 fn is_installed_copy() -> bool {
     let (Some(me), Some(installed)) = (winproc::current_exe(), setup::installed_exe()) else {
         return false;
     };
-    matches!((me.canonicalize(), installed.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    fsid::id_of_path(&me.to_string_lossy())
+        .is_some_and(|a| fsid::id_of_path(&installed.to_string_lossy()).is_some_and(|b| a == b))
 }
 
 fn serve() -> i32 {
+    // An unelevated copy would make the pipe name for a program that is not the helper: the one that connects to it
+    // (dbb-shell) checks the server's token too, but the helper never serves without the rights it is installed for.
+    if !winproc::is_elevated() {
+        return SERVE_FAILED;
+    }
     let Some(registration) = setup::read_registration() else {
         return SERVE_FAILED;
     };

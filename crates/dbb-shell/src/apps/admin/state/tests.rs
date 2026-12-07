@@ -34,6 +34,7 @@ fn a_version_mismatch_is_out_of_date_a_refusal_is_rejected_and_the_rest_is_faile
         ConnectError::NoPipe,
         ConnectError::Open("busy".into()),
         ConnectError::WrongServer("pid 4".into()),
+        ConnectError::NotElevated("pid 4".into()),
         ConnectError::Handshake("timeout".into()),
     ] {
         assert_eq!(after_connect_error(&e), HelperState::Failed, "{e}");

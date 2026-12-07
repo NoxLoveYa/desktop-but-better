@@ -57,3 +57,30 @@ fn a_missing_installed_copy_reads_as_off() {
         );
     }
 }
+
+#[test]
+fn files_are_compared_by_size_first_then_by_bytes() {
+    let dir = std::env::temp_dir().join(format!("dbb-same-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    };
+    let (a, same, longer, other) = (
+        write("a", b"abcd"),
+        write("same", b"abcd"),
+        write("longer", b"abcde"),
+        write("other", b"abce"),
+    );
+    assert_eq!(same_file_contents(&a, &same), Some(true));
+    assert_eq!(same_file_contents(&a, &longer), Some(false));
+    assert_eq!(
+        same_file_contents(&a, &other),
+        Some(false),
+        "same size, other bytes"
+    );
+    assert_eq!(same_file_contents(&a, &dir.join("missing")), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -91,3 +91,30 @@ fn a_mismatch_says_what_to_do() {
     .to_string();
     assert!(text.contains("register it again"), "{text}");
 }
+
+#[test]
+fn a_server_token_must_be_elevated_and_high_when_the_level_is_known() {
+    assert!(server_token_ok(true, Some(0x3000)));
+    assert!(server_token_ok(true, Some(0x4000)), "system");
+    assert!(server_token_ok(true, None), "level unreadable, flag set");
+    assert!(!server_token_ok(false, Some(0x3000)));
+    assert!(!server_token_ok(false, Some(0x2000)), "a medium stand-in");
+    assert!(!server_token_ok(false, None));
+    assert!(!server_token_ok(true, Some(0x2000)));
+}
+
+#[test]
+fn the_caller_chooses_how_the_image_is_compared() {
+    let c = client(Some(1), Some(r"C:\renamed\whatever.exe"));
+    assert!(check(&c, &expected()).is_err());
+    assert_eq!(check_with(&c, &expected(), |_, _| true), Ok(()));
+    assert!(matches!(
+        check_with(&c, &expected(), |_, _| false),
+        Err(Reject::OtherImage { .. })
+    ));
+}
+
+#[test]
+fn a_tidy_path_keeps_its_case() {
+    assert_eq!(tidy_path(r"\\?\C:\Apps/dbb\"), r"C:\Apps\dbb");
+}

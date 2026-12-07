@@ -49,6 +49,8 @@ pub enum UserEvent {
     Dbb(DbbJob, DbbOutcome),
     /// The elevated setup or removal of the administrator helper ended (`true`: installing).
     AdminHelper(bool, Result<(), String>),
+    /// The administrator helper's state, read on a worker at the window's start.
+    AdminStatus(dbb_admin_helper::state::Status),
 }
 
 /// A slider that keeps moving is written at most this often (and once more when it is let go).

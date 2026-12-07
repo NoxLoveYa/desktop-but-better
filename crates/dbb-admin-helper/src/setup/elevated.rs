@@ -1,16 +1,22 @@
 //! What the elevated `--install` and `--uninstall` runs do. They run once each, behind one UAC prompt, and touch only the
 //! install folder and the one task. Every path comes from the system (`SHGetKnownFolderPath`, `GetSystemDirectoryW`), never
-//! from an environment variable or an argument.
+//! from an environment variable or an argument. What is copied is the running file itself, taken by [`super::source`]; the
+//! folder it is copied to, and the file in it, must be changeable by administrators only ([`super::acl`]).
 
 use std::{
+    io,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
-use super::{install_dir, registration_path, system_dir, task_xml};
-use crate::{names, registration::Registration, state::exit, winproc};
+use super::{
+    acl, install_dir, registration_path,
+    source::{open_running_image, Source},
+    system_dir, task_xml,
+};
+use crate::{fsid::id_of_path, names, registration::Registration, state::exit, winproc};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -55,23 +61,51 @@ fn utf16_file(text: &str) -> Vec<u8> {
     bytes
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+/// Why the copy into the install folder did not happen.
+enum CopyError {
+    Io,
+    /// The folder or the installed file can be changed by someone who is not an administrator.
+    Unsafe,
 }
 
-/// Copies this program into the install folder (the folder keeps its inherited permissions: administrators write there).
-fn install_copy(me: &Path, dir: &Path) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    let dest = dir.join(names::HELPER_EXE);
-    if same_file(me, &dest) {
-        return Ok(dest);
+impl From<io::Error> for CopyError {
+    fn from(_: io::Error) -> Self {
+        CopyError::Io
     }
-    let staged = dir.join(format!("{}.new", names::HELPER_EXE));
-    std::fs::copy(me, &staged)?;
-    retry_a_while(|| std::fs::rename(&staged, &dest))?;
+}
+
+/// Copies the running file into the install folder, after checking the folder, and checks the installed file. The folder
+/// keeps its inherited permissions (administrators write there); a folder that was there before, or whose inheritance gave
+/// somebody else a write right, is refused.
+fn install_copy(source: &Source, dir: &Path) -> Result<PathBuf, CopyError> {
+    std::fs::create_dir_all(dir)?;
+    acl::check(dir).map_err(|_| CopyError::Unsafe)?;
+    let dest = dir.join(names::HELPER_EXE);
+    // Started from the installed file already (the task's own): nothing to copy.
+    let already = id_of_path(&dest.to_string_lossy()).is_some_and(|id| id == source.id);
+    if !already {
+        let staged = dir.join(names::STAGED_EXE);
+        match std::fs::remove_file(&staged) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        source.copy_to(&staged)?;
+        retry_a_while(|| std::fs::rename(&staged, &dest))?;
+    }
+    acl::check(&dest).map_err(|_| CopyError::Unsafe)?;
     Ok(dest)
 }
 
+/// After a refusal of the folder: the task of an earlier install would still run the file in it, which somebody else could
+/// change, so the task and the file go (best effort; the exit code says it was not installed).
+fn disarm(dir: &Path) {
+    if task_exists() {
+        let _ = schtasks(&["/Delete", "/TN", names::TASK_NAME, "/F"]);
+    }
+    for name in [names::HELPER_EXE, names::STAGED_EXE] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
 /// Writes the task definition into the install folder, creates the task from it and removes the file again.
 fn create_task(sid: &str, exe: &Path, dir: &Path) -> bool {
     let Some(xml) = task_xml(sid, &exe.to_string_lossy()) else {
@@ -103,12 +137,15 @@ pub fn install(sid: &str) -> i32 {
     if winproc::current_user_sid().as_deref() != Some(sid) {
         return exit::OTHER_USER;
     }
-    let (Some(me), Some(dir)) = (winproc::current_exe(), install_dir()) else {
+    let Some(dir) = install_dir() else {
         return exit::COPY_FAILED;
     };
+    // The file that really runs, locked, not the path it started from (which the user can have swapped since the prompt).
+    let Ok(source) = open_running_image() else {
+        return exit::SOURCE_CHANGED;
+    };
     // The one client the helper will serve: the `dbb-shell.exe` that ships next to this file.
-    let client = me.with_file_name(names::CLIENT_EXE);
-    let Ok(client) = client.canonicalize() else {
+    let Ok(client) = source.dir.join(names::CLIENT_EXE).canonicalize() else {
         return exit::NO_CLIENT;
     };
     end_task();
@@ -116,8 +153,13 @@ pub fn install(sid: &str) -> i32 {
         // Half done must read as "off".
         let _ = std::fs::remove_file(reg);
     }
-    let Ok(exe) = install_copy(&me, &dir) else {
-        return exit::COPY_FAILED;
+    let exe = match install_copy(&source, &dir) {
+        Ok(exe) => exe,
+        Err(CopyError::Unsafe) => {
+            disarm(&dir);
+            return exit::UNSAFE_FOLDER;
+        }
+        Err(CopyError::Io) => return exit::COPY_FAILED,
     };
     if !create_task(sid, &exe, &dir) {
         return exit::TASK_FAILED;
@@ -159,6 +201,7 @@ pub fn uninstall() -> i32 {
     let gone = [
         names::REGISTRATION_FILE,
         names::HELPER_EXE,
+        names::STAGED_EXE,
         names::TASK_FILE,
     ]
     .iter()

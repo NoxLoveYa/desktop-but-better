@@ -20,7 +20,10 @@ use dbb_admin_helper::{
     setup, winproc,
 };
 
-use super::{route::may_start, state, HelperState};
+use super::{
+    route::{may_start, should_rerun_task},
+    state, HelperState,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -51,6 +54,8 @@ pub enum Job {
     Activate {
         hwnd: i64,
         flags: Flags,
+        /// The foreground window the flags were judged on (`0`: none, or no join allowed).
+        front: i64,
         restore: Option<i64>,
     },
     Minimize {
@@ -180,7 +185,8 @@ fn start() -> Option<Connection> {
         return None;
     };
     let began = Instant::now();
-    let mut task_started = false;
+    let mut task_started: Option<Instant> = None;
+    let mut rerun = false;
     loop {
         match client::connect(&pipe, &exe) {
             Ok(c) => {
@@ -188,16 +194,31 @@ fn start() -> Option<Connection> {
                 state::set_ready(c.server_pid);
                 return Some(c);
             }
-            Err(ConnectError::NoPipe | ConnectError::Open(_))
+            Err(e @ (ConnectError::NoPipe | ConnectError::Open(_)))
                 if began.elapsed() < Duration::from_millis(CONNECT_MS) =>
             {
-                if !task_started {
-                    task_started = true;
-                    if !run_task() {
-                        log::warn!("admin helper: the task \"{}\" could not be started: set it up again in the settings", names::TASK_NAME);
-                        state::set(HelperState::Failed);
-                        return None;
+                match task_started {
+                    None => {
+                        task_started = Some(Instant::now());
+                        if !run_task() {
+                            log::warn!("admin helper: the task \"{}\" could not be started: set it up again in the settings", names::TASK_NAME);
+                            state::set(HelperState::Failed);
+                            return None;
+                        }
                     }
+                    // The pipe is still missing a second after the run: the run may have been lost, so run it once more.
+                    Some(at)
+                        if e == ConnectError::NoPipe
+                            && should_rerun_task(at.elapsed().as_millis() as u64, rerun) =>
+                    {
+                        rerun = true;
+                        log::info!(
+                            "admin helper: no pipe after {} ms: running the task again",
+                            at.elapsed().as_millis()
+                        );
+                        let _ = run_task();
+                    }
+                    Some(_) => {}
                 }
                 std::thread::sleep(Duration::from_millis(CONNECT_STEP_MS));
             }
@@ -230,9 +251,10 @@ fn perform(c: &mut Connection, job: Job) -> Result<(), CallError> {
         Job::Activate {
             hwnd,
             flags,
+            front,
             restore,
         } => {
-            call(c, Cmd::Activate { hwnd, flags })?;
+            call(c, Cmd::Activate { hwnd, flags, front })?;
             // Raise first, restore after (docs/window-switching.md 2.5 step 5): the restore even when the raise was refused.
             if let Some(window) = restore {
                 call(c, Cmd::Restore { hwnd: window })?;

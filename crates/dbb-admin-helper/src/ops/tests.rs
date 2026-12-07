@@ -56,10 +56,31 @@ fn a_handle_that_is_no_window_is_not_usable_and_no_command_touches_it() {
         Command::Activate {
             hwnd: 0x7ffffff0,
             flags: flags(true, true),
+            front: 0x1234,
         },
         Command::Minimize { hwnd: 0x7ffffff0 },
         Command::Restore { hwnd: 0x7ffffff0 },
     ] {
         assert_eq!(ops.handle(c).status, Status::NotUsable, "{c:?}");
     }
+}
+
+#[test]
+fn a_join_needs_the_foreground_window_the_flags_were_judged_on() {
+    assert_eq!(front_unchanged(0x1234, 0x1234), Ok(()));
+    assert_eq!(
+        front_unchanged(0, 0),
+        Ok(()),
+        "no front window then, none now"
+    );
+    let why = front_unchanged(0x1234, 0x99).unwrap_err();
+    assert!(why.contains("0x1234") && why.contains("0x99"), "{why}");
+    assert!(
+        front_unchanged(0, 0x99).is_err(),
+        "a window appeared in front"
+    );
+    assert!(
+        front_unchanged(0x1234, 0).is_err(),
+        "the front window went away"
+    );
 }

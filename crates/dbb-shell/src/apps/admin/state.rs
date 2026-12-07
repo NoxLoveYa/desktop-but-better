@@ -82,6 +82,7 @@ pub fn after_connect_error(e: &ConnectError) -> HelperState {
         ConnectError::NoPipe
         | ConnectError::Open(_)
         | ConnectError::WrongServer(_)
+        | ConnectError::NotElevated(_)
         | ConnectError::Handshake(_) => HelperState::Failed,
     }
 }

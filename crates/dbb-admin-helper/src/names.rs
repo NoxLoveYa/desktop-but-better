@@ -6,6 +6,9 @@ pub const TASK_NAME: &str = "desktop-but-better admin helper";
 /// The helper's file name, in the install folder and next to `dbb-shell.exe`.
 pub const HELPER_EXE: &str = "dbb-admin-helper.exe";
 
+/// The file the copy is written to first, in the install folder, and renamed to [`HELPER_EXE`] when it is complete.
+pub const STAGED_EXE: &str = "dbb-admin-helper.exe.new";
+
 /// The client the helper serves, next to the helper's source folder.
 pub const CLIENT_EXE: &str = "dbb-shell.exe";
 
