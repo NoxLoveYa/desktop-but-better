@@ -21,7 +21,7 @@ use dbb_admin_helper::{
 };
 
 use super::{
-    route::{may_start, should_rerun_task},
+    route::{may_start, restore_follows, should_rerun_task},
     state, HelperState,
 };
 
@@ -254,10 +254,18 @@ fn perform(c: &mut Connection, job: Job) -> Result<(), CallError> {
             front,
             restore,
         } => {
-            call(c, Cmd::Activate { hwnd, flags, front })?;
-            // Raise first, restore after (docs/window-switching.md 2.5 step 5): the restore even when the raise was refused.
+            let reply = call(c, Cmd::Activate { hwnd, flags, front })?;
+            // Raise first, restore after (docs/window-switching.md 2.5 step 5), but only when the activation took the
+            // foreground: after a refusal the helper showed the window without activation, and `SW_RESTORE` would activate it.
             if let Some(window) = restore {
-                call(c, Cmd::Restore { hwnd: window })?;
+                if restore_follows(reply.status) {
+                    call(c, Cmd::Restore { hwnd: window })?;
+                } else {
+                    log::info!(
+                        "admin helper: restore {window:#x} skipped: the activation was {:?} (shown without activation)",
+                        reply.status
+                    );
+                }
             }
         }
         Job::Minimize { hwnd } => {

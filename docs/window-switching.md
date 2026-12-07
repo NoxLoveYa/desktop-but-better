@@ -356,10 +356,29 @@ opened by the agent; the live check is step 6 of the owner's list below.
 calls from a high-integrity process, which UIPI lets through. It accepts **three commands, each on one window handle**:
 Activate (with flags), Minimise, Restore, plus the handshake Hello (its version). It starts nothing, takes no path and
 runs no action. It validates that the handle is a visible top-level window (`IsWindow`, `IsWindowVisible`,
-`GetAncestor(GA_ROOT) == hwnd`) and answers `NotUsable` otherwise. Activate is the ladder of §2.5 without the mask key and
-the z-order step: the plain `SetForegroundWindow` (dbb-shell calls `AllowSetForegroundWindow(helper pid)` just before,
-while the click is still the last input), then the attach to the foreground window's thread, then the target's thread,
-each checked with `GetForegroundWindow`, never a hung thread. **The fullscreen rules stay dbb-shell's** and travel as flags
+`GetAncestor(GA_ROOT) == hwnd`) and answers `NotUsable` otherwise. Activate is the ladder of §2.5 without the mask key, **and without the plain
+`SetForegroundWindow`** (owner's report 2026-12-07: the helper is not the foreground process and holds no right, so Windows
+refused every plain call and flashed the target's taskbar button, which revealed the hidden Windows taskbar; in the normal
+path the same refused plain call is followed at once by a successful attach, whose activation clears the flash). The first
+call is the attached one: the attach to the foreground window's thread, then the target's thread, each checked with
+`GetForegroundWindow`, never a hung thread. The target's thread is joined only when no window holds the foreground (NULL on
+entry): attached to the target alone it gains no right while another thread holds the foreground, and the refused call would
+flash the taskbar (log: `target join skipped: foreground held by another thread`).
+`ops::decide` fixes what may be tried before any call, from the flags, the `front` of the request and the foreground read on
+entry (`GetForegroundWindow()` before any call of ours, logged as `foreground on entry`): the foreground is still `front` →
+the joins stand; NULL → the front thread is not joined, the target's is; another window → nothing is joined or raised. When
+no join took the foreground, the window only goes to the top of the z-order without activation (`SetWindowPos`, as §2.5
+step 4b), and only if, **right before that call**, `GetForegroundWindow()` still equals the window the request was judged
+on and the joins did not stop on a changed foreground (`ops::raise_gate`; otherwise the detail says `z-order raise skipped:
+...`). Over a fullscreen app (a front window named while no front join is allowed) the raise is made only when the target is
+on another monitor than that window (`MonitorFromWindow` of both, as `covers_fullscreen_front` in the normal path; an unknown
+monitor means no raise; with a modal popup as the target, the window and the popup must both be on another monitor). No raise
+either when the window or its popup is hung (`z-order raise skipped: target hung`): the asynchronous call would run late on
+the hung thread, possibly over a game that came up meanwhile. A minimised target is first shown with `ShowWindowAsync(SW_SHOWNOACTIVATE)` (the window and its
+popup, whichever is minimised), as §2.5 step 4b; no `SW_RESTORE` there, it would activate the window and flash its button.
+The reply is `Refused` with the steps in its detail. dbb-shell sends the Restore only after an activation that was `Ok`
+(`route::restore_follows`); after a refusal the window was shown by the raise. `AllowSetForegroundWindow(helper pid)` is
+still called by dbb-shell but nothing in the helper depends on it. **The fullscreen rules stay dbb-shell's** and travel as flags
 (`join_front`, `join_target`): the thread of a fullscreen app, in front or as the target, is never joined, and no flag at
 all when the input that entitles us is no longer the last one. The answers are read on one foreground window, and
 that window's handle goes in the request too (`front`, protocol version 2): the helper attaches to the front thread or to
@@ -368,7 +387,9 @@ join and replies `Refused` with the reason ("the foreground window changed (0x..
 up fullscreen between dbb-shell's check and the helper's attach would have been joined. Never an Alt key, never synthetic
 input. Minimise and Restore
 only queue (`ShowWindowAsync`), so a hung window cannot stall the helper; Restore leaves a window that is not minimised
-alone (`SW_RESTORE` would un-maximise it). The order of an activation is raise, then restore (step 5 of §2.5).
+alone (`SW_RESTORE` would un-maximise it). The order of an activation is raise, then restore (step 5 of §2.5), the restore
+only when the raise step was an activation that took the foreground. A failed detach from a thread is logged in the detail
+(`(detach failed)`).
 
 **Routing** (`apps::admin`, called from `focus::bring_to_front_keyed` and `focus::try_minimize`):
 
@@ -382,7 +403,7 @@ alone (`SW_RESTORE` would un-maximise it). The order of an activation is raise, 
    refuse it (...)`. A click on an elevated window while the helper is "not running" starts it again, at most once per 10 s;
    the setting, a display change and a session change start it at once.
 3. *No waiting.* The calls are queued to a worker thread (`apps::admin::worker`, asleep in `recv`); the UI thread only
-   queues. The reply (`admin helper: activate 0x..: Ok: plain ok`) is logged when it comes; the activation's `Way` is
+   queues. The reply (`admin helper: activate 0x..: Ok: no plain call; foreground on entry 0x..; attach front thread N: taken`) is logged when it comes; the activation's `Way` is
    `Delegated`. Each call times out after 1.5 s, which drops the connection and marks the helper not running.
 
 **Setup and removal** (`apps.admin_windows`, off by default and in the release defaults, local, never in a preset). The
@@ -968,7 +989,7 @@ possible; not by agents):
 | A kernel anti-cheat flags a process with a keyboard hook | Hook absent while a fullscreen app is in front (default); off by default overall |
 | DWM thumbnail of a minimised window is a placeholder | App icon in the box (designed in) |
 | Popup host changes touch every content (`MiddleDown/Up`) | Defaults keep behaviour; WS-E checks each `match` |
-| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Activate, minimise and restore go to the admin helper (§2.8, opt-in); `WM_CLOSE` stays refused and logged. Whether the foreground grant from dbb-shell reaches the elevated helper (`AllowSetForegroundWindow` across integrity levels) is [U]: the helper's attach to the foreground thread is the fallback, and check 11 confirms it |
+| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Activate, minimise and restore go to the admin helper (§2.8, opt-in); `WM_CLOSE` stays refused and logged. The helper makes no plain `SetForegroundWindow` (it would be refused and flash the taskbar, §2.8); its attach to the foreground thread is the way, and check 11 confirms it |
 | Large lists: 40 live thumbnails cost DWM GPU time while open | Visible rows only; nothing when closed; measured once (check 9) |
 
 Open for the owner (none blocks the build): liquid glass for the switcher; thumbnails on dock hover (Windows shows them
