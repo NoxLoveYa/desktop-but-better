@@ -22,9 +22,11 @@ const LLKHF_INJECTED: u32 = 0x10;
 /// `dwExtraInfo` of the keys the hook sends itself ("DBMK"): the machine skips these and only these.
 pub const MASK_TAG: usize = 0x4442_4D4B;
 
-/// Whether an event is the hook's own mask key: injected, and carrying [`MASK_TAG`].
-pub fn is_own_key(flags: u32, extra: usize) -> bool {
-    flags & LLKHF_INJECTED != 0 && extra == MASK_TAG
+/// Whether an event is one of our own injected keys, which the machine skips: injected, and either the hook's mask key
+/// (carrying [`MASK_TAG`]) or sent while the activation ladder injects its Alt and Ctrl tap (`ladder_keys`:
+/// `dbb_activate::injecting()`; those keys carry no tag, and `SendInput` runs them through the hook before it returns).
+pub fn is_own_key(flags: u32, extra: usize, ladder_keys: bool) -> bool {
+    flags & LLKHF_INJECTED != 0 && (extra == MASK_TAG || ladder_keys)
 }
 
 /// What the thread does to its keyboard hook.

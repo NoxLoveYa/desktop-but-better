@@ -1,6 +1,6 @@
 //! The opt-in elevated helper (docs/window-switching.md 2.8): a tiny process that brings windows of administrator programs
-//! to the front, minimises and restores them, because Windows' User Interface Privilege Isolation stops dbb-shell (medium
-//! integrity) from doing it.
+//! to the front (restoring a minimised one) and minimises them, because Windows' User Interface Privilege Isolation stops
+//! dbb-shell (medium integrity) from doing it.
 //!
 //! This library is what dbb-shell, dbb-settings and the helper's own program share:
 //!
@@ -10,8 +10,8 @@
 //! - `fsid` (file identity), `server` (the helper's side of the pipe), `client` (dbb-shell's side), `setup` (install,
 //!   remove, status, the UAC request), on the Windows API.
 //!
-//! The helper takes three commands, each on one window handle: activate, minimise, restore. It starts nothing and reads no
-//! path from a client.
+//! The helper takes two commands, each on one window handle: activate (the ladder of `dbb-activate`, which restores a
+//! minimised window first) and minimise. It starts nothing and reads no path from a client.
 
 pub mod cli;
 pub mod names;

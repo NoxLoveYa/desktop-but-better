@@ -3,10 +3,8 @@ use super::*;
 fn activation(hwnd: Hwnd) -> Activation {
     Activation {
         hwnd,
-        foreground_to: hwnd,
-        restore: false,
         grant: true,
-        attach: true,
+        escalate: true,
     }
 }
 

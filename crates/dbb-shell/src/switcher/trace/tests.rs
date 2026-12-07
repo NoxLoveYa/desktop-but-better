@@ -77,20 +77,33 @@ fn a_commit_far_from_the_open_is_not_a_tap_time() {
 }
 
 #[test]
-fn the_keys_sent_over_a_fullscreen_app_are_in_the_line_only_when_there_were_some() {
+fn the_hooks_mask_key_over_a_fullscreen_app_is_in_the_line_only_when_it_was_sent() {
     let mut t = trace();
     t.end = Some(End::Cancelled);
-    assert!(!t.line(CloseReason::Content).contains("mask keys"));
-    t.masks = Report {
-        hook: 1,
-        ui: 1,
-        after: Some(true),
-    };
+    assert!(!t.line(CloseReason::Content).contains("mask key"));
+    t.hook_mask_over_fullscreen = true;
     let line = t.line(CloseReason::Content);
     assert!(
         line.contains(
-            "UI took Open after 4 ms, mask keys over a fullscreen app: 2 (hook 1, ui 1), fg after mask: taken, closed"
+            "UI took Open after 4 ms, the hook sent its mask key over a fullscreen app (its anti-cheat sees the key), closed"
         ),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_switch_whose_ladder_runs_on_its_thread_is_named_queued() {
+    let mut t = trace();
+    t.raise = "front before 0x5; plain refused (error 0); the rest runs on its thread".into();
+    t.end = Some(End::Switched {
+        hwnd: 0x20,
+        index: 1,
+        how: Activation::Held,
+        way: Some(Way::Queued),
+    });
+    let line = t.line(CloseReason::Content);
+    assert!(
+        line.contains("activation Queued [front before 0x5;"),
         "{line}"
     );
 }

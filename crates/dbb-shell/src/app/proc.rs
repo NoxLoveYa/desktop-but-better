@@ -222,9 +222,6 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
             with_app(tag, |a| a.on_replace_retry_timer())
         }
         WM_TIMER if wp.0 == msgs::TIMER_MEDIA_GRACE => with_app(tag, |a| a.on_media_grace()),
-        WM_TIMER if wp.0 == msgs::TIMER_ACTIVATE_RETRY => {
-            with_app(tag, |_| crate::apps::focus::on_retry_timer())
-        }
         WM_APP_QUIT | WM_CLOSE => with_app(tag, |a| a.quit(Quit::All)),
         WM_APP_RESTART => with_app(tag, |a| a.quit(Quit::Restart)),
         WM_APP_REVEAL => {

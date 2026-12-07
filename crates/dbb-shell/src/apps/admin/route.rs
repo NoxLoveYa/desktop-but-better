@@ -1,8 +1,6 @@
 //! Which path a window takes (docs/window-switching.md 2.8). Pure.
 
-use dbb_admin_helper::protocol::{Flags, Status};
-
-use super::{HelperState, Hwnd};
+use super::HelperState;
 
 /// Where an activation or a minimise goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +9,24 @@ pub enum Route {
     Normal,
     /// The admin helper, which runs elevated and so is not stopped by User Interface Privilege Isolation.
     Helper,
+}
+
+/// Which window of an activation is elevated: the one the user chose, or the one in front (whose thread our attach cannot
+/// join and whose input drops our keys: User Interface Privilege Isolation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elevated {
+    /// The target window's process, by its id.
+    Target(u32),
+    /// The foreground window's process.
+    Front(u32),
+}
+
+/// The elevated party of an activation, from the elevated process of the target and of the foreground window (each `None`
+/// when that window is not elevated, or there is none). The target comes first: it is the one the user asked for.
+pub fn elevated_party(target: Option<u32>, front: Option<u32>) -> Option<Elevated> {
+    target
+        .map(Elevated::Target)
+        .or_else(|| front.map(Elevated::Front))
 }
 
 /// Only a window of an elevated process, and only while the helper is connected and current, goes to the helper. Every other
@@ -22,46 +38,6 @@ pub fn route(elevated: bool, helper: HelperState) -> Route {
     } else {
         Route::Normal
     }
-}
-
-/// What the helper may join for one activation (docs/window-switching.md 2.5 step 4): nothing unless the input that entitles
-/// us is still the last one (`attach`: the same rule as the normal raise), and never the thread of a fullscreen app, in
-/// front or as the target (a kernel anti-cheat may read the attach as tampering). `front` is the foreground window the
-/// fullscreen answers were read on (`0`: none, so there is no front thread to join); the request carries it, and the helper
-/// joins only while it still is in front. The helper itself leaves out a hung thread.
-///
-/// Coupling with the helper (`ops::decide`, `front_fullscreen`): the helper cannot read "fullscreen"; it guesses that the
-/// front window of a request is a fullscreen app exactly when the request names one (`front_for_request` != 0) while
-/// `join_front` is off. That holds here because `join_front` is off with `attach` on and a front window only for a
-/// fullscreen front. A new reason to switch `join_front` off must be told to the helper some other way.
-pub fn join_flags(
-    attach: bool,
-    front: Hwnd,
-    front_fullscreen: bool,
-    target_fullscreen: bool,
-) -> Flags {
-    Flags {
-        join_front: attach && front != 0 && !front_fullscreen,
-        join_target: attach && !target_fullscreen,
-    }
-}
-
-/// The front window a request names: the one the flags were judged on, and `0` when the flags allow no join at all (the
-/// helper then has nothing to compare).
-pub fn front_for_request(flags: Flags, front: Hwnd) -> i64 {
-    if flags.join_front || flags.join_target {
-        front as i64
-    } else {
-        0
-    }
-}
-
-/// Whether the Restore of a minimised window follows an Activate reply: only when the activation took the foreground. A
-/// refused one only raised the window without activation, and a `SW_RESTORE` would activate it (and flash its button, which
-/// reveals the hidden Windows taskbar); the helper already queued `SW_SHOWNOACTIVATE` for it in that case
-/// (docs/window-switching.md 2.8).
-pub fn restore_follows(activate: Status) -> bool {
-    activate == Status::Ok
 }
 
 /// Whether a start whose pipe has not appeared yet runs the task a second time: once, when `since_run_ms` (since the first

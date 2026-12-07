@@ -1578,16 +1578,15 @@ back on exit) is the smoke test, when the owner is at the PC.
 
 ## `dbb-admin-helper` (2026-12-07)
 
-A small crate that is both a library and a program (`crates/dbb-admin-helper`, the one dependency is `windows`), made for the
-opt-in elevated helper of `window-switching.md` §2.8. It depends on none of the other crates, and `dbb-shell` and
-`dbb-settings` depend on it.
+A small crate that is both a library and a program (`crates/dbb-admin-helper`, dependencies `windows` and `dbb-activate`), made for the
+opt-in elevated helper of `window-switching.md` §2.8. `dbb-shell` and `dbb-settings` depend on it.
 
 ```text
 crates/dbb-admin-helper/
   src/
     lib.rs            crate docs and the module list
-    protocol.rs       the wire format: Request (Hello | Command), Command (Activate, Minimize, Restore), Flags, Reply, Status;
-                      strict encode and decode                                                  (pure)
+    protocol.rs       the wire format, version 3: Request (Hello | Command), Command (Activate { escalate }, Minimize), Reply,
+                      Status; 20-byte requests, strict encode and decode                       (pure)
     policy.rs         who may connect: Client, Expected, check (same session, the registered dbb-shell.exe)  (pure)
     registration.rs   admin-helper.cfg text: client path and SID                                (pure)
     names.rs          task, file and pipe names, SID text check                                 (pure)
@@ -1606,7 +1605,7 @@ crates/dbb-admin-helper/
       acl.rs          owner and DACL walk of the install folder and file, set-owner to Administrators (Windows)
     winproc.rs        owned handle, image path and session of a process, the user's SID         (Windows)
     main.rs, run.rs   the program: the three modes as exit codes
-    ops.rs            the three commands on a window (the helper's handler)
+    ops.rs            the two commands on a window (the helper's handler; Activate = the `dbb-activate` ladder)
   build.rs            link args for the exe: static CRT, /DEPENDENTLOADFLAG:0x800
   tests/imports.rs    the built exe imports KnownDLLs only (PE import table against the registry list)
 ```
@@ -1615,3 +1614,24 @@ In `dbb-shell`: `apps/admin/` (`mod.rs` entry points `activate` and `minimize`, 
 per process, `route.rs` the pure routing, `state.rs` the helper's state, `worker.rs` the thread that starts the task and owns
 the connection), called from `apps/focus.rs`; `app/admin.rs` wires `apps.admin_windows`. In `dbb-settings`: `admin.rs` (the
 status lines) and the toggle in `os.rs` and `app/actions.rs`. In `dbb-config`: the `apps` section.
+
+## `dbb-activate` (2026-12-07)
+
+The activation ladder of `window-switching.md` §2.5 (owner decision 2026-12-07, option C of `proposals/fullscreen-activation.md`):
+one escalating way to make a window the foreground window. A small crate (dependency `windows` only) because two programs run
+it: `dbb-shell` and the elevated `dbb-admin-helper`. `dbb-shell` and `dbb-admin-helper` depend on it.
+
+```text
+crates/dbb-activate/
+  src/
+    lib.rs            crate docs and exports
+    ladder.rs         the ladder over the trait Os: first (restore, plain call), finish (attach, keys, z-order raise),
+                      run; Req, Step, Report, join_choice; the attach guard                    (pure)
+    inject.rs         the Alt and Ctrl sequence, InjectGuard and injecting(): the flag a keyboard hook reads (pure)
+    os.rs             WinOs: the Windows calls of the trait                                      (Windows)
+```
+
+In `dbb-shell`: `apps/focus.rs` (`Entitlement`, `plan`, `bring_to_front_as`, the thread of a queued activation),
+`apps/focus/line.rs` (the activation's log line, pure), `glass_window/popup.rs` (`take_foreground`, the whole ladder on the UI
+thread without pauses). Gone: `apps/focus/{retry,zorder}.rs`, `glass_window/raise.rs`, `switcher/fgkey.rs`, the
+`TIMER_ACTIVATE_RETRY` timer, `fullscreen::{is_fullscreen_app, is_fullscreen_target, restored_is_fullscreen, is_cloaked_surface}`.

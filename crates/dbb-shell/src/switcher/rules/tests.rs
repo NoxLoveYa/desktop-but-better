@@ -80,13 +80,25 @@ fn flags_become_up_and_alt() {
 
 #[test]
 fn only_the_hooks_own_tagged_key_is_its_own() {
-    assert!(is_own_key(0x10, MASK_TAG));
-    assert!(is_own_key(0x10 | 0x80, MASK_TAG), "the key up");
+    assert!(is_own_key(0x10, MASK_TAG, false));
+    assert!(is_own_key(0x10 | 0x80, MASK_TAG, false), "the key up");
     // Another program's injected key (a macro tool, a mouse button mapped to Alt+Tab) is input like any other.
-    assert!(!is_own_key(0x10, 0));
-    assert!(!is_own_key(0x10, MASK_TAG + 1));
+    assert!(!is_own_key(0x10, 0, false));
+    assert!(!is_own_key(0x10, MASK_TAG + 1, false));
     // The tag without the injected flag cannot come from our `SendInput`.
-    assert!(!is_own_key(0, MASK_TAG));
+    assert!(!is_own_key(0, MASK_TAG, false));
+}
+
+#[test]
+fn the_ladders_untagged_keys_are_its_own_only_while_it_injects() {
+    // The Alt and Ctrl tap of the activation ladder: injected, no tag, sent while `dbb_activate::injecting()`.
+    assert!(is_own_key(0x10, 0, true));
+    assert!(is_own_key(0x10 | 0x80, 0, true), "the key up");
+    // A real key typed in that moment has no injected flag: it is the user's.
+    assert!(!is_own_key(0, 0, true));
+    assert!(!is_own_key(0x80, 0, true));
+    // Outside the call, an untagged injected Alt is another program's input like any other.
+    assert!(!is_own_key(0x10, 0, false));
 }
 
 #[test]

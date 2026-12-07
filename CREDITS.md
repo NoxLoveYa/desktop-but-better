@@ -44,6 +44,11 @@ Techniques and fixes learned from it, with the file each was learned from:
   [`libs/utils/src/windows/foreground.rs`](https://github.com/eythaann/Seelen-UI/blob/master/libs/utils/src/windows/foreground.rs)
 - `APPBARDATA` / `SHAppBarMessage` usage facts for the state messages.
   [`libs/utils/src/windows/app_bar.rs`](https://github.com/eythaann/Seelen-UI/blob/master/libs/utils/src/windows/app_bar.rs)
+- Activation fallback (attach to the foreground thread, then an injected Alt+Ctrl tap, and an elevated service for protected
+  foregrounds): technique studied in Seelen UI (https://github.com/eythaann/Seelen-UI, AGPL-3.0); no code copied. Built as
+  the `dbb-activate` ladder (`docs/window-switching.md` 2.5, 2.8; option C of `docs/proposals/fullscreen-activation.md`,
+  chosen by the owner on 2026-12-07). The design agent studied the behaviour; the implementing agent worked from the proposal and
+  Microsoft's documentation only.
 
 ### ManagedShell (Cairo Shell)
 

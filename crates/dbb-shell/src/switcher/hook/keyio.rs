@@ -14,8 +14,8 @@ use crate::switcher::rules::MASK_TAG;
 
 /// The mask key, down and up (`docs/window-switching.md` 3.3): the app in front saw Alt go down and gets no Tab, so
 /// Windows would open its menu when Alt goes up. A key typed in between, even one nothing is bound to, ends that. Sent
-/// from the procedure itself, not after it: Alt's release may be the next event the system takes. The UI also sends it
-/// over a fullscreen app so Windows lets the foreground through. `true`: both events were taken.
+/// from the procedure itself, not after it: Alt's release may be the next event the system takes. `true`: both events
+/// were taken.
 pub fn send_mask_key() -> bool {
     let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
         r#type: INPUT_KEYBOARD,

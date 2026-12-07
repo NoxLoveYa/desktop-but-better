@@ -40,8 +40,7 @@ mod decide;
 mod keyio;
 mod ui;
 use decide::settle;
-use keyio::read_modifiers;
-pub use keyio::send_mask_key;
+use keyio::{read_modifiers, send_mask_key};
 pub use ui::{
     ack, end, fullscreen_mask_in, keys_in_fullscreen, set_front_fullscreen, set_keys_in_fullscreen,
 };
@@ -416,7 +415,7 @@ fn on_key(lparam: LPARAM) -> bool {
     };
     let mut machine = MACHINE.get();
     let key = Key {
-        injected: is_own_key(flags, kb.dwExtraInfo),
+        injected: is_own_key(flags, kb.dwExtraInfo, dbb_activate::injecting()),
         ..key_of(kb.vkCode, flags, kb.time, mods)
     };
     let verdict = machine.step(key, ui_state());

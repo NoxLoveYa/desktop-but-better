@@ -20,7 +20,6 @@ fn facts() -> Facts {
         front_is_target: false,
         popup: None,
         click_is_last_input: true,
-        target_hung: false,
     }
 }
 
@@ -33,27 +32,19 @@ fn popup(visible: bool, enabled: bool) -> Option<Popup> {
 }
 
 #[test]
-fn a_background_window_is_granted_then_raised_without_a_restore() {
+fn a_background_window_is_granted_then_the_ladder_runs() {
     assert_eq!(
         plan(&facts()),
         Some(Plan {
             foreground_to: W,
-            restore: false,
-            attach: true,
             grant: true,
         })
     );
 }
 
 #[test]
-fn the_dock_key_is_one_pair_and_only_with_the_setting_on() {
-    let key = dock_key(true).expect("the setting is on");
-    assert_eq!(key.left, 1, "one pair per click");
-    assert!(dock_key(false).is_none());
-}
-
-#[test]
-fn a_minimised_window_is_raised_then_restored() {
+fn a_minimised_window_gets_a_plan_even_when_it_counts_as_front() {
+    // The ladder restores it first (it reads IsIconic itself).
     let f = Facts {
         live: Live {
             minimized: true,
@@ -61,15 +52,13 @@ fn a_minimised_window_is_raised_then_restored() {
         },
         ..facts()
     };
-    let p = plan(&f).unwrap();
-    assert!(p.restore);
-    assert_eq!(p.foreground_to, W);
-    // A stale "front" answer for a minimised window still restores.
+    assert_eq!(plan(&f).unwrap().foreground_to, W);
+    // A stale "front" answer for a minimised window still gets one.
     let f = Facts {
         front_is_target: true,
         ..f
     };
-    assert!(plan(&f).unwrap().restore);
+    assert!(plan(&f).is_some());
 }
 
 #[test]
@@ -117,38 +106,15 @@ fn a_cloaked_minimised_window_is_not_restored() {
 }
 
 #[test]
-fn attach_needs_the_last_input_and_a_window_that_is_not_hung() {
+fn the_ladder_beyond_the_plain_call_needs_the_last_input() {
     let other_input = Facts {
         click_is_last_input: false,
         ..facts()
     };
     let p = plan(&other_input).unwrap();
-    assert!(!p.attach);
-    assert!(!p.grant, "no entitlement, no grant");
-    // The window is still raised and restored: Windows decides whether to flash.
+    assert!(!p.grant, "no entitlement, no grant, no attach, no keys");
+    // The window is still restored and asked for with the plain call: Windows decides whether to flash.
     assert_eq!(p.foreground_to, W);
-
-    let hung = Facts {
-        target_hung: true,
-        ..facts()
-    };
-    let p = plan(&hung).unwrap();
-    assert!(!p.attach);
-    assert!(p.grant);
-}
-
-#[test]
-fn a_hung_minimised_window_is_still_restored() {
-    let f = Facts {
-        target_hung: true,
-        live: Live {
-            minimized: true,
-            ..live()
-        },
-        ..facts()
-    };
-    let p = plan(&f).unwrap();
-    assert!(p.restore && !p.attach);
 }
 
 #[test]
@@ -198,4 +164,27 @@ fn a_click_entitles_until_other_input_arrives() {
     assert!(!click.is_last_input(Some(5_000 + super::super::pending::INPUT_GRACE_MS + 1)));
     // The system does not say when the last input was: not entitled.
     assert!(!click.is_last_input(None));
+}
+
+#[test]
+fn every_way_of_the_ladder_has_its_name_in_the_log() {
+    use dbb_activate::ladder::Way as Ladder;
+    for (from, to) in [
+        (Ladder::Plain, Way::Plain),
+        (Ladder::Attached, Way::Attached),
+        (Ladder::AttachedTarget, Way::AttachedTarget),
+        (Ladder::Injected, Way::Injected),
+        (Ladder::Raised, Way::Raised),
+        (Ladder::Failed, Way::Failed),
+    ] {
+        assert_eq!(Way::from(from), to);
+    }
+}
+
+#[test]
+fn the_switcher_measures_other_input_from_alts_release_and_a_held_foreground_from_now() {
+    assert_eq!(Entitlement::Switch { commit: Some(7) }.anchor(100), 7);
+    assert_eq!(Entitlement::Switch { commit: None }.anchor(100), 100);
+    assert_eq!(Entitlement::Foreground.anchor(100), 100);
+    assert_eq!(Entitlement::Click { at: 5 }.anchor(100), 5);
 }

@@ -67,9 +67,8 @@ impl Hooks {
     fn system() -> Self {
         Self {
             activate: |h| {
-                // One mask key pair over a fullscreen game when `switcher.in_fullscreen` is on.
-                let key = focus::dock_key(crate::switcher::keys_in_fullscreen());
-                focus::bring_to_front_keyed(h, Entitlement::Foreground, false, key);
+                // The shared ladder, over a fullscreen game too.
+                focus::bring_to_front_as(h, Entitlement::Foreground, "window list");
             },
             minimize: focus::minimize,
             close: focus::close,
@@ -84,8 +83,7 @@ impl Hooks {
     fn preview() -> Self {
         Self {
             activate: |h| {
-                let key = focus::dock_key(crate::switcher::keys_in_fullscreen());
-                focus::bring_to_front_keyed(h, Entitlement::click_now(), false, key);
+                focus::bring_to_front_as(h, Entitlement::click_now(), "window list");
             },
             ..Self::system()
         }

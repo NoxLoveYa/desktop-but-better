@@ -1,0 +1,15 @@
+[package]
+name = "dbb-activate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The activation ladder of desktop-but-better (docs/window-switching.md 2.5): one escalating way to bring a window to the foreground, shared by dbb-shell and the elevated admin helper. The ladder is pure over a trait; the Windows calls are in `WinOs`. Windows only."
+
+[lib]
+name = "dbb_activate"
+path = "src/lib.rs"
+
+# Nothing but `windows`: the admin helper links this crate and runs elevated, so it carries as little as possible.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }

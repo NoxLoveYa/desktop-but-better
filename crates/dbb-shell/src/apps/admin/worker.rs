@@ -16,12 +16,12 @@ use std::{
 use dbb_admin_helper::{
     client::{self, CallError, ConnectError, Connection},
     names,
-    protocol::{Command as Cmd, Flags, Reply, Request},
+    protocol::{Command as Cmd, Reply, Request},
     setup, winproc,
 };
 
 use super::{
-    route::{may_start, restore_follows, should_rerun_task},
+    route::{may_start, should_rerun_task},
     state, HelperState,
 };
 
@@ -50,13 +50,11 @@ enum Msg {
 /// One request to the helper, made in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
-    /// Bring `hwnd` to the front; then, when `restore` is set, restore that window (a minimised one).
+    /// Bring `hwnd` to the front (the helper restores it first when it is minimised); `escalate`: the steps beyond the
+    /// restore may run.
     Activate {
         hwnd: i64,
-        flags: Flags,
-        /// The foreground window the flags were judged on (`0`: none, or no join allowed).
-        front: i64,
-        restore: Option<i64>,
+        escalate: bool,
     },
     Minimize {
         hwnd: i64,
@@ -248,25 +246,10 @@ fn call(c: &mut Connection, command: Cmd) -> Result<Reply, CallError> {
 /// Makes the calls of a job in order. `Err`: the connection is no good any more.
 fn perform(c: &mut Connection, job: Job) -> Result<(), CallError> {
     match job {
-        Job::Activate {
-            hwnd,
-            flags,
-            front,
-            restore,
-        } => {
-            let reply = call(c, Cmd::Activate { hwnd, flags, front })?;
-            // Raise first, restore after (docs/window-switching.md 2.5 step 5), but only when the activation took the
-            // foreground: after a refusal the helper showed the window without activation, and `SW_RESTORE` would activate it.
-            if let Some(window) = restore {
-                if restore_follows(reply.status) {
-                    call(c, Cmd::Restore { hwnd: window })?;
-                } else {
-                    log::info!(
-                        "admin helper: restore {window:#x} skipped: the activation was {:?} (shown without activation)",
-                        reply.status
-                    );
-                }
-            }
+        Job::Activate { hwnd, escalate } => {
+            // The helper's keys pass through our own keyboard hook too: it must not read them as the user's Alt.
+            let _own_keys = dbb_activate::InjectGuard::new();
+            call(c, Cmd::Activate { hwnd, escalate })?;
         }
         Job::Minimize { hwnd } => {
             call(c, Cmd::Minimize { hwnd })?;

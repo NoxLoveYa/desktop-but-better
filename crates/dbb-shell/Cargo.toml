@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Not in [workspace.dependencies] (root Cargo.toml is limited to the members line for this package).
+dbb-activate = { workspace = true }
 dbb-admin-helper = { workspace = true }
 dbb-config = { path = "../dbb-config" }
 dbb-glass = { workspace = true }
