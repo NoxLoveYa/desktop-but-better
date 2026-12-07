@@ -245,11 +245,18 @@ fn pick_owned(candidates: impl IntoIterator<Item = (isize, u32)>, shell_pid: u32
 /// window's (when there is none, the first whose image is `explorer.exe`, as [`discover`]). `None` when explorer has
 /// none. Never a window of another process with the same class, which `FindWindowW` would return first if it is in
 /// front in z-order (our own tray host window).
+///
+/// A window of this process is skipped **before its title is read**: for a window of the calling process `GetWindowTextW`
+/// sends `WM_GETTEXT`, which from another thread waits until the window's thread pumps messages. Our own tray host window has
+/// that class, and the thread that owns it is blocked while the tray observer starts, so reading its title from the observer's
+/// thread waited until the starter gave up.
 pub fn explorer_primary_taskbar() -> Option<isize> {
+    let own = std::process::id();
     let windows: Vec<(isize, u32)> = find_all(PRIMARY_CLASS)
         .into_iter()
-        .filter(|h| title(*h).is_empty())
         .map(|h| (h, pid_tid(h).0))
+        .filter(|(_, pid)| *pid != own)
+        .filter(|(h, _)| title(*h).is_empty())
         .collect();
     let shell_hwnd = shell_window();
     let shell_pid = if shell_hwnd != 0 {

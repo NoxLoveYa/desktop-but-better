@@ -1211,7 +1211,11 @@ adds `k refused by UIPI (pid exe, … at most 8)`. Pure: a `Refusals` collector 
   `follow` look explorer's tray window up and install the hook then.
 - **A start that is too slow** (the thread is not ready after 3 s): the starter sets a cancel flag and goes on without an
   observer; the thread checks it before it installs a hook and again after it says it is ready, and ends (removing the hook,
-  destroying its window) when it is set. Nothing stays hooked that no handle holds.
+  destroying its window) when it is set. Nothing stays hooked that no handle holds. **The starter blocks its own thread**, so
+  nothing the observer's thread calls during the start may send a message to a window of the host's thread. Live case: the
+  start always took the full 3 s, because explorer's lookup (`explorer_primary_taskbar`) read the title of every
+  `Shell_TrayWnd`, ours included, and `GetWindowTextW` on a window of the calling process sends `WM_GETTEXT`, which from
+  another thread waits for the owner to pump. The lookup now skips windows of this process before it reads a title.
 - **Stop** (setting off, quit, end of session): `UnhookWindowsHookEx` before the window is destroyed and before the final
   `TaskbarCreated`; then end the observer thread. A dbb crash: the system removes a thread's hooks when the thread ends
   **[U: observed behaviour; check live once]**; a hook left behind finds no observer window and returns at once.
