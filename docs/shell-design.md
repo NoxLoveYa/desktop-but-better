@@ -667,6 +667,13 @@ windows and states out; unit-tested with event scripts.
 
 #### Tab title of Arc and Dia (2026-12-06)
 
+**Off (owner, 2026-12-07).** Any UI Automation client in Arc crashed Arc: first this watcher, which read the page's `Document`
+(a YouTube tab selected while another video played); then a narrower version that read and listened only to the native toolbar's
+address pill (`Button > ScrollViewer > TextBlock`, never inside `webContentsHost`) crashed Arc 1.6 s after a new tab opened
+(branch `shelved/arc-site-pill`, not merged). The watcher stays off in releases (`WATCH_ENABLED = cfg!(test)` in
+`apps/tab_title/mod.rs`); the bar shows "Arc". `spikes/tab-probe` can crash Arc too: run it only with the owner's OK. The text
+below describes the first version.
+
 Chrome, Edge and Firefox put the active tab in their window title; the window title path above shows it and is unchanged.
 Arc and Dia keep the window title at "Arc" / "Dia", so for them (a table by image name, `apps/tab_title/browsers.rs`) the bar
 shows the **active tab title** after the app name, read through UI Automation. Follows `top_bar.window_title`; no setting
