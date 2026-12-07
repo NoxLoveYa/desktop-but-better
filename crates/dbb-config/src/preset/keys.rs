@@ -74,6 +74,8 @@ pub const LOCAL_KEYS: &[&str] = &[
     "top_bar.enabled",
     "top_bar.tray",
     "top_bar.tray_expanded",
+    // The frame-rate limit follows this PC's monitors (device names, refresh rates).
+    "motion.fps_ratio",
     "dock.enabled",
     "dock.monitor",
     "dock.pinned",

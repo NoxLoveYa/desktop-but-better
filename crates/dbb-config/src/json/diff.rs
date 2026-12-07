@@ -37,7 +37,7 @@ pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings, forc
 }
 
 /// Keys whose object is one value: its own keys are device names (`\\.\DISPLAY1`, with dots), not settings keys.
-const LEAF_OBJECTS: [&str; 1] = ["top_bar.tray_expanded"];
+const LEAF_OBJECTS: [&str; 2] = ["top_bar.tray_expanded", "motion.fps_ratio"];
 
 fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Value>) {
     match v {

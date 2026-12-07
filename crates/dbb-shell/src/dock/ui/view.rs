@@ -4,10 +4,11 @@ use std::collections::HashSet;
 
 use dbb_config::{Dock, HoverEffect};
 use dbb_glass::RectF;
+use dbb_win::frame_clock::Frame as ClockFrame;
 
 use super::shared::{label_changed, slide_end, Shared, SlideCheck};
 use super::{anim_id, Clock, View, BOUNCE, PRESS, SCALE, SHIFT};
-use crate::anim::{Anim, Animator, Magnify};
+use crate::anim::{Anim, Animator, FrameLimit, Magnify};
 use crate::appbar::Placed;
 use crate::bar::window::BarWindow;
 use crate::bar::{scale, Piece, Rect};
@@ -48,6 +49,7 @@ impl View {
         Self {
             app_hwnd,
             animator,
+            limit: FrameLimit::default(),
             settings: Dock::default(),
             accent: render::DEFAULT_ACCENT,
             slots: Vec::new(),
@@ -376,15 +378,20 @@ impl View {
         glass.draw();
     }
 
-    /// One frame of the clock at `target` (the clock was acknowledged by `DockUi`): advance the animations and draw.
+    /// One frame of the clock (the clock was acknowledged by `DockUi`): advance the animations and draw. A dock with a
+    /// frame-rate limit (`motion.fps_ratio`, [`View::limit`]) draws on some ticks only; the tick that ends the run always
+    /// draws (the clock parks with it).
     pub(super) fn on_frame(
         &mut self,
         sh: &mut Shared,
         bar: &mut BarWindow,
         monitors: &[MonitorDesc],
-        target: i64,
+        frame: ClockFrame,
     ) {
-        let running = self.animator.on_frame(target);
+        let running = self.animator.on_frame(frame.target);
+        if !self.limit.should_draw(frame.target, frame.period, running) {
+            return;
+        }
         self.step_slide(sh, bar, monitors);
         self.step_hide(bar);
         // A refraction frame that arrives while the dock animates rides on this tick's present (and the next ones).

@@ -39,7 +39,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dbb_config::Dock;
+use dbb_config::{Dock, FpsRatio};
 use dbb_win::frame_clock::FrameClock;
 use windows::Win32::{
     Foundation::{HWND, LPARAM},
@@ -51,7 +51,7 @@ use super::items::{self, Slot};
 use super::layout::{Frame, Kind, Pose};
 use super::trigger::Trigger;
 use super::{input, Geometry};
-use crate::anim::{AnimId, Animator, ClockControl};
+use crate::anim::{AnimId, Animator, ClockControl, FrameLimit};
 use crate::bar::window::BarWindow;
 use crate::bar::Rect;
 
@@ -105,6 +105,8 @@ pub struct DockUi {
     animations: bool,
     /// `motion.speed` (the views made later start with it).
     speed: f32,
+    /// `motion.fps_ratio`: each dock's frames per second as a share of its monitor's refresh rate.
+    fps_ratio: FpsRatio,
     /// `--show-label`: the item whose label every dock shows without a hover.
     dev_label: Option<usize>,
     /// When the one leave timer of the auto-hiding docks is set to fire (`sync_timer`), `None` when it is not set.
@@ -143,6 +145,8 @@ fn each(views: &mut [View], bars: &mut [BarWindow], mut f: impl FnMut(&mut View,
 struct View {
     app_hwnd: isize,
     animator: Animator<Clock>,
+    /// The frame-rate limit of this dock's monitor (`motion.fps_ratio`), set by `DockUi` before each frame.
+    limit: FrameLimit,
     settings: Dock,
     /// The accent colour for `dock.indicator_color = accent` (`Shared::accent`, taken at each layout).
     accent: [f32; 3],
