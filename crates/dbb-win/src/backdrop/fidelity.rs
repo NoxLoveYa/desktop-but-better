@@ -178,9 +178,47 @@ pub trait HasRect {
     fn rect(&self) -> Rect;
 }
 
+/// Corner square a Windows 11 rounded window may leave uncovered, at 96 DPI. Conservative: the real radius is 8 px
+/// (4 px for some windows), so a bigger square only makes the cull rarer.
+const CORNER_AT_96: i32 = 16;
+
+/// The side of the corner square [`frame_covers`] cuts out of each corner of a window's frame at `dpi`: 16 px at 96 DPI,
+/// scaled. A `dpi` of 0 (unknown) counts as 96.
+pub fn corner_size(dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { 96 } else { dpi.min(1 << 14) };
+    (CORNER_AT_96 as i64 * dpi as i64 / 96) as i32
+}
+
+/// True when a window with visible frame `frame` hides the whole of `visible`. The frame (`DWMWA_EXTENDED_FRAME_BOUNDS`)
+/// leaves out the invisible resize border `GetWindowRect` has. A `square` window (maximised or fullscreen) fills its
+/// frame; any other has rounded corners, so `visible` must also stay out of a `corner`-sized square at each corner of the
+/// frame (`corner`: [`corner_size`], cut down to half the frame's shorter side). A frame with no area hides nothing.
+pub fn frame_covers(frame: Rect, square: bool, corner: i32, visible: &Rect) -> bool {
+    let (w, h) = (frame.width(), frame.height());
+    if w <= 0 || h <= 0 || visible.width() <= 0 || visible.height() <= 0 {
+        return false;
+    }
+    if !frame.covers(visible) {
+        return false;
+    }
+    let c = if square {
+        0
+    } else {
+        corner.min(w.min(h) / 2).max(0)
+    };
+    // The region is inside the frame. It touches a corner square when it reaches into both the corner's columns and
+    // rows; one rectangle overlaps a corner square exactly then.
+    let in_left = visible.left < frame.left + c;
+    let in_right = visible.right > frame.right - c;
+    let in_top = visible.top < frame.top + c;
+    let in_bottom = visible.bottom > frame.bottom - c;
+    !((in_left || in_right) && (in_top || in_bottom))
+}
+
 /// Drops every window below the highest one that covers `visible` and is opaque: what is under an
 /// opaque window cannot show in the region, and its updates (a live wallpaper, a game) would keep
-/// the mirror busy for nothing. `entries` are bottom to top.
+/// the mirror busy for nothing. `entries` are bottom to top. A window is a candidate only when its
+/// `rect()` covers `visible`; `opaque` then decides (the real test: the visible frame, [`frame_covers`]).
 pub fn cull_occluded<E: HasRect>(
     entries: Vec<E>,
     visible: &Rect,
