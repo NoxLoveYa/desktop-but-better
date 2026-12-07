@@ -93,6 +93,9 @@ pub struct ThumbTracker {
     /// Every window below the mirror at the last rebuild, bottom to top (what an exit animation
     /// goes above).
     order: Vec<isize>,
+    /// The last list left a window out because opaque windows above it hide it ([`windows_set::Behind::culled`]): a move
+    /// of an opaque window of the list makes a new list, it may uncover what was left out.
+    culling: bool,
     /// The last window rectangle seen of every top-level window that is not minimised (the
     /// rectangle a minimise starts from, and the one a maximise or a restore-down comes from: by the
     /// time the event reaches the hook the window is already in its new place).
@@ -168,6 +171,7 @@ impl ThumbTracker {
             animator: Animator::new(frame_ms),
             seen: HashSet::new(),
             order: Vec::new(),
+            culling: false,
             rects: HashMap::new(),
             visibles: HashMap::new(),
             zoomed: HashSet::new(),
@@ -246,6 +250,7 @@ impl ThumbTracker {
             skip_process: self.skip_process,
         };
         let found = behind(self.mirror, self.region(), &self.own, &rules);
+        self.culling = found.culled;
         let mut list = found.entries;
         self.hold_zoom_rects(&mut list);
         self.begin_minimises(&list);

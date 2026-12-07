@@ -26,7 +26,7 @@ use windows::{
 use std::ffi::c_void;
 
 use super::{
-    fidelity::{cull_occluded, hwnd, is_opaque, HasRect, WindowFacts},
+    fidelity::{cull_covered, cull_occluded, hwnd, is_opaque, HasRect, WindowFacts},
     geometry::{shadow_margin, Margin, Rect, Region},
 };
 use crate::monitor::monitor_at;
@@ -182,6 +182,9 @@ pub struct Behind {
     /// is under a window that leaves, whether or not it reaches the region (an exiting window keeps
     /// its place above the first of them that is in the list).
     pub order: Vec<isize>,
+    /// The occlusion cull left out at least one window that reaches the region: what it hides depends on where the
+    /// windows above it are, so a move of one of those must make a new list.
+    pub culled: bool,
 }
 
 /// The list entry of window `h` at `rect` (`None`: gone) when its shadow `margin` reaches `clip` and `skipped` (the
@@ -223,6 +226,7 @@ pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Be
             return Behind {
                 entries: Vec::new(),
                 order: Vec::new(),
+                culled: false,
             }
         }
     };
@@ -245,14 +249,39 @@ pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Be
         })
         .collect();
     entries.reverse();
+    let reaching = entries.len();
     if rules.occlusion_cull {
         let animating = rules.animating;
-        entries = cull_occluded(entries, &visible_region(region), |h| {
-            is_opaque(h) && !animating(h)
-        });
+        let visible = visible_region(region);
+        entries = cull_occluded(entries, &visible, |h| is_opaque(h) && !animating(h));
+        entries = cull_covered(
+            entries,
+            &visible,
+            |e| reach(e.hwnd, e.rect, rules.shadows),
+            |e| opaque_shape(e.hwnd, animating),
+        );
     }
-    Behind { entries, order }
+    let culled = entries.len() < reaching;
+    Behind {
+        entries,
+        order,
+        culled,
+    }
 }
+
+/// What the opaque window `h` hides, for [`cull_covered`]: its visible frame and the size of its rounded corners
+/// ([`CORNER_RADIUS_96`] at its DPI). `None` for a window that hides nothing for sure: translucent or animating (it fades),
+/// or DWM does not say where its frame is.
+fn opaque_shape(h: isize, animating: &dyn Fn(isize) -> bool) -> Option<(Rect, i32)> {
+    if !is_opaque(h) || animating(h) {
+        return None;
+    }
+    let corner = (i64::from(CORNER_RADIUS_96) * i64::from(window_dpi(h).max(96)) + 95) / 96;
+    Some((frame_bounds(h)?, corner as i32))
+}
+
+/// The corner radius DWM rounds a window with at 96 DPI (8 px); a window without rounding loses nothing by it.
+const CORNER_RADIUS_96: i32 = 8;
 
 /// The part of `region` that is on a monitor: what an opaque window has to cover to hide what is
 /// below it.

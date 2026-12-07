@@ -141,3 +141,77 @@ Examined, not worth doing (numbers above):
    `published`, `same-pixels` per source.
 2. The spike of item 1 (the cheapest test with the biggest possible gain).
 3. Items 2, 4, 5 as the traces justify them; item 6 only if the owner asks.
+
+## 7. Phase 2 (2026-12-07, branch `gpu-capture`, from 0e484ab): items 1, 2 and 4
+
+All spikes are `#[ignore]` tests that open their own windows on the secondary monitor (`WS_EX_NOACTIVATE`,
+`SW_SHOWNOACTIVATE`, no input, nothing activated). Debug build, 240 Hz secondary monitor, RTX 5080.
+
+| Item | Result | Built |
+|---|---|---|
+| 1 Clip `rcSource` | **Does not help. Not built.** | no |
+| 2 Cap before the gate | **Costs more, not less. Not built.** | no |
+| 4 Cull by a union of windows | **Works: 40 mirror frames/s to 0, pixels identical.** | yes |
+
+### 7.1 Item 1: the spike says no
+
+`capture::spike::clip` (`cargo test -p dbb-win --lib capture::spike::clip -- --ignored --nocapture`): a 400x300 stage
+window repaints one half every 16 ms; a mirror shows 150x200 of the static half, once with the whole stage as `rcSource`
+(what `layout_thumbnail` sends today), once with `rcSource` clipped to the shown part (destination moved by the same
+amount).
+
+| Stage repaints | `rcSource` whole | `rcSource` clipped |
+|---|---|---|
+| outside the shown part | 40.0 frames/s | 39.8 frames/s |
+| inside the shown part | 39.8 frames/s | 39.8 frames/s |
+| nothing | 0.0 | 0.0 |
+
+No frame reported an empty dirty rectangle. DWM marks a mirror dirty when the source window changes anywhere, whatever
+`rcSource` is. A clip would have no effect on `os-frames`, so `layout_thumbnail` stays as it is. (GDI stage window; a
+flip-model app could differ, but the dirty unit is the window's redirection surface.)
+
+### 7.2 Item 2: capping before the gate does not pay
+
+Built and measured (a `max_publish_hz` option on the feed: a frame less than one interval after the last published frame
+is kept unchecked and the newest is checked when the interval ends, through the existing recheck timer), then removed.
+Test window changing every 4 ms (244 changes/s), two interleaved runs of each, 6 s:
+
+| | os frames/s | published/s | unchecked/s | process Mcyc/s |
+|---|---|---|---|---|
+| no cap (today) | 35 / 39 | 26 / 30 | 0.2 / 0 | 189 / 164 |
+| cap 60 | 243 / 245 | 54 / 54 | 191 / 192 | 236 / 227 |
+| cap 20 | 244 / 245 | 20 / 20 | 224 / 225 | 209 / 199 |
+
+Without a cap the source already limits itself: the gate's wait for the GPU holds the callback, and the frames that
+arrive meanwhile coalesce in the capture's mailbox, so the owner sees 26 to 30 frames a second, not 244. With a cap the
+callback returns at once, DWM delivers every frame (243 a second), each costs a retain and a timer check, and the owner
+publishes 54 frames a second instead of 28: more glass draws and 20 to 40 % more CPU. The owner's trace (20 to 26
+`os-frames` a second per top bar source) is far below 60 anyway. Nothing nearer the cap exists to save, so the option
+was not kept (no unused code). Latency of a lone change after a burst was the same (mean 7 ms) in every row.
+
+### 7.3 Item 4: union cull
+
+`fidelity/cover.rs` (`cull_covered`, pure geometry, 9 unit tests in `fidelity/cover/tests.rs`): after the single-window
+cull, a window is dropped when every pixel of its reach (frame + shadow) over the visible region lies inside the union
+of the opaque windows above it that are kept. An opaque window hides its visible frame less the four 8 px (DPI
+scaled) corner squares, so the notch between two rounded corners keeps what is below. Translucent, animating or
+frame-less windows hide nothing. `windows_set::behind` calls it and reports `culled`; `ThumbTracker` rebuilds the list
+(instead of moving one thumbnail) when an opaque window of the list moves while something was culled, because it may
+uncover what was left out (`tracker/animate.rs`, `tracker/mod.rs`).
+
+`capture::spike::cull` (own windows `A` repainting every 16 ms under `B` and `C`, opaque, side by side, together
+covering the region): without the union cull 3 thumbnails registered and the mirror delivered **40 frames/s**; with it
+2 registered and **0 frames/s**; 0 of 80000 bytes of the region differ between the two.
+
+### 7.4 Live run for the owner (before and after)
+
+Before (build 2882d0f, from the owner's trace): top bar sources `os-frames=20-26 published=11-18 same-pixels=7-9` a
+second, about 13 us GPU per frame; dock source during magnify `os-frames=8-11 published=1-2 same-pixels=6-8`.
+
+After: restart dbb with `DBB_TRACE=1` from this branch's build, and read `dbb-shell.log`:
+
+- A scene with two windows snapped side by side over a bar (or the dock) and a third window changing under them (a
+  video, a terminal) is where item 4 acts: the `gpu thumbs mirror` line's `registered`/`shown` falls by the hidden
+  windows, and that source's `os-frames` (`gpu source`) falls with it. On an ordinary desktop (one maximised or no
+  covering windows) nothing changes: item 4 only removes windows that are fully hidden.
+- Items 1 and 2 changed no code, so `os-frames`, `published` and `same-pixels` of every other source stay as the baseline.

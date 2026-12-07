@@ -26,6 +26,10 @@ use windows::Win32::{
 use super::geometry::Rect;
 use crate::window::{is_cloaked, is_visible};
 
+mod cover;
+
+pub use cover::cull_covered;
+
 /// What the fidelity rule looks at in a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowFacts {

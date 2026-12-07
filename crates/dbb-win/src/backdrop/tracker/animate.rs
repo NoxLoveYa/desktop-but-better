@@ -9,6 +9,7 @@ use super::super::{
         curves::curves_for, eligibility::animates, probe::LandingRecord, Animation,
         Kind as AnimKind,
     },
+    fidelity::is_opaque,
     geometry::{shadow_margin, Margin, Rect},
     thumbs::{self, Posing},
     windows_set::{frame_bounds, reach, visible_region, window_rect},
@@ -429,8 +430,9 @@ impl ThumbTracker {
             .intersect(&clip)
             .is_some();
         if self.set.contains(h) {
-            // Still touching the region: two rectangles. Otherwise the list changes.
-            if touches {
+            // Still touching the region: two rectangles. Otherwise the list changes. So does it when the window may
+            // hide what the list left out: it may not cover that any more.
+            if touches && !(self.culling && is_opaque(h)) {
                 self.set.move_window(h, rect);
                 self.shared.stats.moves.fetch_add(1, Ordering::Relaxed);
             } else {
