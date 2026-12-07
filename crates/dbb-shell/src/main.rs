@@ -80,6 +80,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         }
     };
     // Development options, `--standalone` only: `--only-monitor primary|secondary|<device>`, `--run-secs <n>`,
+    // `--simulate-removal <n>` (the glass device is removed once after n seconds: the recovery's live check),
     // `--sim-cursor <monitor>@<seconds>[,...]` (the dock's follow mode reads this script instead of the cursor),
     // `--show-label <index>` (every dock shows the name label of its item `index` without a hover),
     // `--open-popover calendar|about|volume|network|battery|tray` (that popover opens under the first top bar once the bars
@@ -90,6 +91,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         let known = [
             "--only-monitor",
             "--run-secs",
+            "--simulate-removal",
             "--sim-cursor",
             "--show-label",
             "--open-popover",
@@ -118,6 +120,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
                 app::DevPopover::parse(&value)
                     .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network, battery, tray or media"))?,
             );
+        } else if arg == "--simulate-removal" {
+            dev.simulate_removal = Some(value.parse::<u32>().ok().filter(|s| *s > 0).ok_or_else(
+                || format!("--simulate-removal: {value:?} is not a number of seconds"),
+            )?);
         } else if arg == "--sim-cursor" {
             dev.sim_cursor =
                 dock::follow::parse_script(&value).map_err(|e| format!("--sim-cursor: {e}"))?;

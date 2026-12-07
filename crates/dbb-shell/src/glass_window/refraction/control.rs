@@ -97,6 +97,12 @@ impl GlassWindow {
 
     /// A retry trigger (unlock, display change, a system change): a failed source starts again.
     pub fn retry_refraction(&mut self) {
+        // A lost device cannot take a source (its textures would live on it and hold it): the render of it goes, and the
+        // retry that follows the new device (`refresh`) starts the source.
+        self.check_device();
+        if crate::glass_window::device_lost() {
+            return;
+        }
         let now = Instant::now();
         let actions = self.refraction.machine.retry(now);
         self.run(actions, now);

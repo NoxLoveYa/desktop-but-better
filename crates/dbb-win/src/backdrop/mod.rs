@@ -43,6 +43,7 @@ mod frame;
 pub mod fullscreen;
 pub mod gate;
 pub mod geometry;
+pub mod holders;
 pub mod mirror;
 pub mod mirror_window;
 pub mod options;

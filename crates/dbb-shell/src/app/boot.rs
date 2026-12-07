@@ -180,13 +180,35 @@ impl App {
                 unsafe { SetTimer(Some(self.hwnd), TIMER_WARM_DEADLINE, rearm_ms, None) };
             }
             WarmStep::Fatal => {
-                log::error!(
-                    "GPU warm-up still running after {} ms: it is stuck; the UI leaves",
-                    crate::glass_window::WARM_FATAL_MS
-                );
                 crate::glass_window::abandon_warm_up();
-                self.quit(Quit::Fatal);
+                // A lost device that is not replaced in time (a holder that never lets go, a worker stuck in the
+                // driver) is the driver's trouble: the restart (exit 3) is not counted as a crash by the guard, a fatal
+                // exit would spend its budget. A first warm-up that is stuck still ends with the error exit.
+                if crate::glass_window::device_lost() || crate::glass_window::replacing() {
+                    log::error!(
+                        "GPU device lost and not replaced after {} ms: the UI restarts",
+                        crate::glass_window::WARM_FATAL_MS
+                    );
+                    self.quit(Quit::Restart);
+                } else {
+                    log::error!(
+                        "GPU warm-up still running after {} ms: it is stuck; the UI leaves",
+                        crate::glass_window::WARM_FATAL_MS
+                    );
+                    self.quit(Quit::Fatal);
+                }
             }
+        }
+    }
+
+    /// `--simulate-removal`: the glass device is removed once, as a driver reset does; the device watch then drives the
+    /// rebuild (docs/shell-design.md 5.7).
+    pub(super) fn on_sim_removal_timer(&mut self) {
+        // SAFETY: our own window and timer id; a one-shot.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_SIM_REMOVAL) };
+        match crate::glass_window::simulate_removal() {
+            Ok(()) => log::warn!("simulate-removal: the glass device was removed on purpose"),
+            Err(e) => log::warn!("simulate-removal: {e}"),
         }
     }
 

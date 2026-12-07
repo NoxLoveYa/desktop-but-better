@@ -118,6 +118,7 @@ fn starting_and_stopping_a_mirror_again_and_again_leaks_no_handles() {
     };
     let handles = GpuHandles {
         device: gpu.device.clone(),
+        token: None,
     };
     let monitor = crate::monitor::monitor_at(0, 0).expect("a monitor");
     let region = Region {
@@ -209,6 +210,7 @@ fn one_session_serves_suspensions_and_resizes() {
     };
     let handles = GpuHandles {
         device: gpu.device.clone(),
+        token: None,
     };
     let monitor = crate::monitor::monitor_at(0, 0).expect("a monitor");
     let region = Region {

@@ -203,6 +203,7 @@ impl Glass {
     pub fn gpu_handles(&self) -> GpuHandles {
         GpuHandles {
             device: self.gfx.gpu.device.clone(),
+            token: None,
         }
     }
 

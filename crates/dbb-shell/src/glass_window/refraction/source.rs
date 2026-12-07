@@ -1,6 +1,9 @@
 //! `impl GlassWindow`: the source's wake-ups and deadlines, and making, resuming and stopping the source.
 
-use std::time::Instant;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 use dbb_win::backdrop::{
     BackdropSource, HideMode, MirrorOptions, SourceContext, ThumbnailMirror, Wake,
@@ -12,6 +15,14 @@ use crate::glass_window::{
     GlassWindow,
 };
 use dbb_glass::SchemeState;
+
+/// The removal of a capture device was logged and its retry has not run yet: every window's source is told, one line.
+static CAPTURE_REMOVAL_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The retry that follows a capture device removal ran: the next removal is logged again.
+pub fn rearm_removal_log() {
+    CAPTURE_REMOVAL_LOGGED.store(false, Ordering::Release);
+}
 
 impl GlassWindow {
     // --- the source wakes the thread ---------------------------------------------------------------------------------
@@ -27,9 +38,28 @@ impl GlassWindow {
             return;
         };
         if source.counters().is_closed() {
-            log::warn!("refraction {:#x}: the capture closed (secure desktop or the mirror window went away)", self.hwnd());
+            // A removed capture device is not a closed capture: the driver reset, so nothing waits for an unlock. The
+            // app is asked for a retry (the source starts on a new capture device) once the source is stopped. The
+            // glass device is not touched: its own watch tells when that one goes.
+            let counters = source.counters();
+            let removed = counters.device_removed.load(Ordering::Acquire);
+            let reason = counters.removed_reason.load(Ordering::Acquire);
+            if removed {
+                // All the sources of the device are told at once: said once, until the retry has run.
+                if !CAPTURE_REMOVAL_LOGGED.swap(true, Ordering::AcqRel) {
+                    log::warn!(
+                        "GPU device removed (capture device, reason {}): the sources start again on a new one",
+                        dbb_win::gpu_watch::reason_text(windows::core::HRESULT(reason))
+                    );
+                }
+            } else {
+                log::warn!("refraction {:#x}: the capture closed (secure desktop or the mirror window went away)", self.hwnd());
+            }
             let actions = self.refraction.machine.fail(Failure::CaptureClosed);
             self.run(actions, now);
+            if removed {
+                crate::msgs::post_retry_refraction();
+            }
             return;
         }
         // The wake-up is the process's, not this window's: a window whose source has no frame waiting has nothing to do
@@ -141,8 +171,12 @@ impl GlassWindow {
         if self.adopt_parked(now) {
             return;
         }
-        let (Some(monitor), Some(render)) = (self.source_monitor_for(), self.render.as_ref())
-        else {
+        // A render on a lost device is no place for a source either: it would hold the old device (the replacement waits
+        // for every holder) and its textures are dead.
+        let (Some(monitor), Some(render)) = (
+            self.source_monitor_for(),
+            self.render.as_ref().filter(|r| !r.is_lost()),
+        ) else {
             let actions = self.refraction.machine.fail(Failure::SourceError);
             self.run(actions, now);
             return;

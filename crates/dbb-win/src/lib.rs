@@ -56,6 +56,7 @@ pub mod dpi;
 pub mod frame_clock;
 pub mod glyph;
 pub mod gpu_pick;
+pub mod gpu_watch;
 pub mod hit_test;
 pub mod hotkey;
 pub mod input;

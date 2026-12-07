@@ -12,7 +12,7 @@
 //! * The frame never contains our own glass.
 
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
     Arc,
 };
 
@@ -104,6 +104,9 @@ pub struct SourceCounters {
     /// more and every ring on that device is dead. Set by the device pool, which wakes the owner; the owner treats it as
     /// a closed capture ([`is_closed`](SourceCounters::is_closed)).
     pub device_removed: AtomicBool,
+    /// Why the capture device was removed (its `GetDeviceRemovedReason`, an HRESULT; 0 when unknown). Set before
+    /// `device_removed`.
+    pub removed_reason: AtomicI32,
 }
 
 impl SourceCounters {

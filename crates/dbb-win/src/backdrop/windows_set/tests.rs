@@ -80,6 +80,34 @@ fn a_window_that_is_gone_has_no_rect_and_the_default_margin() {
 }
 
 #[test]
+fn a_window_whose_dwm_frame_fails_is_judged_by_its_rectangle_only_when_it_fills_the_monitor() {
+    let rect = |l, t, r, b| Rect {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    };
+    let monitor = rect(0, 0, 2560, 1440);
+    let dwm = rect(10, 10, 500, 400);
+    // DWM's frame wins, and the rectangle is not even asked for.
+    assert_eq!(
+        judged_frame(Some(dwm), || panic!("not asked"), Some(&monitor)),
+        Some(dwm)
+    );
+    // A game: no frame from DWM, a rectangle that fills the monitor.
+    assert_eq!(
+        judged_frame(None, || Some(monitor), Some(&monitor)),
+        Some(monitor)
+    );
+    // An ordinary window's rectangle holds the invisible resize border: never used without DWM's frame.
+    assert_eq!(judged_frame(None, || Some(dwm), Some(&monitor)), None);
+    assert_eq!(judged_frame(None, || Some(monitor), None), None);
+    assert_eq!(judged_frame(None, || None, Some(&monitor)), None);
+    // An empty frame judges nothing.
+    assert_eq!(judged_frame(Some(rect(5, 5, 5, 9)), || None, None), None);
+}
+
+#[test]
 fn the_shadow_counts_as_part_of_the_window_only_when_asked() {
     let rect = Rect {
         left: 100,

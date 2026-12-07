@@ -66,6 +66,18 @@ impl OverlayTarget {
         self.device.clone()
     }
 
+    /// Takes the swap chain out of the visual and commits: after a device removal the old swap chain shows white, so the
+    /// overlay is blank (the DWM glass alone shows) until a new surface is made on the visual. A no-op on an empty visual.
+    pub fn clear_content(&self) -> Result<(), CompError> {
+        // SAFETY: plain calls on the live visual and device; `None` removes the content.
+        unsafe {
+            self.visual
+                .SetContent(None::<&windows::core::IUnknown>)
+                .map_err(CompError::at("visual.SetContent(none)"))?;
+        }
+        self.commit()
+    }
+
     /// Commits the device: what the swap chain's surface and the visual tree changed becomes
     /// visible. The frame tick calls it after the sprite update and the present.
     pub fn commit(&self) -> Result<(), CompError> {

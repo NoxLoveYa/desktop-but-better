@@ -164,6 +164,7 @@ fn start_steps_without_a_window() {
     };
     let handles = GpuHandles {
         device: gpu.device.clone(),
+        token: None,
     };
     let mut steps = Steps::default();
     let luid = handles.adapter_luid().expect("luid");

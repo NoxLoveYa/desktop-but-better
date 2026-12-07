@@ -90,94 +90,119 @@ impl GlassWindow {
 
     /// A render that belongs to a lost device is dropped; the next `draw` builds a new one from the model. Refraction
     /// ends with it: the source's textures live on the old device, and the new render starts in option B.
-    fn check_device(&mut self) {
+    pub(super) fn check_device(&mut self) {
         if self.render.as_ref().is_some_and(Render::is_lost) {
-            log::warn!(
-                "glass window {:#x}: rebuilding the GPU side after a lost device",
-                self.hwnd()
-            );
-            self.refraction_device_gone();
-            self.render = None;
-            self.rebuilds += 1;
-            self.dirty = true;
+            self.drop_lost_render();
         }
     }
 
-    /// Step 1 of the tick: the scene and its present. At most two tries: a device found lost while presenting is
-    /// rebuilt at once.
+    /// The device was lost: the app calls this on every window (placed or not, shown or not), because the new device is
+    /// made only when no render holds the old one any more (`gpu::rebuild_lost_device`). A window with nothing on the
+    /// GPU costs a flag test.
+    pub fn drop_gpu(&mut self) {
+        if self.render.is_some() || self.holds_gpu_source() {
+            self.drop_lost_render();
+        }
+    }
+
+    /// The render goes, and with it the source and the parked source of the old device. When the driver removed the
+    /// device the overlay shows nothing (its dead swap chain would show white) and the DWM glass alone shows until the
+    /// worker has made the new device; a display that moved to another adapter leaves the last frame on screen. The
+    /// new device is not started here: other windows may still hold the old one (the app starts it after all dropped).
+    fn drop_lost_render(&mut self) {
+        let removed = self.render.as_ref().is_some_and(Render::is_removed);
+        if removed {
+            log::warn!(
+                "glass window {:#x}: the GPU device was removed: dropping its GPU side",
+                self.hwnd()
+            );
+        } else {
+            log::info!(
+                "glass window {:#x}: the GPU device is replaced: dropping its GPU side",
+                self.hwnd()
+            );
+        }
+        self.refraction_device_gone();
+        self.render = None;
+        if removed {
+            if let Some(Err(e)) = self.overlay.as_ref().map(|o| o.clear_content()) {
+                self.report(format!(
+                    "glass overlay: could not blank the lost swap chain: {e}"
+                ));
+            }
+        }
+        self.rebuilds += 1;
+        self.dirty = true;
+    }
+
+    /// Step 1 of the tick: the scene and its present. A device found lost while presenting drops the render; the frame
+    /// is owed until the app (`WM_APP_SYSTEM`, posted by the loss) has made the new device.
     fn draw_overlay(&mut self) -> bool {
-        for attempt in 0..2 {
-            if self.render.is_none() && !self.render_failed && gpu::warming() {
-                // The device is being made on the worker thread; its end redraws every window (`refresh`).
-                self.dirty = true;
-                return false;
-            }
-            if self.render.is_none() && !self.render_failed {
-                let size = [
-                    self.rect.width().max(1) as u32,
-                    self.rect.height().max(1) as u32,
-                ];
-                let made = match &self.overlay {
-                    Some(o) => crate::trace::timed_with(
-                        || format!("Render::new {}x{}", size[0], size[1]),
-                        || Render::new(o, size),
-                    ),
-                    None => Err("no overlay target".to_string()),
-                };
-                match made {
-                    Ok(mut r) => {
-                        r.set_trace_window(self.hwnd());
-                        self.render = Some(r);
-                    }
-                    Err(e) => {
-                        self.render_failed = true;
-                        self.report(format!(
-                            "glass GPU: {e} (bars show the glass without the overlay)"
-                        ));
-                    }
-                }
-            }
-            let Some(render) = &mut self.render else {
-                return false;
-            };
-            render.resize([
+        if self.render.is_none() && !self.render_failed && gpu::warming() {
+            // The device is being made on the worker thread (or waits for the windows to let go of the old one); its end
+            // redraws every window (`refresh`).
+            self.dirty = true;
+            return false;
+        }
+        if self.render.is_none() && !self.render_failed {
+            let size = [
                 self.rect.width().max(1) as u32,
                 self.rect.height().max(1) as u32,
-            ]);
-            render.sync(&self.content, &self.look, self.dpi);
-            match render.present() {
-                Ok(Outcome::Drawn) => {
-                    self.presents += 1;
-                    crate::trace::count("present", 0);
-                    log::debug!(
-                        "glass window {:#x}: present #{}",
-                        self.hwnd(),
-                        self.presents
-                    );
-                    return true;
-                }
-                Ok(Outcome::Idle) => return false,
-                Ok(Outcome::Retry) => {
-                    // Occluded or timed out: the frame is owed, the next draw tries again.
-                    self.dirty = true;
-                    return false;
-                }
-                Ok(Outcome::Lost) => {
-                    self.refraction_device_gone();
-                    self.render = None;
-                    self.rebuilds += 1;
-                    if attempt == 1 {
-                        self.dirty = true;
-                        return false;
-                    }
+            ];
+            let made = match &self.overlay {
+                Some(o) => crate::trace::timed_with(
+                    || format!("Render::new {}x{}", size[0], size[1]),
+                    || Render::new(o, size),
+                ),
+                None => Err("no overlay target".to_string()),
+            };
+            match made {
+                Ok(mut r) => {
+                    r.set_trace_window(self.hwnd());
+                    self.render = Some(r);
                 }
                 Err(e) => {
-                    self.report(format!("glass overlay: {e}"));
-                    return false;
+                    self.render_failed = true;
+                    self.report(format!(
+                        "glass GPU: {e} (bars show the glass without the overlay)"
+                    ));
                 }
             }
         }
-        false
+        let Some(render) = &mut self.render else {
+            return false;
+        };
+        render.resize([
+            self.rect.width().max(1) as u32,
+            self.rect.height().max(1) as u32,
+        ]);
+        render.sync(&self.content, &self.look, self.dpi);
+        match render.present() {
+            Ok(Outcome::Drawn) => {
+                self.presents += 1;
+                crate::trace::count("present", 0);
+                log::debug!(
+                    "glass window {:#x}: present #{}",
+                    self.hwnd(),
+                    self.presents
+                );
+                true
+            }
+            Ok(Outcome::Idle) => false,
+            Ok(Outcome::Retry) => {
+                // Occluded or timed out: the frame is owed, the next draw tries again.
+                self.dirty = true;
+                false
+            }
+            Ok(Outcome::Lost) => {
+                self.drop_lost_render();
+                false
+            }
+            Err(e) => {
+                self.report(format!("glass overlay: {e}"));
+                false
+            }
+        }
     }
 
     /// Step 2 of the tick: the sprites follow the model.

@@ -91,6 +91,8 @@ pub struct DevOpts {
     pub only_monitor: Option<monitors::Only>,
     /// `--run-secs`: quit after this many seconds.
     pub run_secs: Option<u32>,
+    /// `--simulate-removal`: remove the glass device once after this many seconds (the recovery's live check).
+    pub simulate_removal: Option<u32>,
     /// `--sim-cursor`: the monitor the cursor is on at given seconds, instead of the real cursor (desktop checks of
     /// the dock's follow mode without moving the mouse).
     pub sim_cursor: Vec<(u32, monitors::Only)>,

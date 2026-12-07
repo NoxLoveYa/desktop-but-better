@@ -57,6 +57,8 @@ impl App {
 
     /// A retry trigger (unlock, display change): a source that failed starts again.
     pub(super) fn retry_refraction(&mut self) {
+        // A capture device removal that sent this is logged again if it happens again.
+        crate::glass_window::rearm_removal_log();
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             bar.glass().retry_refraction();
         }

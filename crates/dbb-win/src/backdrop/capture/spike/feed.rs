@@ -75,6 +75,7 @@ impl Rig {
             wake: Wake::new(move || sink.lock().unwrap().push(qpc_100ns())),
             gpu: Some(GpuHandles {
                 device: handles.device.clone(),
+                token: handles.token.clone(),
             }),
             tap: None,
             interval_100ns: 10_000,
@@ -309,6 +310,7 @@ fn idle_interval_before_and_after() {
     };
     let handles = GpuHandles {
         device: gpu.device.clone(),
+        token: None,
     };
     let (hwnd, thread) = stage(mon.x + 100, mon.y + 100);
     let region = Region {

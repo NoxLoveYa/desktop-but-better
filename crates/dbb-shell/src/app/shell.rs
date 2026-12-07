@@ -242,30 +242,77 @@ impl App {
         self.update_follow();
     }
 
+    /// A lost GPU device (a driver reset, another adapter for the display): every holder of the old device lets go (the
+    /// bars whether placed or not, the popups, the parked ones, their sources), and only then the worker makes the new
+    /// one. D3D12 refuses a second device for an adapter while the removed one is referenced.
+    fn replace_lost_device(&mut self) {
+        if !crate::glass_window::device_lost() {
+            return;
+        }
+        for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
+            bar.glass().drop_gpu();
+        }
+        let popups_let_go = crate::popup::drop_gpu();
+        crate::glass_window::rebuild_lost_device(true);
+        // What still holds the old device (a popup list in use, a source thread that ends silently) is looked at again
+        // shortly; the ones that post a message wake the replacement sooner. The 60 s warm-up deadline bounds the wait
+        // (`on_warm_deadline`: the UI restarts).
+        if !popups_let_go || crate::glass_window::waiting_for_holders() {
+            // SAFETY: our own window and timer id; a one-shot, killed when it fires.
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_REPLACE_RETRY,
+                    crate::glass_window::REPLACE_RETRY_MS,
+                    None,
+                )
+            };
+        }
+    }
+
+    /// The retry timer of a replacement that waits for holders of the old device ([`App::replace_lost_device`]).
+    pub(super) fn on_replace_retry_timer(&mut self) {
+        // SAFETY: our own window and timer id; a one-shot.
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_REPLACE_RETRY) };
+        self.replace_lost_device();
+    }
+
+    /// A warm-up starts (or starts again): its deadlines run from now (`on_warm_deadline`).
+    fn arm_warm_deadline(&mut self) {
+        self.warm_slow_seen = false;
+        // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends or fires.
+        unsafe {
+            SetTimer(
+                Some(self.hwnd),
+                TIMER_WARM_DEADLINE,
+                crate::glass_window::WARM_SLOW_MS,
+                None,
+            )
+        };
+    }
+
     pub(super) fn on_system(&mut self) {
         use crate::glass_window::WarmFailure;
+        let running_before = crate::glass_window::warm_running();
         // A warm-up that failed is started again once; the second failure ends the UI (never a device made on this thread).
         match crate::glass_window::settle_warm_failure() {
             WarmFailure::None => {}
-            WarmFailure::Retried => {
-                self.warm_slow_seen = false;
-                // SAFETY: our own window and timer id; a one-shot, killed when the warm-up ends or fires.
-                unsafe {
-                    SetTimer(
-                        Some(self.hwnd),
-                        TIMER_WARM_DEADLINE,
-                        crate::glass_window::WARM_SLOW_MS,
-                        None,
-                    )
-                };
-            }
+            WarmFailure::Retried => self.arm_warm_deadline(),
             WarmFailure::Failed => {
                 // SAFETY: our own window and timer id.
                 let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_WARM_DEADLINE) };
-                self.quit(Quit::Fatal);
+                // A device that cannot be replaced after a reset is the driver's trouble: the restart (exit 3) is not
+                // counted by the guard, a fatal exit would spend its crash budget.
+                if crate::glass_window::replacing() {
+                    log::error!("GPU device lost and not replaced: the UI restarts");
+                    self.quit(Quit::Restart);
+                } else {
+                    self.quit(Quit::Fatal);
+                }
                 return;
             }
         }
+        self.replace_lost_device();
         self.glass_env = render::Env::read(
             self._system.as_ref().map(SystemWatch::snapshot),
             self.energy_saver,
@@ -294,6 +341,12 @@ impl App {
             let what =
                 crate::trace::label(|| format!("apply_system on {:?} {}", bar.kind(), bar.device));
             crate::trace::timed(&what, || bar.apply_system(look));
+        }
+        // A warm-up that started in this pass (a lost device is being replaced, or waits for its holders) has its
+        // deadlines too: a rebuild that hangs ends the UI like a stuck first warm-up. One that ran before keeps the
+        // deadline it has, and a loss arms it once, whatever the number of passes the holders letting go cause.
+        if crate::glass_window::warm_deadline_due(running_before) {
+            self.arm_warm_deadline();
         }
         // The text and plate colours follow the scheme.
         crate::trace::timed("top.refresh", || {

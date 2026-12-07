@@ -4,8 +4,11 @@
 //!
 //! * [`Shared`]: instance, adapter, device, pipelines. Made by the first window that draws, found again by the others
 //!   (`acquire`). A device that was lost (driver reset, adapter removed) is flagged by wgpu's callback, which posts
-//!   `WM_APP_SYSTEM`; every window then drops its [`Render`] and builds a new one from its CPU model on the next draw,
-//!   and the first of them makes a new `Shared`.
+//!   `WM_APP_SYSTEM`; the app then has every window drop its [`Render`] (the lost `Shared` leaves `CURRENT`), and only
+//!   when the last holder is gone (renders, the `GpuHandles` copies of the sources, their threads) a worker makes the
+//!   new `Shared` (D3D12 gives one device per adapter to a process: a new one fails while the removed one is
+//!   referenced), which `replace` judges (never the software adapter after a hardware one). The windows build their
+//!   renders from the CPU model again.
 //! * [`Render`]: the swap chain, the scene and the maps from model slots to scene items. `sync` copies the model into
 //!   the scene (the scene ignores what did not change), `present` draws a frame only when the scene says something
 //!   changed: an idle bar presents nothing.
@@ -31,14 +34,16 @@ use warm::acquire;
 mod device;
 mod items;
 mod readback;
+mod replace;
 mod timing;
 mod warm;
 
-pub use device::{device_lost, display_changed, release};
+pub use device::{device_lost, display_changed, release, simulate_removal};
 pub use readback::ReadState;
+pub use replace::{waiting_for_holders, warm_deadline_due, REPLACE_RETRY_MS};
 pub use warm::{
-    abandon_warm_up, settle_warm_failure, warm_restart, warm_step, warm_up, warming, WarmFailure,
-    WarmStep, WARM_FATAL_MS, WARM_SLOW_MS,
+    abandon_warm_up, rebuild_lost_device, replacing, settle_warm_failure, warm_restart,
+    warm_running, warm_step, warm_up, warming, WarmFailure, WarmStep, WARM_FATAL_MS, WARM_SLOW_MS,
 };
 
 /// What one `present` did.
@@ -141,10 +146,17 @@ impl Render {
         self.shared.is_lost()
     }
 
-    /// The device a backdrop source imports its textures into.
+    /// The driver removed the device this render is on (its swap chain shows white then).
+    pub fn is_removed(&self) -> bool {
+        self.shared.removed()
+    }
+
+    /// The device a backdrop source imports its textures into. Every copy counts as a holder of the device, so a lost one
+    /// is replaced only after the copies in a source's threads are gone too.
     pub fn gpu_handles(&self) -> GpuHandles {
         GpuHandles {
             device: self.shared.device.gpu.device.clone(),
+            token: Some(self.shared.token()),
         }
     }
 

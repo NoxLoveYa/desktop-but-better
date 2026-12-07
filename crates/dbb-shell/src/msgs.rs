@@ -89,6 +89,11 @@ pub const TIMER_WORK_AREA: usize = 9;
 pub const TIMER_MEDIA_GRACE: usize = 10;
 /// The one retry of an Alt+Tab switch the system refused (`apps::focus::RETRY_MS` after it): a one-shot, killed when it runs.
 pub const TIMER_ACTIVATE_RETRY: usize = 11;
+/// `--simulate-removal`: removes the glass device once, as a driver reset does (a development run on a secondary monitor).
+pub const TIMER_SIM_REMOVAL: usize = 12;
+/// A lost GPU device waits for something that posts no message when it lets go (`glass_window::REPLACE_RETRY_MS` after the
+/// last look): the replacement is checked again. A one-shot, armed only while a replacement waits.
+pub const TIMER_REPLACE_RETRY: usize = 13;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
@@ -181,6 +186,8 @@ pub(crate) const APP_TIMERS: &[(&str, usize)] = &[
     ("TIMER_MENU_START", TIMER_MENU_START),
     ("TIMER_WORK_AREA", TIMER_WORK_AREA),
     ("TIMER_MEDIA_GRACE", TIMER_MEDIA_GRACE),
+    ("TIMER_SIM_REMOVAL", TIMER_SIM_REMOVAL),
+    ("TIMER_REPLACE_RETRY", TIMER_REPLACE_RETRY),
     ("dock::wm::TIMER_STARTING", crate::dock::wm::TIMER_STARTING),
     ("dock::wm::TIMER_AUTOHIDE", crate::dock::wm::TIMER_AUTOHIDE),
     ("dock::wm::TIMER_PREVIEW", crate::dock::wm::TIMER_PREVIEW),
@@ -204,6 +211,7 @@ static FOREGROUND_PENDING: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_SETTLE: AtomicBool = AtomicBool::new(false);
 static TRAY_PENDING: AtomicBool = AtomicBool::new(false);
 static MEDIA_PENDING: AtomicBool = AtomicBool::new(false);
+static RETRY_REFRACTION_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The app window, for window procedures, hooks and other threads. 0 before it exists and after it is gone.
 pub fn set_app_hwnd(h: isize) {
@@ -381,9 +389,15 @@ pub fn take_foreground_settle() -> bool {
     FOREGROUND_SETTLE.swap(false, Ordering::AcqRel)
 }
 
-/// A retry trigger for refraction sources (unlock, console reconnect).
+/// A retry trigger for refraction sources (unlock, console reconnect, a removed capture device). One message is in flight
+/// at a time: every source of a removed device asks, and one retry serves them all ([`take_retry_refraction`]).
 pub fn post_retry_refraction() {
-    post(WM_APP_RETRY_REFRACTION, 0, 0);
+    post_once(&RETRY_REFRACTION_PENDING, WM_APP_RETRY_REFRACTION);
+}
+
+/// The retry handler ran: the next [`post_retry_refraction`] posts again.
+pub fn take_retry_refraction() {
+    RETRY_REFRACTION_PENDING.store(false, Ordering::Release);
 }
 
 pub fn post_appbar(code: u32, value: isize, bar: isize) {

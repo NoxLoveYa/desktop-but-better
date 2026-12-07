@@ -77,9 +77,10 @@ fn a_clock_that_stands_still_counts_every_exit() {
 #[test]
 fn a_restart_request_respawns_at_once_and_is_not_counted() {
     let mut s = Supervisor::new();
+    // One a minute: ten inside the window at most.
     for i in 0..20 {
         assert_eq!(
-            s.on_exit(i * 10_000, EXIT_RESTART, 60_000),
+            s.on_exit(i * 60_000, EXIT_RESTART, 60_000),
             Action::Respawn {
                 delay_ms: 0,
                 counted: false
@@ -91,6 +92,30 @@ fn a_restart_request_respawns_at_once_and_is_not_counted() {
     s.on_exit(1, 1, 5_000);
     s.on_exit(2, EXIT_RESTART, 60_000);
     assert_eq!(s.on_exit(3, 1, 5_000), respawn(1_000));
+}
+
+#[test]
+fn a_ui_that_restarts_itself_in_a_loop_makes_the_guard_give_up_and_restore_the_taskbar() {
+    let mut s = Supervisor::new();
+    let restart = Action::Respawn {
+        delay_ms: 0,
+        counted: false,
+    };
+    // Ten restarts in ten minutes are allowed; the eleventh gives up (the caller restores the taskbar).
+    for i in 0..MAX_RESTARTS as u64 {
+        assert_eq!(s.on_exit(i * 1_000, EXIT_RESTART, 60_000), restart);
+    }
+    assert_eq!(
+        s.on_exit(MAX_RESTARTS as u64 * 1_000, EXIT_RESTART, 60_000),
+        Action::GiveUp
+    );
+    // The crash budget is untouched: restarts are not crashes.
+    assert_eq!(s.crashes_in_window(), 0);
+    // Old restarts fall out of the window: a UI that ran fine for ten minutes may restart again.
+    assert_eq!(
+        s.on_exit(RESTART_WINDOW_MS + 10_000, EXIT_RESTART, 60_000),
+        restart
+    );
 }
 
 #[test]

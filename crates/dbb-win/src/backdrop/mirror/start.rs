@@ -22,6 +22,7 @@ use crate::{
         error::{win32, BackdropError, Result},
         feed::{FeedKeep, FeedParams, Steps, WindowFeed},
         geometry::Region,
+        holders::WorkerGuard,
         mirror_window::create_window,
         source::{BackdropSource, HideMode, SourceContext},
         tracker::{Command, ThumbTracker, TrackerShared},
@@ -76,9 +77,13 @@ impl ThumbnailMirror {
         let cancelled = spec.cancelled.clone();
         let ack = spec.ack;
         let wake = spec.cfg.wake.clone();
+        // The job (also a cancelled one, which nobody waits for) may hold the glass device until it ends: counted, and
+        // the app told when it is over (`holders`).
+        let counted = WorkerGuard::new();
         let spawned = thread::Builder::new()
             .name("mirror-start".into())
             .spawn(move || {
+                let _counted = counted;
                 let done = run_job(spec);
                 // The receiver is gone when the mirror was stopped: the value is dropped here, on this thread.
                 let _ = tx.send(done);
@@ -275,9 +280,11 @@ impl ThumbnailMirror {
             // The pieces travel in a cell the closure owns, so a failed spawn can still end them here.
             let cell = Arc::new(std::sync::Mutex::new(Some((feed, tracking))));
             let thread_cell = cell.clone();
+            let counted = WorkerGuard::new();
             let spawned = thread::Builder::new()
                 .name("mirror-stop".into())
                 .spawn(move || {
+                    let _counted = counted;
                     let taken = thread_cell.lock().unwrap_or_else(|p| p.into_inner()).take();
                     if let Some((feed, tracking)) = taken {
                         end_pieces(feed, tracking);
@@ -435,9 +442,11 @@ pub(super) fn finish_stop_in_background(watcher: WinEventWatcher) {
     // The watcher travels in a cell the closure owns, so a failed spawn can still end it here.
     let cell = Arc::new(std::sync::Mutex::new(Some(WatcherBox(watcher))));
     let thread_cell = cell.clone();
+    let counted = WorkerGuard::new();
     let spawned = thread::Builder::new()
         .name("mirror-stop".into())
         .spawn(move || {
+            let _counted = counted;
             let taken = thread_cell.lock().unwrap_or_else(|p| p.into_inner()).take();
             if let Some(mut w) = taken {
                 w.0.stop();
