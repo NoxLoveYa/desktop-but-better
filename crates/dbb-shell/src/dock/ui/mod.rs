@@ -30,6 +30,7 @@ mod pointer;
 mod preview;
 mod shared;
 mod slide;
+mod strip;
 mod view;
 
 pub(crate) use shared::launch_done;

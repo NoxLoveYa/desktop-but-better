@@ -10,8 +10,7 @@ use crate::bar::Rect;
 use crate::dock::autohide::{self, notes, Machine, Phase};
 use crate::dock::dodge;
 use crate::dock::input::{Kind, Mouse};
-use crate::dock::layout;
-use crate::dock::trigger::Trigger;
+use crate::dock::trigger::{Event, Trigger};
 
 impl View {
     /// The rule of a dock switched into the mode: new (no window placed yet) it starts hidden; one on the screen is shown
@@ -140,7 +139,7 @@ impl View {
         let Some(zone) = self.trigger_zone() else {
             return;
         };
-        let fullscreen = self.fullscreen;
+        let (fullscreen, feeds) = (self.fullscreen, self.trigger_feeds());
         let Some(t) = self.trigger.as_mut() else {
             return;
         };
@@ -148,13 +147,15 @@ impl View {
             t.hide();
         } else {
             t.set_dwell(autohide::monitor_below(zone.bounds, monitors));
+            t.set_moves(feeds);
             t.place(zone);
         }
     }
 
     /// The dock changed phase: the trigger gives the glass rows back once the dock is settled shown, and takes them again
     /// when it starts down. Nothing else about it changes (the dwell stays as `sync_trigger` set it, and the window is
-    /// not raised again: that is the layout's and `check_trigger`'s).
+    /// not raised again: that is the layout's and `check_trigger`'s). The trigger posts the cursor's moves while the dock is
+    /// up (the strip under the glass feeds the hover), and only then.
     fn reshape_trigger(&mut self) {
         if self.fullscreen {
             return;
@@ -162,7 +163,9 @@ impl View {
         let Some(zone) = self.trigger_zone() else {
             return;
         };
+        let feeds = self.trigger_feeds();
         if let Some(t) = self.trigger.as_mut() {
+            t.set_moves(feeds);
             t.reshape(zone);
         }
     }
@@ -242,39 +245,16 @@ impl View {
             .is_some_and(|m| matches!(m.phase(), Phase::Revealing | Phase::Hiding))
     }
 
-    /// The screen point (`sx`, `sy`) is in what takes input of the dock whose window is `window`: the glass, and the raised
-    /// icons too while the cursor is on the dock. Never off the dock's monitor: the window slides down past the monitor's
-    /// bottom edge, over whatever lies below it (another monitor), and that is not the dock's.
-    pub(super) fn input_holds(&self, window: Rect, sx: i32, sy: i32) -> bool {
-        let m = self.monitor;
-        if !(m.left..m.right).contains(&sx) || !(m.top..m.bottom).contains(&sy) {
-            return false;
-        }
-        let Some(g) = self.geom else { return false };
-        let (x, y) = (sx - window.left, sy - window.top);
-        // The icons grow with the rise (`magnify::reveal_strength`): while it goes on, the rectangle is the eased one
-        // of the frame on the screen, not the one the hover aims at.
-        let rising = self.ah.is_some_and(|m| m.phase() == Phase::Revealing);
-        let hover = match self.hover_bounds {
-            Some(_) if rising => Some(layout::hover_bounds(&self.frame)),
-            b => b,
-        };
-        let (l, t, r, b) = hover.unwrap_or_else(|| {
-            let p = crate::dock::piece(&g.metrics).rect;
-            (p.left, p.top, p.right, p.bottom)
-        });
-        (l..r).contains(&x) && (t..b).contains(&y)
-    }
-
     /// What the dock's hover must hear for a cursor at the screen point `cursor` while its window is at `window`:
-    /// an enter (a move) or a leave, `None` when nothing changed.
+    /// an enter (a move) or a leave, `None` when nothing changed. The hover area is the glass and the strip under it
+    /// ([`View::hover_holds`]), so the cursor going from one to the other is no change.
     ///
     /// A dock that is on its way down only ever hears leaves: the glass slides over a cursor that does not move, and an
     /// enter then would turn the hide into a reveal, the glass would rise past the cursor, hear the leave, and go down
     /// again, for as long as the cursor stays. The input window's own move messages are held to the same rule
     /// ([`View::is_echo`]); a move to another point still brings the dock back.
     pub(super) fn cursor_event(&self, window: Rect, cursor: (i32, i32)) -> Option<Mouse> {
-        let on = self.input_holds(window, cursor.0, cursor.1);
+        let on = self.hover_holds(window, cursor.0, cursor.1);
         if on == self.state.inside {
             return None;
         }
@@ -284,8 +264,7 @@ impl View {
         if self.ah.is_some_and(|m| m.phase() == Phase::Hiding) {
             return None;
         }
-        let (x, y) = (cursor.0 - window.left, cursor.1 - window.top);
-        Some(Mouse::new(Kind::Move, x as f32, y as f32))
+        Some(Self::move_at(window, cursor))
     }
 
     /// The hover follows the window while it slides. A window that moves under a cursor at rest is not announced
@@ -297,17 +276,41 @@ impl View {
     ///
     /// The magnification that starts here is eased in by the slide (`magnify::reveal_strength`), so a hover that begins
     /// on a rising dock grows with it instead of snapping on at full size. A hover faked on a settled dock tracks the leave
-    /// of the input window ([`View::arm_leave_if_inside`]).
-    pub(super) fn sync_cursor(&mut self, sh: &mut Shared, bar: &mut BarWindow) {
+    /// of the input window ([`View::arm_leave_if_inside`]). `from`: what the trigger said (`None`: a frame of the slide).
+    /// An enter or a move: a hover that stays on follows the cursor too, along the strip under the glass
+    /// ([`View::cursor_moved`]). A leave: the hover ends when something else than the trigger or the dock's window lies
+    /// under the cursor ([`View::covered_leave`]).
+    pub(super) fn sync_cursor(
+        &mut self,
+        sh: &mut Shared,
+        bar: &mut BarWindow,
+        from: Option<Event>,
+    ) {
         if self.ah.is_none() || self.is_hidden() || self.drag.is_some() {
             return;
         }
         let Some(cursor) = dbb_win::input::cursor_pos() else {
             return;
         };
-        if let Some(m) = self.cursor_event(bar.glass().rect(), cursor) {
+        let window = bar.glass().rect();
+        let event = match from {
+            Some(Event::Enter | Event::Move) => self.cursor_moved(window, cursor),
+            Some(Event::Leave) => self.cursor_event(window, cursor).or_else(|| {
+                // Read only for a hover that is on.
+                if !self.state.inside {
+                    return None;
+                }
+                self.covered_leave(dbb_win::window::window_from_point(cursor.0, cursor.1))
+            }),
+            None => self.cursor_event(window, cursor),
+        };
+        if let Some(m) = event {
+            let was_inside = self.state.inside;
             self.on_mouse(sh, bar, m);
-            self.arm_leave_if_inside(bar);
+            // Only the event that turns the hover on starts a leave tracking.
+            if !was_inside {
+                self.arm_leave_if_inside(bar);
+            }
         }
     }
 

@@ -4,10 +4,13 @@
 //! never activated. Its shape is the zone's: a settled dock takes its glass rows out of it with a window region.
 //!
 //! The procedure never touches the app state (see `msgs`): the first `WM_MOUSEMOVE` of an entry arms
-//! `TrackMouseEvent(TME_LEAVE)` and posts [`wm::TRIGGER`] (`wParam` = the window, `lParam` = 1); the `WM_MOUSELEAVE`
-//! posts it again with 0. Two messages per visit of the cursor, none while it is elsewhere. A button press or release
-//! on the window posts [`wm::TRIGGER_BUTTON`]: the band is over the dock's lower rows and its margins while the dock
-//! rises or is shown, so the app hands the click to the dock when it landed on it.
+//! `TrackMouseEvent(TME_LEAVE)` and posts [`wm::TRIGGER`] (`wParam` = the window, `lParam` = [`Event::Enter`]); the
+//! `WM_MOUSELEAVE` posts it again with [`Event::Leave`]. Two messages per visit of the cursor, none while it is elsewhere.
+//! While the dock is up ([`Trigger::set_moves`]) the later moves of a visit post [`Event::Move`], coalesced to one in
+//! flight per window ([`Trigger::take_move`]): the cursor in the strip under the glass magnifies the dock and leaving the
+//! strip sideways ends the hover, neither of which the enter and the leave say. A button press or release on the window
+//! posts [`wm::TRIGGER_BUTTON`]: the band is over the dock's lower rows and its margins while the dock rises or is shown,
+//! so the app hands the click to the dock when it landed on it.
 //!
 //! Only the layout and the check of a hidden dock's trigger put the window on top of the topmost windows
 //! ([`Trigger::place`], [`Trigger::raise`]); a change of the dock's phase reshapes it where it stands ([`Trigger::reshape`]).
@@ -15,7 +18,8 @@
 //! A trigger with another monitor below it ([`Trigger::set_dwell`]) is a pass-through edge: the entry also arms
 //! `TME_HOVER` and posts the 1 only at `WM_MOUSEHOVER`, after [`DWELL_MS`](super::autohide::DWELL_MS) at rest.
 //!
-//! The user data of the window: bit 0 = a leave is tracked, bit 1 = the dwell mode.
+//! The user data of the window: bit 0 = a leave is tracked, bit 1 = the dwell mode, bit 2 = moves are posted, bit 3 = a
+//! move is in flight.
 
 use windows::{
     core::{w, PCWSTR},
@@ -58,6 +62,32 @@ const WM_MOUSEHOVER: u32 = 0x02A1;
 const TRACKING: isize = 1;
 /// User data bit: the reveal waits for a dwell.
 const DWELL: isize = 2;
+/// User data bit: the moves of a visit are posted ([`Trigger::set_moves`]).
+const MOVES: isize = 4;
+/// User data bit: a move is posted and not taken yet ([`Trigger::take_move`]).
+const MOVE_PENDING: isize = 8;
+
+/// What the trigger tells the app: the `lParam` of [`wm::TRIGGER`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The cursor left the window.
+    Leave = 0,
+    /// The cursor entered the window (after the dwell, on a pass-through edge).
+    Enter = 1,
+    /// The cursor moved on the window, the dock being up.
+    Move = 2,
+}
+
+impl Event {
+    /// The event a posted `lParam` stands for.
+    pub fn from_lparam(lparam: isize) -> Self {
+        match lparam {
+            1 => Self::Enter,
+            2 => Self::Move,
+            _ => Self::Leave,
+        }
+    }
+}
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -80,14 +110,19 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     };
                     let _ = TrackMouseEvent(&mut e);
                     if !dwell {
-                        post(hwnd, 1);
+                        post(hwnd, Event::Enter);
+                    }
+                } else {
+                    let next = after_move(flags, || post(hwnd, Event::Move));
+                    if next != flags {
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, next);
                     }
                 }
             }
             LRESULT(0)
         }
         WM_MOUSEHOVER => {
-            post(hwnd, 1);
+            post(hwnd, Event::Enter);
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -99,7 +134,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     GetWindowLongPtrW(hwnd, GWLP_USERDATA) & !TRACKING,
                 )
             };
-            post(hwnd, 0);
+            post(hwnd, Event::Leave);
             LRESULT(0)
         }
         // The band takes the click; the app decides whether it landed on the dock (rising under it) and hands it on.
@@ -120,9 +155,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-fn post(hwnd: HWND, over: isize) {
-    crate::msgs::post(wm::TRIGGER, hwnd.0 as usize, over);
+/// `false` when the message was not posted.
+fn post(hwnd: HWND, event: Event) -> bool {
+    crate::msgs::post(wm::TRIGGER, hwnd.0 as usize, event as isize)
 }
+
+/// The user data after a move of a visit that is already entered: the move is posted (`post` says whether it was) only with
+/// [`MOVES`] set and no move in flight, and then [`MOVE_PENDING`] is set; a post that failed leaves the flags as they were,
+/// so the next move tries again.
+fn after_move(flags: isize, post: impl FnOnce() -> bool) -> isize {
+    if flags & (MOVES | MOVE_PENDING) == MOVES && post() {
+        flags | MOVE_PENDING
+    } else {
+        flags
+    }
+}
+
+/// The user data once the posted move was received.
+fn after_take(flags: isize) -> isize {
+    flags & !MOVE_PENDING
+}
+
+#[cfg(test)]
+mod tests;
 
 /// The trigger window of one dock. Hidden until [`Trigger::place`].
 pub struct Trigger {
@@ -295,6 +350,30 @@ impl Trigger {
         }
     }
 
+    /// The moves of the cursor on the window are posted ([`Event::Move`]) while `on`: the dock is up, so the strip under its
+    /// glass is part of it. Off, a hidden or hiding dock hears the entry and the leave only (zero cost while the cursor is
+    /// elsewhere or the dock is down).
+    pub fn set_moves(&self, on: bool) {
+        // SAFETY: plain calls on our own window.
+        unsafe {
+            let flags = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA);
+            SetWindowLongPtrW(
+                self.hwnd,
+                GWLP_USERDATA,
+                if on { flags | MOVES } else { flags & !MOVES },
+            );
+        }
+    }
+
+    /// The posted [`Event::Move`] was received: the next move posts again.
+    pub fn take_move(&self) {
+        // SAFETY: plain calls on our own window.
+        unsafe {
+            let flags = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA);
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, after_take(flags));
+        }
+    }
+
     /// Hides the window (a fullscreen app runs on the monitor). A leave that was tracked will not come (the window is
     /// hidden): the tracking and the flag are reset, so the next entry arms again.
     pub fn hide(&mut self) {
@@ -312,7 +391,7 @@ impl Trigger {
                 SetWindowLongPtrW(
                     self.hwnd,
                     GWLP_USERDATA,
-                    GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !TRACKING,
+                    GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !(TRACKING | MOVE_PENDING),
                 );
             }
         }

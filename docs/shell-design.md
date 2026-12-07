@@ -272,7 +272,8 @@ Only one autohide app bar per edge.
 - `autohide` trigger (as built, `dock/autohide/zone.rs`, `dock/trigger.rs`): a band along the bottom edge of the
   monitor, `dock.reveal_zone_px` tall (1 to 40, default 8; logical pixels of the monitor's DPI, not scaled by
   `dock.scale`), across the glass at rest (`metrics.glass_w`, centred) plus 16 logical px on each side; the cursor does
-  not have to touch the edge. One window, so a visit is still two messages. The band takes no clicks of the windows
+  not have to touch the edge. One window, so a visit is still two messages (plus the coalesced moves below while the
+  dock is up). The band takes no clicks of the windows
   below it, but only where the dock stands once it is up (scrollbars, status bars, resize borders of maximised windows
   elsewhere are as before). The glass stands `bottom_gap` above the edge and the band reaches into its lower rows: the
   band is whole while the dock is hidden or on its way (the cursor stays on it while the glass rises under it), and
@@ -297,7 +298,8 @@ Only one autohide app bar per edge.
   rides the same value (visual-design.md 1, "Auto-hide reveal"). `View::sync_cursor` reads the cursor once per frame of
   the slide and when the trigger reports; Windows may post a synthetic move to the window that ends up under a cursor at
   rest, but not reliably (regions, layered windows), so the dock does not wait for it. The reading says "entered" or
-  "left" by `input_holds`, which is false off the dock's monitor (the sliding window reaches below its bottom edge,
+  "left" by `hover_holds` (glass, raised icons and the strip under them, see the next item), which is false off the
+  dock's monitor (the sliding window reaches below its bottom edge,
   over a monitor stacked there; the input region is cut to the monitor like the visible window's clip). **While the dock
   hides it only hears leaves**: an enter from the glass sliding down over a cursor at rest would turn the hide into a
   reveal and the glass would rise, pass the cursor, and go down again, for as long as the cursor stays (a lower
@@ -314,6 +316,37 @@ Only one autohide app bar per edge.
   event-driven) instead of the first move, so a slow move down to the lower monitor does not flash the dock. A hidden
   dock that follows the cursor to another monitor jumps (no slide) and is not drawn while hidden; the reveal draws it
   once.
+- Dock hover area, the strip (owner, 2026-12-07; `dock/ui/strip.rs`; auto-hide and reserve modes, not overlay: an
+  overlay dock keeps the glass only, `View::strip_in_input`): a cursor below the dock, between the
+  bottom of the glass and the monitor's bottom edge, counts as hovered and magnifies the icons from its x, exactly as on
+  the glass (the curve depends only on x; the label of the icon above it shows too, with the same delays and preview
+  rule). The area is the glass (and the raised icons while hovered, the same columns) down to the window's bottom, and
+  below the window only the **band's columns** (`zone.bounds.left..right`, the glass at rest ±16 px; `View::band_below`)
+  down to the monitor's edge: the trigger is all that reports those rows, so a column it does not cover would keep the
+  hover on with nobody to end it. Who tells the dock: **the input window** for the rows of its own window under the
+  glass, across the hover's columns (its region reaches the window's bottom, `View::strip_span`, only when the dock
+  auto-hides or reserves; the window is the glass plus `min(film, bottom_gap)` rows below it, so a gap up to the 9 px
+  film is covered whole and a taller one only that far; a reserve dock has nothing else there), and
+  **the trigger** for its band while the dock is up (Revealing or Shown, `View::trigger_feeds`): the trigger window
+  also posts its `WM_MOUSEMOVE` (`trigger::Event::Move`, `lParam` 2 of `wm::TRIGGER`, `Trigger::set_moves`, coalesced
+  to one in flight per window through a user-data bit, `Trigger::take_move`; none while hidden or hiding, so nothing
+  changes at rest). The handler reads the cursor from the system (`sync_cursor`, `View::cursor_moved`): an enter or
+  leave as before, and a move at the cursor's column while the hover stays on. When the band touches the window's rows
+  (`zone.top <= window.bottom`) the strip runs on to the monitor's edge across the band's columns; a small zone under a
+  tall gap leaves dead rows between them, which are not the dock's. The trigger's own leave is heard when something other
+  than the trigger or the dock's input window lies under the cursor (a window that went topmost over the band,
+  `View::covered_leave`), so the hover cannot stay on with nobody reporting. The trigger's moves are skipped while the
+  dock hides (it hears only leaves, which the slide's frames read); while it rises they follow the cursor's x, and its
+  enter does too. A drag carried from the glass into the strip hears the input window's leave, which cancels it. The hand-over is seamless: the hover is "inside" on both sides of the border,
+  so crossing it either way sends no leave and enter and resets no spring; the leave of the input window that the
+  system posts when the cursor goes on to the trigger is dropped (`View::is_handover`: the dock is up, the window under
+  the cursor is the trigger, the cursor is in the hover area), but heard when anything else is under the cursor (a
+  menu, a window). Leaving the area downward (the next monitor) or sideways ends the hover with a trigger move, as
+  before, including the leave timer. Everything of the reveal work stays: the echo filter, no enter while Hiding, the
+  monitor clip, the leave arming (a cursor resting in the strip while the dock hides does not bring it back). **Clicks
+  are not widened**: a press in the strip is eaten (the input window's `View::eats_strip_click`; the trigger's
+  `route_click` as before), a release of a press the dock holds is still its own. A possible follow-up: let a click in
+  the strip hit the icon above it.
 - `autohide` log (info, `dock::autohide::notes`, at most 24 lines a minute for all docks, the rest counted into the next
   line): one line per phase change (`revealing: <reason>`, `shown`, `hiding: <reason>`, `hidden`; reasons: Start, the
   cursor, a hold, a cover that ended, the leave time), and `reveal refused` with every input of the rule when the cursor

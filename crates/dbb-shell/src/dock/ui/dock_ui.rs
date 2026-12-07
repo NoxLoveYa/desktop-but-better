@@ -19,7 +19,7 @@ use crate::apps::{Delta, Model, Tracker};
 use crate::bar::window::BarWindow;
 use crate::dock::dodge;
 use crate::dock::start_gate::{self, LabelStep};
-use crate::dock::{input, wm};
+use crate::dock::{input, trigger, wm};
 use crate::glass_window::{self};
 use crate::monitors::MonitorDesc;
 
@@ -333,7 +333,15 @@ impl DockUi {
         };
         let sh = &mut self.shared;
         each(&mut self.views, bars, |v, b| {
-            if v.input_hwnd == window && !v.is_echo(dbb_win::input::cursor_pos(), m) {
+            if v.input_hwnd != window {
+                return;
+            }
+            let cursor = dbb_win::input::cursor_pos();
+            // Not the dock's: the system's echo of a hiding window; a press in the strip under the glass; the leave of the
+            // cursor going on to the trigger, still in the dock's hover area (`View::is_handover`).
+            let window = b.glass().rect();
+            if !(v.is_echo(cursor, m) || v.eats_strip_click(m) || v.is_handover(m, window, cursor))
+            {
                 v.on_mouse(sh, b, m);
             }
         });
@@ -377,7 +385,7 @@ impl DockUi {
                 Delta::default()
             }
             wm::TRIGGER => {
-                self.on_trigger(bars, wparam, lparam == 1);
+                self.on_trigger(bars, wparam, trigger::Event::from_lparam(lparam));
                 Delta::default()
             }
             wm::TRIGGER_BUTTON => {
