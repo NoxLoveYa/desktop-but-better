@@ -114,8 +114,8 @@ fn a_null_foreground_after_a_fullscreen_front_joins_the_target_and_raises_only_t
     let d = decide(flags(false, true), FRONT, 0);
     assert_eq!(d.flags, flags(false, true));
     assert!(d.front_fullscreen && d.raise);
-    assert!(raise_gate(&d, false, 0, 1, 1).is_err(), "same monitor");
-    assert!(raise_gate(&d, false, 0, 1, 2).is_ok());
+    assert!(raise_gate(&d, false, 0, 1, &[1]).is_err(), "same monitor");
+    assert!(raise_gate(&d, false, 0, 1, &[2]).is_ok());
 }
 
 #[test]
@@ -142,11 +142,32 @@ fn a_fullscreen_front_window_still_in_front_never_gets_a_raise_over_its_own_moni
     assert!(d.raise);
     for (front_monitor, target_monitor) in [(1, 1), (0, 2), (1, 0), (0, 0)] {
         assert!(
-            raise_gate(&d, false, FRONT, front_monitor, target_monitor).is_err(),
+            raise_gate(&d, false, FRONT, front_monitor, &[target_monitor]).is_err(),
             "{front_monitor} {target_monitor}: it would cover the game, or the monitors are unknown"
         );
     }
-    assert_eq!(raise_gate(&d, false, FRONT, 1, 2), Ok(()));
+    assert_eq!(raise_gate(&d, false, FRONT, 1, &[2]), Ok(()));
+}
+
+#[test]
+fn a_popup_target_over_a_fullscreen_front_needs_both_windows_on_other_known_monitors() {
+    let d = decide(flags(false, true), FRONT, FRONT);
+    assert_eq!(raise_gate(&d, false, FRONT, 1, &[2, 3]), Ok(()));
+    for monitors in [[2, 1], [1, 2], [2, 0], [0, 2]] {
+        assert!(
+            raise_gate(&d, false, FRONT, 1, &monitors).is_err(),
+            "{monitors:?}: the owner window or the popup would cover the game, or is unknown"
+        );
+    }
+}
+
+#[test]
+fn a_hung_window_or_popup_gets_no_raise() {
+    assert_eq!(raise_hung_gate(false, false), Ok(()));
+    for (w, target) in [(true, false), (false, true), (true, true)] {
+        let why = raise_hung_gate(w, target).unwrap_err();
+        assert_eq!(why, "target hung", "{w} {target}");
+    }
 }
 
 #[test]
@@ -230,7 +251,8 @@ fn a_foreground_that_changed_before_the_first_join_stops_everything() {
 
 #[test]
 fn a_foreground_that_changed_between_two_joins_stops_before_the_second() {
-    let (l, made) = ladder(&PLAN, FRONT, &[FRONT, 0x99], &[REFUSED]);
+    // Judged on a NULL foreground, the only case where both joins are in a plan.
+    let (l, made) = ladder(&PLAN, 0, &[0, 0x99], &[REFUSED]);
     assert_eq!(made, vec![("front", 10)]);
     assert!(l.stopped && !l.taken && l.tried == 1);
     assert!(l.detail.contains("attach front thread 10: refused"));
@@ -239,20 +261,20 @@ fn a_foreground_that_changed_between_two_joins_stops_before_the_second() {
 
 #[test]
 fn joins_all_refused_with_the_foreground_unchanged_leave_the_raise_to_the_gate() {
-    let (l, made) = ladder(&PLAN, FRONT, &[FRONT], &[REFUSED, REFUSED]);
+    let (l, made) = ladder(&PLAN, 0, &[0], &[REFUSED, REFUSED]);
     assert_eq!(made, vec![("front", 10), ("target", 20)]);
     assert!(!l.stopped && !l.taken && l.tried == 2);
     // The foreground changed after the last join: the gate refuses the raise.
     let d = decide(flags(true, true), FRONT, FRONT);
-    let why = raise_gate(&d, l.stopped, 0x99, 1, 2).unwrap_err();
+    let why = raise_gate(&d, l.stopped, 0x99, 1, &[2]).unwrap_err();
     assert!(why.contains("changed"), "{why}");
-    assert_eq!(raise_gate(&d, l.stopped, FRONT, 1, 2), Ok(()));
+    assert_eq!(raise_gate(&d, l.stopped, FRONT, 1, &[2]), Ok(()));
 }
 
 #[test]
 fn a_stopped_ladder_never_raises_even_when_the_foreground_is_back() {
     let d = decide(flags(true, true), FRONT, FRONT);
-    assert!(raise_gate(&d, true, FRONT, 1, 2).is_err());
+    assert!(raise_gate(&d, true, FRONT, 1, &[2]).is_err());
 }
 
 #[test]
@@ -268,13 +290,9 @@ fn a_taken_join_ends_the_ladder_and_a_failed_detach_is_logged() {
 }
 
 #[test]
-fn the_target_is_joined_only_with_a_null_foreground_or_after_the_front_attach_failed() {
-    assert!(
-        target_join_allowed(0, false),
-        "nothing holds the foreground"
-    );
-    assert!(target_join_allowed(FRONT, true), "the front attach failed");
-    assert!(!target_join_allowed(FRONT, false));
+fn the_target_is_joined_only_with_a_null_foreground() {
+    assert!(target_join_allowed(0), "nothing holds the foreground");
+    assert!(!target_join_allowed(FRONT));
     // Target only, a window in front: skipped, nothing called, no stop.
     let (l, made) = ladder(&[("target", 20)], FRONT, &[FRONT], &[]);
     assert!(made.is_empty() && !l.stopped && l.tried == 0);
@@ -284,24 +302,29 @@ fn the_target_is_joined_only_with_a_null_foreground_or_after_the_front_attach_fa
     // Target only, NULL foreground: joined.
     let (_, made) = ladder(&[("target", 20)], 0, &[0], &[REFUSED]);
     assert_eq!(made, vec![("target", 20)]);
-    // Front attach not attached (Err): the target is tried.
-    let (l, made) = ladder(&PLAN, FRONT, &[FRONT], &[Err(()), REFUSED]);
-    assert_eq!(made, vec![("front", 10), ("target", 20)]);
+    // Front attach not attached (Err), the foreground still held by another thread: the target is not tried.
+    let (l, made) = ladder(&PLAN, FRONT, &[FRONT], &[Err(())]);
+    assert_eq!(made, vec![("front", 10)]);
     assert!(l.detail.contains("front thread 10: not attached"));
+    assert!(l.detail.contains("target join skipped"));
 }
 
 #[test]
 fn the_raise_gate_needs_the_judged_foreground_and_other_monitors_only_over_a_fullscreen_front() {
     let d = decide(flags(true, true), FRONT, FRONT);
-    assert_eq!(raise_gate(&d, false, FRONT, 1, 1), Ok(()), "no fullscreen");
-    assert!(raise_gate(&d, false, 0x99, 1, 2).is_err());
+    assert_eq!(
+        raise_gate(&d, false, FRONT, 1, &[1]),
+        Ok(()),
+        "no fullscreen"
+    );
+    assert!(raise_gate(&d, false, 0x99, 1, &[2]).is_err());
     assert!(
-        raise_gate(&d, false, 0, 1, 2).is_err(),
+        raise_gate(&d, false, 0, 1, &[2]).is_err(),
         "the front went away"
     );
     let null = decide(flags(true, true), 0, 0);
-    assert_eq!(raise_gate(&null, false, 0, 0, 0), Ok(()));
-    assert!(raise_gate(&null, false, FRONT, 0, 0).is_err());
+    assert_eq!(raise_gate(&null, false, 0, 0, &[0]), Ok(()));
+    assert!(raise_gate(&null, false, FRONT, 0, &[0]).is_err());
 }
 
 #[test]

@@ -7,7 +7,7 @@
 //! attached to another thread, which is what gets the foreground (docs/window-switching.md 2.5): the thread of the
 //! foreground window, then the target's, as far as the request allows ([`decide`]; never a hung thread; dbb-shell leaves out
 //! a fullscreen app's thread), each checked with `GetForegroundWindow`; the target's thread alone only while no window holds
-//! the foreground or after the front attach failed ([`target_join_allowed`]). When no join took it and the foreground is
+//! the foreground ([`target_join_allowed`]). When no join took it and the foreground is
 //! still the one judged ([`raise_gate`]; over a fullscreen app only to another monitor), the window is only put on top of the
 //! z-order, without activation. Minimise and restore only queue
 //! (`ShowWindowAsync`), so a hung window cannot stall the helper. No synthetic input, no Alt.
@@ -214,11 +214,11 @@ pub fn decide(flags: Flags, front: i64, now: i64) -> Decision {
     d
 }
 
-/// Whether the target join may be tried. The target thread alone gives no right to the foreground; it is only worth it when
-/// no window holds the foreground (`judged_on == 0`), or when the attach to the front window's thread failed while that
-/// window is still in front. Pure.
-pub fn target_join_allowed(judged_on: i64, front_attach_failed: bool) -> bool {
-    judged_on == 0 || front_attach_failed
+/// Whether the target join may be tried. The target thread alone gives no right to the foreground while another thread
+/// holds it, and the refused call would flash the taskbar; it is only worth it when no window holds the foreground
+/// (`judged_on == 0`). Pure.
+pub fn target_join_allowed(judged_on: i64) -> bool {
+    judged_on == 0
 }
 
 /// How the joins ended.
@@ -243,9 +243,8 @@ pub fn run_ladder(
     mut attempt: impl FnMut(&'static str, u32) -> Result<Attempt, ()>,
 ) -> Ladder {
     let mut l = Ladder::default();
-    let mut front_failed = false;
     for &(what, thread) in plan {
-        if what == "target" && !target_join_allowed(judged_on, front_failed) {
+        if what == "target" && !target_join_allowed(judged_on) {
             l.detail
                 .push_str("; target join skipped: foreground held by another thread");
             continue;
@@ -277,32 +276,45 @@ pub fn run_ladder(
                 .detail
                 .push_str(&format!("; attach {what} thread {thread}: not attached")),
         }
-        front_failed |= what == "front";
     }
     l
 }
 
 /// Whether the window may be put on top of the z-order now, from the decision, how the joins ended (`stopped`), the
 /// foreground read right before the raise (`now`) and the monitors (`HMONITOR` as numbers, `0`: unknown) of the fullscreen
-/// front window and the target. `Err` has the reason for the reply. Pure.
+/// front window and of the windows that are shown or raised (the target, and the request's window when the target is its
+/// popup). `Err` has the reason for the reply. Pure.
 pub fn raise_gate(
     d: &Decision,
     stopped: bool,
     now: i64,
     front_monitor: isize,
-    target_monitor: isize,
+    raised_monitors: &[isize],
 ) -> Result<(), String> {
     if stopped {
         return Err("the foreground changed during the joins".to_string());
     }
     front_unchanged(d.judged_on, now)?;
-    // A fullscreen front covers its own monitor: raising there would put the window over the game. Unknown: no raise.
+    // A fullscreen front covers its own monitor: raising there would put a window over the game. Unknown: no raise.
     if d.front_fullscreen
-        && !(front_monitor != 0 && target_monitor != 0 && front_monitor != target_monitor)
+        && !(front_monitor != 0
+            && raised_monitors
+                .iter()
+                .all(|&m| m != 0 && m != front_monitor))
     {
         return Err("it would cover the fullscreen app in front (same or unknown monitor)".into());
     }
     Ok(())
+}
+
+/// Whether the raise may be queued given the hung state of the request's window and of its target. `SetWindowPos` with
+/// `SWP_ASYNCWINDOWPOS` and `ShowWindowAsync` run late on a hung thread, possibly over a game that came up meanwhile. Pure.
+pub fn raise_hung_gate(window_hung: bool, target_hung: bool) -> Result<(), String> {
+    if window_hung || target_hung {
+        Err("target hung".to_string())
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether the z-order raise goes to `HWND_TOPMOST` (a topmost window stays topmost, a normal one stays normal). Pure.
@@ -393,13 +405,20 @@ fn raise_after(w: HWND, target: HWND, front: i64, d: &Decision, ladder: &Ladder)
     if !d.raise {
         return String::new();
     }
-    let gate = raise_gate(
-        d,
-        ladder.stopped,
-        foreground_now(),
-        monitor_of(window(front)),
-        monitor_of(target),
-    );
+    let monitors = if target == w {
+        vec![monitor_of(target)]
+    } else {
+        vec![monitor_of(target), monitor_of(w)]
+    };
+    let gate = raise_hung_gate(hung(w), hung(target)).and_then(|()| {
+        raise_gate(
+            d,
+            ladder.stopped,
+            foreground_now(),
+            monitor_of(window(front)),
+            &monitors,
+        )
+    });
     match gate {
         Ok(()) => raise_steps(w, target),
         Err(why) => format!("; z-order raise skipped: {why}"),

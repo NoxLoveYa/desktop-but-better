@@ -362,8 +362,8 @@ refused every plain call and flashed the target's taskbar button, which revealed
 path the same refused plain call is followed at once by a successful attach, whose activation clears the flash). The first
 call is the attached one: the attach to the foreground window's thread, then the target's thread, each checked with
 `GetForegroundWindow`, never a hung thread. The target's thread is joined only when no window holds the foreground (NULL on
-entry) or after the attach to the front thread failed while that window is still in front: attached to the target alone it
-gains no right while another thread holds the foreground (log: `target join skipped: foreground held by another thread`).
+entry): attached to the target alone it gains no right while another thread holds the foreground, and the refused call would
+flash the taskbar (log: `target join skipped: foreground held by another thread`).
 `ops::decide` fixes what may be tried before any call, from the flags, the `front` of the request and the foreground read on
 entry (`GetForegroundWindow()` before any call of ours, logged as `foreground on entry`): the foreground is still `front` →
 the joins stand; NULL → the front thread is not joined, the target's is; another window → nothing is joined or raised. When
@@ -372,7 +372,9 @@ step 4b), and only if, **right before that call**, `GetForegroundWindow()` still
 on and the joins did not stop on a changed foreground (`ops::raise_gate`; otherwise the detail says `z-order raise skipped:
 ...`). Over a fullscreen app (a front window named while no front join is allowed) the raise is made only when the target is
 on another monitor than that window (`MonitorFromWindow` of both, as `covers_fullscreen_front` in the normal path; an unknown
-monitor means no raise). A minimised target is first shown with `ShowWindowAsync(SW_SHOWNOACTIVATE)` (the window and its
+monitor means no raise; with a modal popup as the target, the window and the popup must both be on another monitor). No raise
+either when the window or its popup is hung (`z-order raise skipped: target hung`): the asynchronous call would run late on
+the hung thread, possibly over a game that came up meanwhile. A minimised target is first shown with `ShowWindowAsync(SW_SHOWNOACTIVATE)` (the window and its
 popup, whichever is minimised), as §2.5 step 4b; no `SW_RESTORE` there, it would activate the window and flash its button.
 The reply is `Refused` with the steps in its detail. dbb-shell sends the Restore only after an activation that was `Ok`
 (`route::restore_follows`); after a refusal the window was shown by the raise. `AllowSetForegroundWindow(helper pid)` is
@@ -401,7 +403,7 @@ only when the raise step was an activation that took the foreground. A failed de
    refuse it (...)`. A click on an elevated window while the helper is "not running" starts it again, at most once per 10 s;
    the setting, a display change and a session change start it at once.
 3. *No waiting.* The calls are queued to a worker thread (`apps::admin::worker`, asleep in `recv`); the UI thread only
-   queues. The reply (`admin helper: activate 0x..: Ok: plain ok`) is logged when it comes; the activation's `Way` is
+   queues. The reply (`admin helper: activate 0x..: Ok: no plain call; foreground on entry 0x..; attach front thread N: taken`) is logged when it comes; the activation's `Way` is
    `Delegated`. Each call times out after 1.5 s, which drops the connection and marks the helper not running.
 
 **Setup and removal** (`apps.admin_windows`, off by default and in the release defaults, local, never in a preset). The
