@@ -7,6 +7,7 @@
 //! The window procedure of the input window belongs to the caller (`popup::Host`): it gets mouse, keyboard and
 //! activation messages, which the bar's input window ignores.
 
+use dbb_activate::{ladder, Req, Way, WinOs};
 use dbb_win::{
     backdrop::Rect,
     comp::{CompHost, REQUIRED_EX_STYLE},
@@ -28,27 +29,42 @@ use windows::{
 
 use super::{
     native::{self, default_proc, Pair, WndProc},
-    raise::{acquire, Way},
     GlassWindow,
 };
+use crate::apps::focus;
 
 /// Makes `h` (one of our visible, activatable windows) the foreground window and gives it the keyboard focus.
 ///
 /// Windows only lets a process take the foreground when it received the last input event (the user's click on one
 /// of our bars is that event), or when it already is the foreground process; any other call is turned into a flashing
-/// taskbar button. The steps are those of [`super::raise`]: the plain call, made at once, then the attach fallback
-/// documented for the restriction. The result is checked with `GetForegroundWindow`, because `SetForegroundWindow`
-/// reports success for some refusals.
+/// taskbar button. The steps are those of the activation ladder (`dbb-activate`, docs/window-switching.md 2.5): the
+/// plain call, made at once, then the injected Alt tap. This runs on the UI thread (the popup needs the answer and the
+/// keyboard focus now), so it waits for nothing: each step is checked once, without the pauses of the activations of
+/// other apps' windows, and it never attaches to the foreground window's thread (a front window stuck in a call would
+/// stall the UI thread, and the attach cannot be bounded; the ladder joins only the target's own thread here, when no
+/// other program is in front). The result is checked with `GetForegroundWindow`, because `SetForegroundWindow`
+/// reports success for some refusals. Like every activation it stops beyond the plain call when the user typed since it
+/// began, or a newer activation took over.
 pub fn take_foreground(h: HWND) -> Way {
-    let raise = acquire(h, true);
-    if raise.way != Way::Failed {
+    let req = Req {
+        hwnd: h.0 as isize,
+        restore: true,
+        foreground_to: h.0 as isize,
+        plain: true,
+        entitled: true,
+        z_order: false,
+        waits: 0,
+    };
+    let guard = focus::activation_guard(focus::tick_now());
+    let report = ladder::run(&mut WinOs::entitled_while(guard), &req);
+    if report.way.took_foreground() {
         // SAFETY: a plain call on our own window, which is now the active one.
         unsafe {
             let _ = SetFocus(Some(h));
         }
     }
-    log::debug!("popup foreground: {:?}: {}", raise.way, raise.describe());
-    raise.way
+    log::debug!("popup foreground: {:?}: {}", report.way, report.describe());
+    report.way
 }
 
 /// The class of the visible window of every popup: composition only, never activates.
@@ -135,7 +151,7 @@ impl GlassWindow {
         // over at its first frame: the popup never waits for it. A suspended mirror is stacked under the glass again first.
         self.raise_source();
         self.set_refraction_hidden(false);
-        !activate || take_foreground(self.pair.input) != Way::Failed
+        !activate || take_foreground(self.pair.input).took_foreground()
     }
 
     /// Lets the input window take the foreground (`true`) or never (`false`: `WS_EX_NOACTIVATE`, clicks work through
@@ -155,7 +171,7 @@ impl GlassWindow {
 
     /// Takes the foreground and the keyboard focus for the input window (after a click on it). `false` when refused.
     pub fn activate(&mut self) -> bool {
-        let taken = take_foreground(self.pair.input) != Way::Failed;
+        let taken = take_foreground(self.pair.input).took_foreground();
         // Activation raises the window within the topmost band: the mirror stacks itself under the glass again, and the
         // tracker lists what is below it anew.
         self.raise_source();

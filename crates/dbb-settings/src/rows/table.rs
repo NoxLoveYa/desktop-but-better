@@ -78,7 +78,7 @@ pub const ROWS: &[Row] = &[
             "Alt+Tab",
             "switcher.in_fullscreen",
             "Also over full-screen games",
-            "Off is the default and recommended (no keyboard hook while a full-screen app (a game) runs, which is safest with anti-cheat software); on, Alt+Tab over a full-screen app (a game) sends up to three unassigned key presses (0xE8), and a dock click or window-list pick over one sends one, so Windows lets the switch through, and the game's anti-cheat sees them, so it is not recommended with anti-cheat games.",
+            "Off is the default and recommended (no keyboard hook while a full-screen app (a game) runs, so Windows' own switcher opens there, which is safest with anti-cheat software); on, the dbb switcher also opens over a full-screen app (a game) and keeps its keyboard hook there, with one unassigned key press (0xE8) per Alt+Tab, and the game's anti-cheat sees both, so it is not recommended with anti-cheat games. A dock click or window-list pick brings its window over a game whatever this says.",
             Control::Toggle,
         ),
     ),
@@ -87,7 +87,7 @@ pub const ROWS: &[Row] = &[
         "Admin windows",
         "apps.admin_windows",
         "Control admin windows (such as Task Manager)",
-        "Windows stops a normal program from bringing the window of an administrator program to the front or minimising it, so the dock and Alt+Tab cannot toggle Task Manager. This installs a small helper that runs as administrator (it asks for your approval once when you switch this on, and once when you switch it off). The helper only brings those windows to the front, minimises and restores them, only when dbb asks, and it ends when dbb ends. While it is on, any program that runs as you can also bring an administrator window, such as an admin console, to the front while you type.",
+        "Windows stops a normal program from bringing the window of an administrator program to the front or minimising it, so the dock and Alt+Tab cannot toggle Task Manager. This installs a small helper that runs as administrator (it asks for your approval once when you switch this on, and once when you switch it off). The helper only brings those windows to the front (when Windows refuses, it joins the input of the window in front or sends a short Alt key tap), minimises and restores them, only when dbb asks, and it ends when dbb ends. While it is on, any program that runs as you can also bring an administrator window, such as an admin console, to the front while you type.",
         Control::Toggle,
     ),
     // Appearance (the live preview strip is W15b)

@@ -1,7 +1,6 @@
 //! The one log line of an Alt+Tab session: what a failed quick tap leaves in `dbb-shell.log` (`docs/window-switching.md`
 //! 3.5). Pure: the overlay fills a [`Trace`] while the session runs and logs [`Trace::line`] when it closes.
 
-use super::fgkey::Report;
 use super::overlay::Activation;
 use crate::apps::{focus::Way, Hwnd};
 use crate::popup::CloseReason;
@@ -35,10 +34,11 @@ pub struct Trace {
     /// The tick of the hook's `Commit` (Alt's release), when one arrived.
     pub commit_tick: Option<u32>,
     pub end: Option<End>,
-    /// What each step of the raise did (`glass_window::Raise::describe`, plus the retry); empty when nothing was raised.
+    /// What each step of the activation did (`dbb_activate::Report::describe`); empty when nothing was raised. A switch whose
+    /// plain call was refused (`Queued`) ends on a thread of its own, which logs the rest in its own line.
     pub raise: String,
-    /// The keys sent over a fullscreen app and what followed (`switcher.in_fullscreen`).
-    pub masks: Report,
+    /// The hook sent its menu mask key while a fullscreen app was in front (`switcher.in_fullscreen`).
+    pub hook_mask_over_fullscreen: bool,
 }
 
 impl Trace {
@@ -78,10 +78,11 @@ impl Trace {
             .map_or("no Alt release from the hook".to_string(), |ms| {
                 format!("Alt released {ms} ms after Tab")
             });
-        let masks = self
-            .masks
-            .line()
-            .map_or(String::new(), |m| format!(", {m}"));
+        let masks = if self.hook_mask_over_fullscreen {
+            ", the hook sent its mask key over a fullscreen app (its anti-cheat sees the key)"
+        } else {
+            ""
+        };
         format!(
             "switcher: session {} {end}; front {:#x}, {} windows, glass {}, {tap}, UI took Open after {} ms{masks}, closed ({reason:?})",
             self.id,

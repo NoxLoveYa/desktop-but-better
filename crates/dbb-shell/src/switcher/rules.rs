@@ -1,6 +1,8 @@
 //! The small decisions of the hook thread, pure: what to do to the hook to make it match what is wanted, when a WinEvent
 //! means "Windows saw an Alt+Tab we did not take", and how a raw keyboard event becomes a [`Key`].
 
+use dbb_activate::LADDER_TAG;
+
 use super::keys::{Key, VK_TAB};
 
 /// `EVENT_SYSTEM_FOREGROUND`.
@@ -22,9 +24,11 @@ const LLKHF_INJECTED: u32 = 0x10;
 /// `dwExtraInfo` of the keys the hook sends itself ("DBMK"): the machine skips these and only these.
 pub const MASK_TAG: usize = 0x4442_4D4B;
 
-/// Whether an event is the hook's own mask key: injected, and carrying [`MASK_TAG`].
+/// Whether an event is one of our own injected keys, which the machine skips: injected, and tagged with the hook's mask
+/// key tag ([`MASK_TAG`]) or the activation ladder's ([`LADDER_TAG`]: the Alt tap of dbb-shell's ladder and of the admin
+/// helper's). Only those keys: another program's injected key is input like any other, even while an activation runs.
 pub fn is_own_key(flags: u32, extra: usize) -> bool {
-    flags & LLKHF_INJECTED != 0 && extra == MASK_TAG
+    flags & LLKHF_INJECTED != 0 && (extra == MASK_TAG || extra == LADDER_TAG)
 }
 
 /// What the thread does to its keyboard hook.

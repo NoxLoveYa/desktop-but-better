@@ -10,8 +10,8 @@ static ENDED: AtomicU32 = AtomicU32::new(0);
 /// The front window is a fullscreen app (the UI's judgement, `app::switch::front_fullscreen`). The hook sends no key
 /// while it is set, unless [`KEYS_IN_FULLSCREEN`].
 static FRONT_FULLSCREEN: AtomicBool = AtomicBool::new(false);
-/// `switcher.in_fullscreen` is on: the owner accepts that the game's anti-cheat sees the unassigned key the switcher sends
-/// over a fullscreen app (the hook's mask key, and the UI's keys that let the overlay and the switch take the foreground).
+/// `switcher.in_fullscreen` is on: the owner accepts that the game's anti-cheat sees the keyboard hook and the unassigned
+/// key the hook sends over a fullscreen app (its menu mask key).
 static KEYS_IN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// The newest session over which the hook sent its mask key while a fullscreen app was in front (for the session's log
 /// line).

@@ -16,4 +16,5 @@ path = "src/main.rs"
 
 # Nothing but `windows`: the helper runs elevated, so it carries as little as possible.
 [target.'cfg(windows)'.dependencies]
+dbb-activate = { workspace = true }
 windows = { workspace = true }

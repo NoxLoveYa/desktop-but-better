@@ -3,12 +3,13 @@
 //! Why they need their own path: User Interface Privilege Isolation stops a medium-integrity program from sending window
 //! messages to, attaching its input to, or (in practice) activating a window of a higher-integrity program, so the shell's own
 //! calls on Task Manager are refused (`ShowWindowAsync` and `AttachThreadInput` fail; the plain `SetForegroundWindow` is
-//! refused). The opt-in helper (`dbb-admin-helper`, started elevated by a Task Scheduler task, only while
-//! `apps.admin_windows` is on) makes the same calls from a high-integrity process.
+//! refused, and the injected keys of the ladder are dropped). The opt-in helper (`dbb-admin-helper`, started elevated by a
+//! Task Scheduler task, only while `apps.admin_windows` is on) runs the same ladder (`dbb-activate`) from a high-integrity
+//! process.
 //!
 //! The shell decides per window ([`elevation`]): a window of a process above our integrity level goes to the helper when the
 //! helper is connected and current ([`route`]); everything else, and every case where the helper is off, missing or failing,
-//! takes today's path (Windows' refusal) plus one `info` line naming the window as elevated. The calls to the helper are
+//! takes the shell's own ladder, as far as Windows allows it, plus one `info` line naming the window as elevated. The calls to the helper are
 //! queued to a worker thread ([`worker`]): the UI thread never waits on the pipe.
 
 mod elevation;
@@ -19,6 +20,7 @@ mod worker;
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetForegroundWindow};
 
 use super::Hwnd;
+pub use route::Elevated;
 pub use state::HelperState;
 pub use worker::{environment_changed, sync};
 use worker::{post, restart_on_demand, Job};
@@ -26,16 +28,22 @@ use worker::{post, restart_on_demand, Job};
 /// What an activation hands over (the facts [`super::focus::plan`] decided).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Activation {
-    /// The window the user chose.
+    /// The window the user chose. The helper restores it when it is minimised and finds its modal dialog itself.
     pub hwnd: Hwnd,
-    /// The window that gets the foreground (its modal dialog, else the window).
-    pub foreground_to: Hwnd,
-    /// The window is minimised: restore it after the raise.
-    pub restore: bool,
     /// `AllowSetForegroundWindow` for the helper first (the entitling input is still the last one).
     pub grant: bool,
-    /// The helper may join other threads' input state for the call (the same rule as the normal raise).
-    pub attach: bool,
+    /// The helper may go beyond the restore (the attach, the keys, the z-order raise: the same rule as the normal ladder).
+    pub escalate: bool,
+    /// The shell already queued the restore of `hwnd` (its first half ran before the hand-over): the helper restores
+    /// nothing, since a second `SW_RESTORE` would un-maximise the window.
+    pub restored: bool,
+    /// The tick the user's other input is measured from ([`super::focus::Entitlement::anchor`]). The worker asks again
+    /// right before the call to the helper, which may be a while after the click, and clears `escalate` when the user
+    /// typed or clicked since.
+    pub anchor: u32,
+    /// The activation's number (`Some` when entitled): the worker drops the job when a newer activation has started
+    /// since, so the helper never pulls a window up behind the newer one.
+    pub number: Option<u64>,
 }
 
 /// Whether `h` belongs to a process above our integrity level, and which process.
@@ -45,9 +53,9 @@ fn elevated_pid(h: Hwnd) -> Option<u32> {
 }
 
 /// The one `info` line of a window that stays on the normal path although it is elevated.
-fn note_refused(what: &str, h: Hwnd, pid: u32) {
+fn note_refused(what: &str, h: Hwnd, who: &str, pid: u32) {
     log::info!(
-        "{what} {h:#x}: window of an elevated process (pid {pid}); admin helper {}: Windows will refuse it (switch on \"Control admin windows\" in the settings)",
+        "{what} {h:#x}: {who} of an elevated process (pid {pid}); admin helper {}: Windows will refuse what it can (switch on \"Control admin windows\" in the settings)",
         state::state().label()
     );
 }
@@ -69,45 +77,53 @@ fn foreground() -> Hwnd {
     unsafe { GetForegroundWindow() }.0 as isize
 }
 
-/// Hands an activation of an elevated window to the helper. `Some(detail)` when it was queued (the helper's answer is logged
-/// when it comes); `None` for a normal window, or when the helper cannot take it (the caller takes the normal path; an
-/// elevated window then gets one `info` line).
-pub fn activate(a: &Activation) -> Option<String> {
-    let pid = elevated_pid(a.hwnd)?;
+/// The elevated party of an activation of `h`: the window itself, else the foreground window (a protected game, whose
+/// process cannot even be opened for a read, counts as elevated). `None` for an activation of normal windows, which never
+/// goes near the helper.
+pub fn party_of(h: Hwnd) -> Option<Elevated> {
+    let front = foreground();
+    route::elevated_party(
+        elevated_pid(h),
+        (front != 0).then(|| elevated_pid(front)).flatten(),
+    )
+}
+
+/// The worker's job for an activation. Pure.
+fn job_of(a: &Activation) -> Job {
+    Job::Activate {
+        hwnd: a.hwnd as i64,
+        escalate: a.escalate,
+        restored: a.restored,
+        anchor: a.anchor,
+        number: a.number,
+    }
+}
+
+/// Hands an activation to the helper. `Some(detail)` when it was queued (the helper's answer is logged when it comes);
+/// `None` when the helper cannot take it (the caller runs the ladder itself, as far as Windows allows; the elevated party
+/// then gets one `info` line). The caller asks for a hand-over only when it is needed: at once for an elevated target, and
+/// for an elevated window only in front after the shell's own plain call was refused, so nothing is logged when that call
+/// worked.
+pub fn hand_over(a: &Activation, party: Elevated) -> Option<String> {
+    let (who, pid) = match party {
+        Elevated::Target(pid) => ("window", pid),
+        Elevated::Front(pid) => ("foreground window", pid),
+    };
     if route::route(true, state::state()) == route::Route::Normal {
-        note_refused("activate", a.hwnd, pid);
+        note_refused("activate", a.hwnd, who, pid);
         restart_on_demand();
         return None;
     }
     if a.grant {
         allow_helper();
     }
-    // The fullscreen rules are read only when the helper may join a thread at all, on one foreground window that goes in
-    // the request: the helper joins only while that window still is in front (a game may have come up since).
-    let (front, front_fs, target_fs) = if a.attach {
-        let front = foreground();
-        (
-            front,
-            front != 0 && crate::fullscreen::is_fullscreen_app(front),
-            crate::fullscreen::is_fullscreen_target(a.hwnd),
-        )
-    } else {
-        (0, false, false)
-    };
-    let flags = route::join_flags(a.attach, front, front_fs, target_fs);
-    let job = Job::Activate {
-        hwnd: a.foreground_to as i64,
-        flags,
-        front: route::front_for_request(flags, front),
-        restore: a.restore.then_some(a.hwnd as i64),
-    };
-    if !post(job) {
-        note_refused("activate", a.hwnd, pid);
+    if !post(job_of(a)) {
+        note_refused("activate", a.hwnd, who, pid);
         return None;
     }
     Some(format!(
-        "handed to the admin helper (window of elevated pid {pid}; join front {}, target {})",
-        flags.join_front, flags.join_target
+        "handed to the admin helper ({who} of elevated pid {pid}; steps beyond the restore: {})",
+        if a.escalate { "allowed" } else { "not allowed" }
     ))
 }
 
@@ -118,14 +134,14 @@ pub fn minimize(h: Hwnd) -> bool {
         return false;
     };
     if route::route(true, state::state()) == route::Route::Normal {
-        note_refused("minimise", h, pid);
+        note_refused("minimise", h, "window", pid);
         restart_on_demand();
         return false;
     }
     if post(Job::Minimize { hwnd: h as i64 }) {
         true
     } else {
-        note_refused("minimise", h, pid);
+        note_refused("minimise", h, "window", pid);
         false
     }
 }

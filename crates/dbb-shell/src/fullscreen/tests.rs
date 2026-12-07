@@ -430,33 +430,3 @@ fn the_restore_timer_waits_at_least_a_millisecond_and_not_at_all_without_a_deadl
     s.observe(true);
     assert_eq!(s.restore_deadline(), None, "the app came back");
 }
-
-#[test]
-fn a_minimised_window_is_judged_on_the_frame_it_comes_back_to() {
-    const POPUP: u32 = 0x8000_0000;
-    const CAPTION: u32 = 0x00C0_0000;
-    let monitor = Rect {
-        left: -2560,
-        top: 0,
-        right: 0,
-        bottom: 1440,
-    };
-    // The restored frame is in workspace coordinates (its origin is not the monitor's): only its size counts.
-    let full = Rect {
-        left: 0,
-        top: 0,
-        right: 2560,
-        bottom: 1440,
-    };
-    assert!(restored_is_fullscreen(full, monitor, POPUP, 0), "a game");
-    assert!(
-        !restored_is_fullscreen(full, monitor, POPUP | CAPTION, 0),
-        "a maximised window with its caption"
-    );
-    let windowed = Rect {
-        right: 1280,
-        bottom: 720,
-        ..full
-    };
-    assert!(!restored_is_fullscreen(windowed, monitor, POPUP, 0));
-}

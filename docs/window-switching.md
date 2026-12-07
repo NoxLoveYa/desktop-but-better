@@ -1,6 +1,9 @@
 # Window switching: dock clicks and the Alt+Tab switcher
 
-Status 2026-12-06: spec, nothing built. Owner's words: "make sure that when we open / click to bring an app to the front
+Status 2026-12-06: spec, nothing built. **2026-12-07: the activation ladder (2.5, 2.8, 3.3) was rebuilt as option C of
+`proposals/fullscreen-activation.md` (owner decision): one escalating ladder for every activation, over a fullscreen game too.
+The rules "never `AttachThreadInput` to a fullscreen app's thread", "never a real Alt key" and "never raise a window over a
+fullscreen app on its monitor" are gone; the rest of this document is brought up to date where they were written.** Owner's words: "make sure that when we open / click to bring an app to the front
 on the dock it actually behaves like the Windows dock" and "add the windows manager when holding alt tab". The owner was
 asleep; every open choice below was decided by the design agent and is listed in §7.
 
@@ -15,10 +18,14 @@ Background: `shell-design.md` §6.1 (dock), §6.2 (window tracking), §4.4 (full
    thumbnail) above the icon. Middle click and Shift+click start a new instance, Ctrl+Shift+click starts one as
    administrator, Ctrl+click cycles the app's windows. A setting (`dock.multi_window_click = "recent"`) keeps the old
    rule (most recent window; minimise all when in front).
-2. **One activation routine** (`apps::focus`) for the dock, its menus, the window list and the switcher: grant the
-   target's process, `SetForegroundWindow` on the window's last active popup, the existing attach fallback only while
-   the user's input is still the last one, **then** `ShowWindowAsync(SW_RESTORE)` for a minimised window. The front
-   check reads `GetForegroundWindow` at the click, not the model.
+2. **One activation routine** (`apps::focus`, the ladder of the crate `dbb-activate`) for the dock, its menus, the window list,
+   the switcher and the popups' own foreground: grant the target's process, restore a minimised window first, then escalate: a
+   plain `SetForegroundWindow` on the window's last active popup, an `AttachThreadInput` to the foreground thread (a fullscreen
+   game's too), a tagged Alt tap (Alt, an unassigned key, Alt) and a plain call, last a z-order raise without activation; each step checked
+   with a short bounded wait on a thread of its own. The steps beyond the plain call run only while the user's input is still
+   the last one. The front check reads `GetForegroundWindow` at the click, not the model. An elevated window (or front) goes
+   to the opt-in admin helper, which runs the same ladder elevated. Owner decision 2026-12-07 (option C of
+   `proposals/fullscreen-activation.md`): it works over a fullscreen game, at the anti-cheat risk the owner accepted.
 3. **Alt+Tab switcher**, off by default (`switcher.enabled`): a `WH_KEYBOARD_LL` hook on a thread of its own that only
    swallows Tab while Alt is held, and every key of an open session. The overlay is a popup that takes the foreground
    at the first Tab (so Alt's release never reaches the app behind it), shows its glass after 120 ms (a quick tap
@@ -34,16 +41,16 @@ From `AGENTS.md`, the brief and the code:
 
 - R1. Event-driven; no polling; zero idle cost. The switcher costs nothing when off; when on, only a parked hook thread
   woken per keystroke. Thumbnails exist only while a list or the switcher is on screen.
-- R2. Never steal focus except as the direct answer to the user's input (a click, Alt+Tab). Activation never
-  synthesises input. The one injected input of the switcher is one unassigned key (`VK 0xE8`, never Alt), down and up
-  (§3.3, "Mask key"): the menu mask key on an Alt+Tab. Over a fullscreen app (a game) it goes only with "Use in
-  fullscreen apps" (`switcher.in_fullscreen`, off by default, and only while `switcher.enabled` is on), which then adds up
-  to two more of these key presses so Windows lets the switch through: three pairs per Alt+Tab at most. A dock click or
-  a dock window-list pick that activates an app over a fullscreen app (a game) sends one pair (the same key, once per
-  click), and the game's anti-cheat sees them (owner decisions 2026-12-06). The menus never inject.
-- R3. Alt+Tab must never become dead: a crash, a hang, a hook removed by Windows or a slow UI must leave Windows'
+- R2. Never steal focus except as the direct answer to the user's input (a click, Alt+Tab). Activation **may synthesise
+  input** (owner decision 2026-12-07, replacing "never synthesises input" of 2026-12-06): the last step of the activation
+  ladder injects a tagged Alt tap (Alt, VK 0xE8, Alt; 2.5), over a fullscreen app too, and joins the input state of the
+  foreground thread, a game's included; it runs only while the user's input is still the last one. The switcher's hook also
+  injects one unassigned key (`VK 0xE8`, our tag), down and up (3.3, "Mask key"), the menu mask key on an Alt+Tab; over a
+  fullscreen app it goes only with "Use in fullscreen apps" (`switcher.in_fullscreen`, off by default, and only while
+  `switcher.enabled` is on). The menus use the same ladder as a dock click. The game's anti-cheat sees the attach and the keys.- R3. Alt+Tab must never become dead: a crash, a hang, a hook removed by Windows or a slow UI must leave Windows'
   switcher working, at worst after one lost keystroke.
-- R4. Games (VALORANT, anti-cheat, fullscreen): by default no keyboard hook while a fullscreen app is in front.
+- R4. Games (VALORANT, anti-cheat, fullscreen): by default no keyboard hook while a fullscreen app is in front. (Narrowed 2026-12-07:
+  the activation of a window over a game is no longer limited, 2.5 and 3.3.)
 - R5. Nothing waits on another process from the UI thread (`ShowWindowAsync`, `PostMessageW`, no `SendMessage`).
 - R6. Clean room: behaviour of Windows described from use and Microsoft's docs; Seelen UI was not studied for this
   spec, so `CREDITS.md` does not change.
@@ -72,7 +79,7 @@ default) the app looks not running on this desktop, and a click starts it again;
 activates its existing window, which switches the desktop. Windows on another monitor come to the front where they
 are; nothing moves. A window with a modal dialog brings the dialog forward.
 
-### 2.2 What the code does today (commit 5a4026a and before)
+### 2.2 What the code did (commit 5a4026a and before; history: 2.5 is the code now)
 
 `dock::ui` (`click`) probes each window with `IsIconic` only (`AppWindow::probe`), takes `foreground` from the model's
 `AppInfo`, and `apps::launch::click_action` decides: no window: launch (or ignore while starting); the app owns the
@@ -211,112 +218,150 @@ not the current one.
 Cost: nothing runs at rest. The timer is armed only while a delay or a grace waits; thumbnails exist only while the
 preview is on screen.
 
-### 2.5 Activation: `apps::focus`
+### 2.5 Activation: `apps::focus` and the ladder (`dbb-activate`)
 
 One routine for every "bring this window forward" of the shell: dock click, dock list pick, dock and top-bar menu
 window rows (`actions::exec` through `launch::activate`, kept as a thin wrapper), a launched app's first window
-(`apps::hook::bring_forward`), the switcher.
+(`apps::hook::bring_forward`), the switcher, and the popups taking their own foreground (`glass_window::popup::take_foreground`:
+the switcher overlay, the window list, the menus). All of them run **one escalating ladder** that brings the window to the front
+whatever is in front, **a fullscreen game included** (owner decision 2026-12-07, option C of
+`proposals/fullscreen-activation.md`; the owner knew it carries the highest anti-cheat exposure of the three options). The
+ladder is the crate `dbb-activate` (`crates/dbb-activate`): pure over the trait `ladder::Os` (tested with a fake), the Windows
+calls in `WinOs`; dbb-shell and the admin helper (§2.8) run the same code.
 
 ```rust
+// dbb-shell, apps::focus
 pub enum Entitlement {
-    /// A popup of ours holds the foreground (window list, switcher): Windows always lets the foreground process set it.
+    /// A popup of ours holds the foreground (window list): Windows always lets the foreground process set it.
     Foreground,
+    /// The Alt+Tab overlay; `commit` = the hook's tick of Alt's release.
+    Switch { commit: Option<u32> },
     /// The user's click on one of our no-activate windows; `at` = `GetMessageTime()` of the click.
     Click { at: u32 },
 }
 pub struct Live { pub alive: bool, pub visible: bool, pub cloaked: bool, pub minimized: bool }
 pub fn probe(hwnd: Hwnd) -> Live;
-/// `GetAncestor(GetForegroundWindow(), GA_ROOTOWNER)`, 0 for none.
-pub fn front_root() -> Hwnd;
-/// Pure: what to do, from the facts read at the call.
-pub fn plan(f: &Facts) -> Option<Plan>;
-pub fn bring_to_front(hwnd: Hwnd, e: Entitlement) -> Way;   // glass_window::Way
-pub fn minimize(hwnd: Hwnd);                                 // ShowWindowAsync(SW_MINIMIZE)
-pub fn close(hwnd: Hwnd);                                    // PostMessageW(WM_CLOSE)
+pub fn front_root() -> Hwnd;                       // GetAncestor(GetForegroundWindow(), GA_ROOTOWNER), 0 for none
+pub fn plan(f: &Facts) -> Option<Plan>;            // pure: what to do, from the facts read at the call
+pub fn bring_to_front_as(hwnd: Hwnd, e: Entitlement, who: &'static str) -> Activated;
+pub fn minimize(hwnd: Hwnd);                       // ShowWindowAsync(SW_MINIMIZE)
+pub fn close(hwnd: Hwnd);                          // PostMessageW(WM_CLOSE)
+
+// dbb-activate
+pub fn first<O: Os>(os: &mut O, req: &Req) -> Report;               // restore + plain call: no pause
+pub fn finish<O: Os>(os: &mut O, req: &Req, first: Report) -> Report; // attach, keys, z-order raise, with the waits
+pub fn run<O: Os>(os: &mut O, req: &Req) -> Report;                  // both
 ```
 
-`Facts`: `live`, `front_is_target` (`front_root() == hwnd`), `popup` (`GetLastActivePopup(hwnd)` when it differs, is
-visible and enabled), `click_is_last_input` (`Entitlement::Click` and `!pending::input_after_click(last, at)`;
-always true for `Foreground`), `target_hung` (`IsHungAppWindow`). `Plan { foreground_to, restore, attach, grant }`.
+`Facts`: `live`, `front_is_target` (`front_root() == hwnd`), `popup` (`GetLastActivePopup(hwnd)` when it differs, is visible and
+enabled), `click_is_last_input` (`Entitlement::Click` and `!pending::input_after_click(last, at)`; always true for `Foreground` and
+`Switch`). `Plan { foreground_to, grant }`.
 
-The order, and why:
+**The ladder** (`dbb-activate::ladder`; after each of steps 2 and 3 the caller's thread checks `GetForegroundWindow` and pauses 1 ms
+at a time, at most `WAIT_TICKS` = 10 times, until the target is in front: the return value of `SetForegroundWindow` is not
+trusted, and it reports success for some refusals):
 
-1. **Probe.** Dead, hidden or cloaked: nothing (returns `Way::Failed`, logged). Front and not minimised: nothing.
-2. **Target** = the last active popup of the window when it is visible and enabled (a modal dialog), else the window.
-3. **Grant** `AllowSetForegroundWindow(pid)` for the window's process and, for an `ApplicationFrameWindow`, for the
-   process of its `Windows.UI.Core.CoreWindow` child (`FindWindowExW`). Allowed because we are entitled (we hold the
-   foreground, or our process received the last input); it lets the app's own activation code (the restore below, a
-   frame handing focus to its content process) succeed instead of flashing. `ASFW_ANY` stays for launches only
-   (unknown pid, `launch::allow_foreground`).
-3b. **Unlock: not done.** `LockSetForegroundWindow(LSFW_UNLOCK)` before the plain call was tried for a dock click (owner,
-    2026-12-06) and measured refused with error 5 (access denied) the same day, over a fullscreen game (Fortnite): as
-    Microsoft documents it, only the foreground process may unlock. It never helped, so the call, `Plan::unlock` and the
-    `unlock:` log text are gone; the fullscreen refusal is answered by the mask key of step 4 instead. **Start in
-    front:** an *open* Start holds the foreground and the click waits for it (`dock::menus::activate`,
-    `dock::start_gate`: close it with the shell's `SC_TASKLIST` post, activate when `WM_APP_FOREGROUND` shows Start left
-    the foreground, or after `start_gate::WAIT_MS` = 300 ms); a *closed* (cloaked) Start in front is not waited for: the
-    plain call, the attach, the retry and the z-order raise run as usual, and the raise steps say `front is a closed
-    shell window (cloaked)`.
-4. **Foreground** `SetForegroundWindow(target)` from the UI thread, in the turn of the user's input, checked with
-   `GetForegroundWindow` (equal to the target or its root). Refused and `attach` (the input is still the last one,
-   neither window hung): first, over a fullscreen app of another process with `switcher.in_fullscreen` on, **one mask
-   key** (`VK 0xE8`, one pair, then the plain call again; offered by the dock click, the dock window-list pick and the
-   switcher, never by the menus or the retry; the dock click's raise steps say `mask key: sent, fg after mask:
-   taken|refused`); then the `glass_window::raise_foreground_keyed` attach fallback: the thread of the foreground window
-   first, then the **target's**. When the foreground window is a **fullscreen app**
-   (`fullscreen::is_fullscreen_app`, the bars' rule), its thread is never joined: only the target's (§3.3, "Games and
-   anti-cheat"). Nor is the **target's** thread joined when the target is itself a fullscreen app
-   (`fullscreen::is_fullscreen_target`: the bars' rule on its frame; for a minimised window, on the frame it is restored
-   to, `GetWindowPlacement`, on its monitor): then nothing is joined. `BringWindowToTop` before the attached call is
-   skipped when the foreground is a fullscreen app on the target's monitor (`covers_fullscreen_front`). Every caller gets
-   this (dock click, window list, menu rows, switcher).
-4b. **Last resort, no foreground** (`apps::focus::zorder`, `Way::Raised`). The order is: the plain call, the attach
-   to the target's thread, the one retry (callers that ask for it: dock click, switcher), then, when all of them were
-   refused and the input that entitles us is still the last one, the window is brought to the top of the z-order
-   **without activating it**: a minimised window first gets `ShowWindowAsync(SW_SHOWNOACTIVATE)`, then
-   `SetWindowPos(HWND_TOP, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS)`
-   (`HWND_TOPMOST` for a window that already is topmost, so a normal window never becomes topmost). It shows on its own
-   monitor above the other normal windows there, the keyboard stays where it was, and nothing in it can minimise or
-   deactivate the game. A caller without the retry gets it right after the refused attach; one with the retry gets it
-   from the retry. The `SW_RESTORE` of step 5 is not sent then (it activates) when the raise happens in the first
-   call. The log names it: `Raised` and `z-order raise without activation (...)`. **Never over a fullscreen app:**
-   when the foreground is a fullscreen app and the target is on the same monitor (`MonitorFromWindow` of both), the
-   z-order raise is not made (and the minimised target is not restored): the way stays `Failed`, the line says
-   `z-order raise skipped: it would cover the fullscreen app in front on this monitor`, and Windows flashes the button.
-   The check reads the real foreground, so it holds for the retry (the overlay is gone) and not while our own popup
-   holds the foreground.
-5. **Restore** a minimised window with `ShowWindowAsync(root, SW_RESTORE)` **after** step 4. Its activation then runs in
-   a thread that owns the foreground (or was granted it), so it completes in one step; `SW_RESTORE` puts a window that
-   was maximised before it was minimised back to maximised. Never `SW_RESTORE` on a window that is not minimised (it
-   would un-maximise it), never `SW_SHOW` (it does not un-minimise). The window was refused the foreground in step 4:
-   the restore still runs (the user sees the window; Windows flashes its button), as Windows does.
-6. Log the `Way` and the steps at debug. A dock click or a menu row (`launch::activate`, `launch::minimize_all`) logs
-   one **info** line per action, named by who asked (`dock click` or `menu`):
-   `dock click: activate 0x..: <Way>; <n> ms after the click; call took <m> ms; <raise steps>` and
-   `dock click: minimize 0x..: <n> queued, <m> refused; <n> ms after the click; call took <m> ms`. The first number
-   is `GetTickCount` minus the click's `GetMessageTime` at the call (the dock acts on the button-up, there is no
-   double-click wait, and the hover preview is closed after the app was told, not before; a window list closes it
-   first). A dock activation asks for the one retry (§3.7), which for a click runs while the click is still the last
-   input within `INPUT_GRACE_MS` (the mouse settling after the release is not other input).
+0. **Restore.** A minimised target is restored **first**, with `ShowWindowAsync` (queued; never a call that waits on
+   another process, so a hung window cannot stall the caller: the one difference from a synchronous `ShowWindow`). **Entitled**
+   (the input that entitles us is still the last one; in the helper, `escalate`): `SW_RESTORE`, which puts a window that was
+   maximised before it was minimised back to maximised and activates it. **Not entitled**: `SW_SHOWNOACTIVATE` (the window shows
+   in its last size and position, nothing is activated), because a refused `SW_RESTORE` flashes the taskbar button, which can bring
+   up the hidden Windows taskbar. Neither is sent to a window that is not minimised (it would un-maximise it), nor when the caller
+   already queued the restore (`Req::restore` off: the admin helper after the shell's first half, §2.8). The grant of step 1
+   is made before it, so the app's own activation code succeeds.
+1. **Plain** `SetForegroundWindow(target)`, checked at once. The target is the window's last active popup when it is visible and
+   enabled (a modal dialog), else the window. Not made by the admin helper (§2.8).
+2. **Attach.** `AttachThreadInput` to the thread of the foreground window **whatever it is** (another program's, a fullscreen
+   game's: no fullscreen rule), `BringWindowToTop` and `SetForegroundWindow` while attached, then the detach, then the wait. With no
+   other program in front (none, or any window of **our own process**, whatever its thread: the ladder's thread is not the UI
+   thread) the target's thread is joined instead. A hung thread is never joined (the call would wait on it): the step is skipped
+   with `no attach: front thread hung | target hung | no thread to join`. **The UI thread never attaches to the front thread**
+   (`waits` = 0): a front window stuck in a call that `IsHungAppWindow` does not flag yet (a game loading) would stall the
+   attach, and nothing bounds it, so the step is skipped with `no attach: the UI thread does not join the front thread` and the
+   keys go straight on (without an attach the deactivation is posted to the game, not sent). **On an activation thread**
+   (`waits` > 0) the front window is first probed with `SendMessageTimeoutW(front, WM_NULL, SMTO_ABORTIFHUNG, 50 ms)`; one that
+   does not answer is skipped with `no attach: front window does not answer` and the keys go instead. The probe bounds only
+   itself: the attach after it is not bounded. The target's own thread (no other program in front) is joined on either kind of
+   thread, with no probe. **The detach happens on every path** out of the step (a
+   guard that also runs on a panic; tested with a fake that counts attaches and detaches over every outcome); a refused detach
+   is tried once more, and `(detach failed)` is logged only when both were refused.
+3. **Keys.** One `SendInput` of **Alt down, VK 0xE8 down, VK 0xE8 up, Alt up**, every event tagged `dwExtraInfo` =
+   `dbb_activate::LADDER_TAG` ("DBLD"). The Alt makes Windows count the process as the one that received the last input; the
+   unassigned key 0xE8 between Alt's two events keeps the app in front from opening its menu (a lone Alt tap does; Alt down, Alt
+   up and then another key would not stop that, and Ctrl, which games use for crouch, is not used). Then a plain
+   `SetForegroundWindow` again; when that is refused and the thread may wait, **one more plain call after the first pause** (the
+   system handles the keys a moment after `SendInput` returns; the pause counts as the first of the wait), then the rest of the
+   wait. Never while an attach is held (the step runs after the detach). **Held
+   modifiers**, read with `GetAsyncKeyState` right before: Alt already held, only the 0xE8 down and up are sent; Shift, Ctrl or
+   Win held, no key is sent (`no keys: Shift held`, then the z-order raise), so the tap never makes a shortcut with the user's. A
+   `SendInput` that took only part of the sequence is followed by the key-ups of every key that went down. `SendInput` reports
+   nothing for a key dropped by User Interface Privilege Isolation, so `sent` is not proof. dbb-shell's own Alt+Tab keyboard hook
+   skips **exactly the injected events that carry the tag** (`switcher::rules::is_own_key`: injected and `extra` = the mask key's
+   tag or `LADDER_TAG`; the admin helper's keys carry the same tag): they must not read as the user's Alt, which would end an open
+   session, while another program's injected Alt, or the user's own key typed during the call, still reaches the hook.
+4. **Last resort** (`Way::Raised`). When every step failed and the input that entitles us is still the last one, the window is
+   brought to the top of the z-order **without activating it** (`SetWindowPos(HWND_TOP | HWND_TOPMOST for a window that already is
+   topmost, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS)`, for the window and its dialog; a target
+    still minimised that no restore was queued for is shown with `SW_SHOWNOACTIVATE`, never a second `SW_RESTORE`):
+   it shows on its monitor, and nothing in it can minimise or deactivate the game. No fullscreen rule: an explicit activation
+   raises a window over a fullscreen app on its monitor too.
 
-Rejected:
+**Entitlement.** The ladder is the answer to the user's input (R2), so beyond the restore and the plain call it runs only while
+that input is still the last one (`Plan::grant`: `Entitlement::is_last_input`, which allows `INPUT_GRACE_MS` for the mouse and
+the keys to settle after the gesture). It is read at the call and again, from the ladder's thread, before step 2 and before the
+keys of step 3 (`Os::entitled`: `GetLastInputInfo` against the click, Alt's release for the switcher, else the call). With other
+input since, Windows is left to flash the button after the plain call (`other input since: nothing beyond the plain call`). The
+check also fails for a thread of an **older activation** once a newer one has started (a global activation number): the old one
+must not pull its window up behind the new one. The number is taken **once per activation, in `focus::start`, before the plan
+and only when the activation is entitled** (`Facts::click_is_last_input`), so an activation that finds nothing to do (its window
+is already in front) and one handed to the admin helper (an elevated target) are counted, and an activation that may do no more
+than the plain call is not: it never cancels the thread of a newer entitled one. The guard of the ladder is built from that
+number when entitled; otherwise it always says no. The number goes with the hand-over to the helper (`Job::Activate`), and the
+worker drops the job at the call when a newer activation has started meanwhile. The popups that take their own foreground use
+the same check (`focus::activation_guard`: a number of their own), anchored at their call.
 
-- **`SwitchToThisWindow`**: does restore and popup handling in one call, but Microsoft documents it as "not intended
-  for general use" and subject to change, and it decides alone whether to flash.
-- **The Alt key trick** (`SendInput` of an Alt press so our process "received the last input"): it is synthetic input
-  that reaches the foreground app (menu bars toggle, a game's anti-cheat sees an injected key), it races the user's own
-  Alt and our Alt+Tab hook, and R2 forbids it. The click already entitles us. This does not touch the switcher's menu
-  mask key (§3.3): that is a different key (`VK 0xE8`, no Alt), sent when the hook swallows an Alt+Tab, so Alt's release
-  opens no menu; it is skipped while a fullscreen app is in front unless `switcher.in_fullscreen` is on (§3.3, "Games
-  and anti-cheat"); the dock click sends it only over a fullscreen app of another process with that setting on, once.
-- **`LockSetForegroundWindow(LSFW_LOCK)`, `SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)`**: change a system-wide
-  setting. `LSFW_UNLOCK` was tried for a click and is refused (error 5): step 3b.
+**Threads (R5).** The first half (`ladder::first`: the restore and the plain call) runs on the UI thread, in the handler of the
+input: the plain call is the one that works when the process was entitled (the held overlay, a Start that closed), and the
+overlay closes right after it as before. When it is refused and the activation is entitled, the second half
+(`ladder::finish`: steps 2 to 4 with their waits) runs on a thread of its own (`dbb-activate`, one per activation, so a stuck call
+never holds the next one); the UI thread's call returns `Way::Queued`, and that thread logs the activation's line when it is
+done. A window of an elevated program (or an elevated or protected foreground window) goes to the admin helper instead (`Way::Delegated`, §2.8).
+The popups taking their own foreground (the overlay at open, the window list, menus) need the answer and the keyboard focus at
+once, so they run the whole ladder on the UI thread with **no pause** (`Req::waits` = 0: each step is checked once, which is
+enough because `SetForegroundWindow` and the attached call change the foreground before they return). The UI thread **never
+attaches to the front thread** (step 2): `SendInput` is the one call that can take time there, and a hung front thread is never
+joined. Measured on this PC
+(2026-12-07, `cargo test` timing of the same calls, no activation): a `dbb-activate` thread starts in 16 to 450 µs (one
+12.8 ms outlier on a cold, loaded run); one 1 ms pause lasts 1.0 ms at best, 3.2 ms on average and 20 ms at worst (timer
+granularity and load); ten pauses 14 ms best, 31 ms on average, 63 ms worst. Worst case of the ladder's own waits: two
+steps of ten pauses, 20 pauses, about 60 ms on average and 130 ms at worst, **on the activation's thread, never on the UI
+thread**; with the plain call or an attach that works there is no pause at all.
 
-Minimise and restore animation: `ShowWindowAsync(SW_MINIMIZE / SW_RESTORE)` lets DWM animate when the user's "Animate
-windows when minimising and maximising" is on; we draw nothing. DWM aims the minimise at the rectangle explorer gives for
-the window's (hidden) taskbar button; answering `HSHELL_GETMINRECT` ourselves works only for the registered taskman
-window [U], so the animation goes to the bottom edge roughly under the dock. Accepted; not pursued.
+**Grant.** `AllowSetForegroundWindow(pid)` for the window's process and, for an `ApplicationFrameWindow`, for the process of its
+`Windows.UI.Core.CoreWindow` child (`FindWindowExW`), made before the ladder when entitled. It lets the app's own activation
+code (the restore, a frame handing focus to its content process) succeed instead of flashing. `ASFW_ANY` stays for launches only
+(unknown pid, `launch::allow_foreground`).
 
+**Not done.** `LockSetForegroundWindow(LSFW_UNLOCK)` before the plain call was measured refused with error 5 (2026-12-06, over
+Fortnite): only the foreground process may unlock. `SwitchToThisWindow` ("not intended for general use"),
+`LockSetForegroundWindow(LSFW_LOCK)` and `SystemParametersInfo(SPI_SETFOREGROUNDLOCKTIMEOUT)` (system wide) are not used. **Start in
+front:** an *open* Start holds the foreground and the click waits for it (`dock::menus::activate`, `dock::start_gate`: close it
+with the shell's `SC_TASKLIST` post, activate when `WM_APP_FOREGROUND` shows Start left the foreground, or after
+`start_gate::WAIT_MS` = 300 ms); a *closed* (cloaked) Start in front is not waited for: the ladder runs as usual.
+
+**The log.** One `info` line per activation, named by who asked (`dock click`, `menu`, `media`, `window list`, `switcher`,
+`launched app`), from the UI thread when it was done there and from the activation's thread when it was queued:
+`<who>: activate 0x..: <Way>; <n> ms after the click; call took <m> ms[, ladder thread took <k> ms]; front before 0x.. pid N
+(ours|other); <steps>; front after 0x.. pid N`. The steps are `restore [without activation] queued|refused`, `plain ok | plain refused (error E)`,
+`other input since: nothing beyond the plain call`, `no attach: ...`, `attach front|target thread T: taken | refused (error E) | not
+attached [(detach failed)]`, `no keys: Shift+.. held`, `inject Alt tap|key tap: sent|not sent, plain taken|refused`, `z-order raise without activation:
+queued|refused`. `Way` is `Plain`, `Attached`, `AttachedTarget`, `Injected`, `Raised`, `Delegated` (the helper's reply is logged
+when it comes), `Queued` (only in the switcher's session line: the activation's own line follows) or `Failed`. `<n>` is
+`GetTickCount` minus the click's `GetMessageTime` at the call (the dock acts on the button-up, there is no double-click wait, and
+the hover preview is closed after the app was told, not before; a window list closes it first). A minimise
+(`launch::minimize_all`) logs `dock click: minimize 0x..: <n> queued, <m> refused; <n> ms after the click; call took <m> ms`.
+There is no retry any more (it was a second attempt for an overlay that had held the foreground; the ladder's three attempts and
+waits replace it).
 ### 2.6 Edge cases
 
 | Case | Behaviour |
@@ -326,9 +371,9 @@ window [U], so the animation goes to the bottom edge roughly under the dock. Acc
 | Owned windows | Never dock windows of their own (taskbar rule). Activation targets the owner's last active popup; "in front" compares root owners. |
 | Tool windows | Not tracked. |
 | UWP | The `ApplicationFrameWindow` is the tracked window; grant both processes (§2.5 step 3). A suspended app's frame that is cloaked is not tracked. |
-| Hung window | No attach (as today); the plain call and the async restore never wait. DWM's ghost window stands in. |
-| Elevated window | UIPI refuses every call of ours on it ([M] Task Manager, 2026-12-07, and §2.8). With `apps.admin_windows` on, the admin helper makes the calls (§2.8); otherwise the refusal stays, with one `info` line naming the window as elevated. `WM_CLOSE` (the window list's close glyph) is not one of the helper's three commands and is still refused. |
-| Full screen game in front, click on another monitor's dock | Plain `SetForegroundWindow` first: the user asked for it (an exclusive-fullscreen game may minimise, as with the taskbar). The game's thread is never joined (§3.3). With "Use in fullscreen apps" (`switcher.in_fullscreen`) on, a refused click also sends one unassigned key press (`VK 0xE8`) and asks again (§2.5 step 4, §3.3); the game's anti-cheat sees it. When the foreground is still refused (the game holds it), the window comes to the top of its own monitor without activation (§2.5 step 4b): our code never minimises the game. A click on the game's own monitor's dock is a normal activation. |
+| Hung window | No attach to a hung thread, front or target (the call would wait on it); the plain call, the keys and the async restore never wait. DWM's ghost window stands in. |
+| Elevated window, or an elevated (or protected) window in front | UIPI refuses every call of ours on it ([M] Task Manager, 2026-12-07, and §2.8): the attach fails and the keys are dropped. With `apps.admin_windows` on, the admin helper runs the same ladder elevated (§2.8); otherwise the shell's own ladder runs as far as Windows allows, with one `info` line naming the window as elevated. `WM_CLOSE` (the window list's close glyph) is not one of the helper's two commands and is still refused. |
+| Full screen game in front, click on another monitor's dock, a window-list pick or an Alt+Tab switch | The ladder (§2.5), the same as for any program: the plain call, the attach to the game's thread, the Alt key tap, whichever works first (owner decision 2026-12-07). The game's anti-cheat can see the attach and the keys; an exclusive-fullscreen game may minimise when it loses the foreground (DXGI's default, as with the taskbar). It works on the game's own monitor too (the target is raised there: the user asked). `switcher.in_fullscreen` does not limit it (§3.3). |
 
 ### 2.7 Model change
 
@@ -352,60 +397,64 @@ a medium process, so the shell can tell an elevated window from a normal one; `w
 services refuse even that (`ERROR_ACCESS_DENIED`). Task Manager itself was not running (it needs a UAC click) and was not
 opened by the agent; the live check is step 6 of the owner's list below.
 
-**The helper.** `dbb-admin-helper.exe` (crate `crates/dbb-admin-helper`, depends on `windows` only) runs elevated and makes the
-calls from a high-integrity process, which UIPI lets through. It accepts **three commands, each on one window handle**:
-Activate (with flags), Minimise, Restore, plus the handshake Hello (its version). It starts nothing, takes no path and
-runs no action. It validates that the handle is a visible top-level window (`IsWindow`, `IsWindowVisible`,
-`GetAncestor(GA_ROOT) == hwnd`) and answers `NotUsable` otherwise. Activate is the ladder of §2.5 without the mask key, **and without the plain
-`SetForegroundWindow`** (owner's report 2026-12-07: the helper is not the foreground process and holds no right, so Windows
-refused every plain call and flashed the target's taskbar button, which revealed the hidden Windows taskbar; in the normal
-path the same refused plain call is followed at once by a successful attach, whose activation clears the flash). The first
-call is the attached one: the attach to the foreground window's thread, then the target's thread, each checked with
-`GetForegroundWindow`, never a hung thread. The target's thread is joined only when no window holds the foreground (NULL on
-entry): attached to the target alone it gains no right while another thread holds the foreground, and the refused call would
-flash the taskbar (log: `target join skipped: foreground held by another thread`).
-`ops::decide` fixes what may be tried before any call, from the flags, the `front` of the request and the foreground read on
-entry (`GetForegroundWindow()` before any call of ours, logged as `foreground on entry`): the foreground is still `front` →
-the joins stand; NULL → the front thread is not joined, the target's is; another window → nothing is joined or raised. When
-no join took the foreground, the window only goes to the top of the z-order without activation (`SetWindowPos`, as §2.5
-step 4b), and only if, **right before that call**, `GetForegroundWindow()` still equals the window the request was judged
-on and the joins did not stop on a changed foreground (`ops::raise_gate`; otherwise the detail says `z-order raise skipped:
-...`). Over a fullscreen app (a front window named while no front join is allowed) the raise is made only when the target is
-on another monitor than that window (`MonitorFromWindow` of both, as `covers_fullscreen_front` in the normal path; an unknown
-monitor means no raise; with a modal popup as the target, the window and the popup must both be on another monitor). No raise
-either when the window or its popup is hung (`z-order raise skipped: target hung`): the asynchronous call would run late on
-the hung thread, possibly over a game that came up meanwhile. A minimised target is first shown with `ShowWindowAsync(SW_SHOWNOACTIVATE)` (the window and its
-popup, whichever is minimised), as §2.5 step 4b; no `SW_RESTORE` there, it would activate the window and flash its button.
-The reply is `Refused` with the steps in its detail. dbb-shell sends the Restore only after an activation that was `Ok`
-(`route::restore_follows`); after a refusal the window was shown by the raise. `AllowSetForegroundWindow(helper pid)` is
-still called by dbb-shell but nothing in the helper depends on it. **The fullscreen rules stay dbb-shell's** and travel as flags
-(`join_front`, `join_target`): the thread of a fullscreen app, in front or as the target, is never joined, and no flag at
-all when the input that entitles us is no longer the last one. The answers are read on one foreground window, and
-that window's handle goes in the request too (`front`, protocol version 2): the helper attaches to the front thread or to
-the target's only while `GetForegroundWindow()` still equals it, checked right before each attach, and otherwise does not
-join and replies `Refused` with the reason ("the foreground window changed (0x.., now 0x..)"). Without it a game that came
-up fullscreen between dbb-shell's check and the helper's attach would have been joined. Never an Alt key, never synthetic
-input. Minimise and Restore
-only queue (`ShowWindowAsync`), so a hung window cannot stall the helper; Restore leaves a window that is not minimised
-alone (`SW_RESTORE` would un-maximise it). The order of an activation is raise, then restore (step 5 of §2.5), the restore
-only when the raise step was an activation that took the foreground. A failed detach from a thread is logged in the detail
-(`(detach failed)`).
+**The helper.** `dbb-admin-helper.exe` (crate `crates/dbb-admin-helper`, depends on `windows` and `dbb-activate` only) runs
+elevated and makes the calls from a high-integrity process, which UIPI lets through. It accepts **two commands, each on one
+window handle**: Activate (two flags, `escalate` and `restored`) and Minimise, plus the handshake Hello (its version). It starts nothing,
+takes no path and runs no action. It validates that the handle is a visible top-level window (`IsWindow`, `IsWindowVisible`,
+`GetAncestor(GA_ROOT) == hwnd`) and answers `NotUsable` otherwise.
 
-**Routing** (`apps::admin`, called from `focus::bring_to_front_keyed` and `focus::try_minimize`):
+Activate runs **the ladder of §2.5, the same code as dbb-shell's** (`dbb_activate::ladder::run` with `WinOs`; owner decision
+2026-12-07), from the helper's own thread, with the waits of `WAIT_TICKS` (the helper has no UI): the restore of a minimised
+window first (so there is no Restore command: it went away with the protocol bump), the attach to the foreground window's
+thread (a game's too; the target's thread when none is in front), the injected Alt tap (tagged for dbb-shell's hook) and a plain call after it,
+and, when all of that failed, the z-order raise without activation. **One deviation: no plain `SetForegroundWindow` first**
+(owner's report 2026-12-07: the helper is not the foreground process and holds no right, so Windows refused every plain call
+and flashed the target's taskbar button, which revealed the hidden Windows taskbar; in dbb-shell's path the same refused plain
+call is followed at once by a successful attach, whose activation clears the flash). With `escalate` off (the user gave other
+input since the click) only the restore is made, as `SW_SHOWNOACTIVATE` (no activation, so a refusal cannot flash the button).
+With `restored` (dbb-shell's own first half already queued the restore before it handed an elevated front window over) the helper
+makes **no** restore, also not in its last resort (`Req::restore` off): a second `SW_RESTORE` would un-maximise the window the
+first one brought back. dbb-shell
+checks the input again **right before the pipe call** (`apps::admin::worker::escalation`: the activation's anchor tick against
+`GetLastInputInfo`, because the job waited for the worker and the pipe) and clears `escalate` when the user typed or clicked since,
+so the helper never acts on an old click; the helper itself holds no click tick. The reply is `Ok` when the window is in front and `Refused` otherwise (also
+after a z-order raise only), with the steps in its detail (the same text as dbb-shell's log: `front before ..; restore queued;
+attach front thread N: taken; front after ..`, cut at 200 bytes). A failed detach is logged in the detail (`(detach failed)`).
+`AllowSetForegroundWindow(helper pid)` is still called by dbb-shell but nothing in the helper depends on it. Minimise only
+queues (`ShowWindowAsync`), so a hung window cannot stall the helper.
 
-1. *Detection.* Per target window, dbb-shell reads its process's integrity level (`apps::admin::elevation`, read-only) and
-   compares it with its own: above ours, or a process that refuses even a limited open, is "elevated". The answer is cached
-   per process id, keyed by the process's creation time so a reused id never inherits an answer. Every other window takes
-   today's path unchanged.
-2. *Fallback.* An elevated window goes to the helper only while the helper is connected and current
-   (`route::route(elevated, state)`). Helper off, missing, out of date, refusing this program or not running: today's
-   refusal, plus one `info` line `activate 0x..: window of an elevated process (pid N); admin helper <state>: Windows will
-   refuse it (...)`. A click on an elevated window while the helper is "not running" starts it again, at most once per 10 s;
-   the setting, a display change and a session change start it at once.
-3. *No waiting.* The calls are queued to a worker thread (`apps::admin::worker`, asleep in `recv`); the UI thread only
-   queues. The reply (`admin helper: activate 0x..: Ok: no plain call; foreground on entry 0x..; attach front thread N: taken`) is logged when it comes; the activation's `Way` is
-   `Delegated`. Each call times out after 1.5 s, which drops the connection and marks the helper not running.
+What went with the fullscreen rules: the `join_front` / `join_target` flags and the `front` window of protocol version 2
+(`ops::decide`, `raise_gate`, `front_unchanged`: they kept the helper from joining a game that came up between dbb-shell's check
+and its attach), the Restore command, and `route::join_flags`, `front_for_request` and `restore_follows`. The security model below
+is unchanged: pipe ACL, client check, one registered `dbb-shell.exe`, no command that starts anything.
 
+**Routing** (`apps::admin`, called from `focus::bring_to_front_as` and `focus::try_minimize`):
+
+1. *Detection.* Per activation, dbb-shell reads the integrity level of the target's process **and of the foreground window's
+   process** (`apps::admin::elevation`, read-only) and compares it with its own: above ours, or a process that refuses even a
+   limited open (a protected game, for one), is "elevated" (`route::elevated_party`, the target first). An elevated foreground
+   window matters as much as an elevated target: our attach cannot join its thread and our keys would be dropped before it. The
+   answer is cached per process id, keyed by the process's creation time so a reused id never inherits an answer. An activation
+   with neither elevated runs the shell's own ladder.
+2. *Fallback.* An elevated party sends the activation to the helper only while the helper is connected and current
+   (`route::route(elevated, state)`). Helper off, missing, out of date, refusing this program or not running (it is opt-in: the
+   install needs a UAC prompt): the shell's own ladder runs as far as Windows allows (the plain call, then whatever UIPI lets
+   through), plus one `info` line `activate 0x..: window | foreground window of an elevated process (pid N); admin helper
+   <state>: Windows will refuse what it can (...)`. An activation with the helper "not running" starts it again, at most once per
+   10 s; the setting, a display change and a session change start it at once.
+3. *Elevated window only in front.* A normal target with an elevated window in front runs the shell's own first half (the
+   restore and the plain call) **first**: the process got the user's input, so the plain call usually works, and then nothing goes to the
+   helper and no line about the elevated window is written. Only a refused plain call is handed over, and only for an entitled
+   activation (`Plan::grant`; without it nothing beyond the plain call is allowed, the helper's steps included). The hand-over says
+   whether the shell queued the restore (`restored`), so the helper does not restore again. The attach and the keys of the shell cannot reach
+   an elevated thread. An elevated target goes to the helper at once (nothing restored yet, `restored` off).
+4. *No waiting.* The calls are queued to a worker thread (`apps::admin::worker`, asleep in `recv`); the UI thread only
+   queues. The reply (`admin helper: activate 0x..: Ok: front before 0x..; restore queued; attach front thread N: taken; front
+   after 0x..`) is logged when it comes; the activation's `Way` is `Delegated`. Each call times out after 1.5 s, which drops the
+   connection and marks the helper not running. The helper's Alt tap
+   carries the same `dbb_activate::LADDER_TAG` as the shell's own, so dbb-shell's keyboard hook skips it (§2.5 step 3). **The helper can
+   therefore send a fixed, tagged key tap (Alt, VK 0xE8, Alt) from administrator level**; it takes no key code or text from the pipe: the tap is
+   part of the ladder, with no parameter, and it is sent only when `escalate` was set and still current.
 **Setup and removal** (`apps.admin_windows`, off by default and in the release defaults, local, never in a preset). The
 settings window's toggle starts `dbb-admin-helper.exe --install --sid <SID>` (on) or `--uninstall` (off) with
 `ShellExecuteExW` and the `runas` verb: one UAC prompt each, on a worker, and the key is written only when the elevated run
@@ -470,8 +519,9 @@ system folder.
 **Accepted risk, said plainly.** With the helper on, **any program that runs as you can bring an elevated window (an admin
 console, say) to the front while you type**: the pipe takes only the one registered `dbb-shell.exe`, but code of the same user
 can run that file itself and send the commands, and the helper cannot tell the difference. What it can do is only what the
-three commands do (raise, minimise, restore a visible top-level window), never run anything. The settings toggle says the
-same in its hint.
+two commands do (bring a visible top-level window to the front, minimise it), never run anything. Bringing it to the front now
+includes sending a short Alt key tap into the input stream and joining the input of the window in front (§2.5); the
+settings toggle says so in its hint.
 
 **Lifetime.** While the setting is on, dbb-shell starts the task once at its start (`schtasks /Run`, from the worker) and
 connects, waiting up to 6 s for the pipe (the one bounded wait, on the worker). The helper has no timer and no poll: one
@@ -504,13 +554,13 @@ Switching the setting off drops the connection, which ends the helper. The helpe
   `Rejected` reply with the reason ("switch the setting off and on to register it again"), is disconnected, and the helper
   waits for the next. A dbb-shell that moved (a rebuild elsewhere) is therefore refused until the setting is switched off and
   on, and the log says so.
-- The protocol is a fixed 28-byte request (magic, version, operation, flags, reserved zero bytes, handle, front window;
-  version 2) with strict decoding (`protocol::decode_request`): wrong length, magic, version, operation, flags, reserved
-  bytes or a handle that is not one (zero, or outside the 32 significant bits; the front window may also be zero) is
-  refused, never guessed. The version is read before the length, so a version 1 client (20 bytes) still learns that it is out
-  of date. Version mismatch: the helper replies `Version` with its own, dbb-shell falls back to its normal path and marks the
-  helper out of date.
-- What a stolen or rogue client could do is what the helper does: raise, minimise or restore a visible top-level window. The
+- The protocol is a fixed 20-byte request (magic, version, operation, flags, reserved zero bytes, handle; **version 4**) with
+  strict decoding (`protocol::decode_request`): wrong length, magic, version, operation, flags, reserved bytes or a handle that is
+  not one (zero, or outside the 32 significant bits) is refused, never guessed. The version is read before the length, so a
+  client of version 1, 2 or 3 (20 or 28 bytes) still learns that it is out of date. Version mismatch: the helper replies `Version`
+  with its own, dbb-shell falls back to its own ladder and marks the helper out of date (the settings window says "out of date";
+  switching the setting off and on installs the matching copy). **The handshake** is the first message on the pipe: `Hello`,
+  answered with the helper's version; dbb-shell sends no command before it matched (`client::connect`).- What a stolen or rogue client could do is what the helper does: bring a visible top-level window to the front (with the ladder of §2.5), or minimise it. The
   consent is the UAC prompt of the setup; the registration binds one `dbb-shell.exe` and one user. The remaining weakness is
   the prompt itself: a program of the user can start the same prompt (it names `dbb-admin-helper.exe`) and, if the user
   approves, register a `dbb-shell.exe` placed next to its own copy of the helper, **or put its own program in place of the
@@ -530,8 +580,11 @@ Switching the setting off drops the connection, which ends the helper. The helpe
   parameters (the task definition has none per run), so the helper learns its client from the pipe.
 - An elevated setup under another account (a standard user giving administrator credentials) is refused (`--sid` must equal
   the elevated token's user), because the task is registered for the account that asked.
-- Not done: closing an elevated window (`WM_CLOSE`, the window list's close glyph) and the z-order raise without activation
-  are not in the helper (three commands); the activation of an elevated window over a fullscreen app has no mask key.
+- Not done: closing an elevated window (`WM_CLOSE`, the window list's close glyph) is not in the helper (two commands).
+  Version 3 added to the activation, over version 2, the injected keys, the attach to a game's thread and the z-order raise over
+  a fullscreen app, and took away the fullscreen flags and the Restore command (owner decision 2026-12-07). Version 4 added the
+  `restored` flag: the shell's own first half already queued the restore when it hands an elevated front window over, and a
+  second `SW_RESTORE` would un-maximise the window.
 
 **Owner's live test, steps and log lines:** §6, check 11.
 
@@ -636,33 +689,19 @@ every `on_foreground` and `on_fullscreen`) and "`switcher.in_fullscreen` is on" 
 reads both and sends the key over a fullscreen app only when the second is set (`hook::decide::settle`, tested purely).
 With the setting on, the key also keeps the app in front from opening its menu on Alt's release, as anywhere else.
 
-**Keys that let the foreground through over a fullscreen app** (`switcher::fgkey`; owner decision 2026-12-06, opt-in,
-off by default). A fullscreen game in front refuses `SetForegroundWindow` to the overlay and to the target, so Alt+Tab
-would leave the game its focus and its mouse capture. With `switcher.in_fullscreen` on, the UI thread sends the same
-unassigned key (`VK 0xE8`, down and up, our tag; **never Alt**, so the game sees no Alt or menu key) at most twice per
-session, only while a fullscreen app of another process is the foreground window:
-
-1. **At `Open`**, when `show_popup` did not take the foreground: one pair, then the popup host asks for the foreground
-   once more (`popup::Content::retry_foreground`, then `GlassWindow::activate`). If the overlay then holds the
-   foreground, the switch on release is the held one (§3.7), as for any other app.
-2. **At the commit**, when the overlay does not hold the foreground (`Activation::Click`) or its call is refused, and the
-   target's plain `SetForegroundWindow` is refused over that app: one pair, then the plain call once more
-   (`glass_window::raise::rungs`: plain, mask key and plain again, attach to the target's thread, then the caller's
-   retry and the z-order raise, §2.5 step 4b). The retry sends none.
-
-Never `AttachThreadInput` to the game's thread (§2.5). **The dock** (owner decision 2026-12-06, the same setting and
-the same anti-cheat warning): a dock left click that activates an app, and a pick in the dock window list, pass a
-`MaskKey` with one pair (`apps::focus::dock_key`) when `switcher.in_fullscreen` is on, read from the atomic the
-switcher publishes (`switcher::keys_in_fullscreen`); the raise sends it under the same rule (`rungs`: plain refused, a
-fullscreen app of another process in front), at most one pair per click, and the retry sends none. A menu row passes
-no key (`MaskKey` is `None`). The hook's own key at the first Tab is counted apart, so a session over a fullscreen app can send
-three pairs in all (hook 1, open 1, commit 1). The session's line says how many went and what followed: `mask keys over
-a fullscreen app: N (hook h, ui u), fg after mask: taken|refused|-`; the raise steps say `fg after mask` too. What
-Microsoft documents: `SetForegroundWindow` may be called when "the calling process received the last input event" or
-the foreground lock time-out has expired, among others; `LockSetForegroundWindow` says the system re-enables the call
-"if the user presses the ALT key"; `SendInput` says nothing about the foreground lock. That a synthetic non-Alt key
-resets the lock is therefore not documented: it is what the owner asked to try, and only a live test confirms it.
-
+**Taking the foreground over a fullscreen app (no separate keys any more).** Until 2026-12-07 the UI thread sent the mask key
+once or twice per session (at `Open` and at the commit) and the dock sent one pair per click, with `switcher.in_fullscreen`
+on, so that Windows let the foreground through (`switcher::fgkey`, `MaskKey`, `apps::focus::dock_key`, the `rungs` of
+`glass_window::raise`). That path is gone, replaced by the activation ladder (2.5, owner decision 2026-12-07, option C): the
+overlay at `Open`, the switch at the commit, a dock click and a window-list pick all run the same plain call, attach to the
+foreground thread and Alt-and-Ctrl key tap, whatever is in front and whatever `switcher.in_fullscreen` says. The hook's own
+mask key at the first Tab stays: it is a different job (Alt's release opens no menu), and it is the one key `in_fullscreen`
+still lets through over a fullscreen app. The session's line says so (`the hook sent its mask key over a fullscreen app`); the
+activation's steps are in its own line (2.5). What Microsoft documents: `SetForegroundWindow` may be called when "the calling
+process received the last input event", the calling thread shares the foreground thread's input state (`AttachThreadInput`), or the
+foreground lock time-out has expired, among others; `LockSetForegroundWindow` says the system re-enables the call "if the user
+presses the ALT key". That an injected Alt tap counts as the last input is therefore documented only for a real Alt, and it is
+the step that only a live test confirms.
 `stale` clears when the UI takes any later session number (it acknowledges stale `Open` posts too, §3.5). The `Open`
 post carries the tick; the UI ignores (but acknowledges) an `Open` older than 300 ms, so a UI that wakes late never
 shows a switcher the user has given up on.
@@ -705,18 +744,20 @@ parked in `GetMessageW` (no CPU).
 **Games and anti-cheat.** A low-level keyboard hook in our own process injects nothing into the game by itself: Windows
 calls it in our thread. Push-to-talk and hot-key tools use the same mechanism, and we know of no anti-cheat that bans it,
 but we cannot promise what a kernel anti-cheat flags. So by default (`switcher.in_fullscreen = false`) the hook is
-**uninstalled whenever a fullscreen app is in front**: during a game our process has no keyboard hook at all, nothing is
-injected, and Alt+Tab out of the game is Windows'. Turning `in_fullscreen` on (it counts only while `switcher.enabled`
-is on) keeps the hook and, over a fullscreen app (a game), **sends up to two unassigned key presses (`VK 0xE8`, flagged
-`LLKHF_INJECTED`, our `dwExtraInfo` tag) so Windows lets the switch through** (plus the hook's own mask key at the first
-Tab, see "Mask key" and "Keys that let the foreground through": three pairs per Alt+Tab at most), and **one such key
-press for a dock click or dock list pick that activates an app over the fullscreen app**, **and the game's anti-cheat
-sees them**; the label says it is not recommended with anti-cheat games. A **windowed** game (borderless or not, not judged fullscreen) can receive the mask key, per Alt+Tab, with the
-setting on or off. Never Alt, and the raise (§2.5) **never attaches to the thread of a fullscreen app**, whether it is in
-front (`AttachThreadInput` with the foreground thread) or the target: a kernel anti-cheat may read that as tampering.
-When the foreground is refused to the end, the window is only put on top without activation (§2.5 step 4b), and never
-over a fullscreen app on the same monitor.
-
+**uninstalled whenever a fullscreen app is in front**: during a game our process has no keyboard hook at all, the hook sends
+no mask key, and Alt+Tab out of the game is Windows'. **`switcher.in_fullscreen` (decided 2026-12-07) now means only that:**
+whether dbb's switcher opens over a fullscreen app. On (it counts only while `switcher.enabled` is on) it keeps the hook there
+and lets the hook send its one menu mask key (`VK 0xE8`, `LLKHF_INJECTED`, our `dwExtraInfo` tag) per Alt+Tab, **and the game's
+anti-cheat sees both**; the label says it is not recommended with anti-cheat games. It no longer limits how a window is
+brought to the front: the **activation ladder (2.5) runs over a fullscreen game with the setting on or off**, for a dock
+click, a window-list pick and a switch of dbb's own Alt+Tab switcher (Windows' own switcher, when our hook is not installed,
+activates windows itself). What the owner accepted, knowing the anti-cheat risk (2026-12-07): the ladder **attaches to the
+game's thread** (`AttachThreadInput`, 2.5 step 2), **injects a tagged Alt tap** (step 3) that reaches the game
+(binds, menus), and from the admin helper (2.8) does both from an elevated process; the game may also minimise when it loses
+the foreground (exclusive fullscreen), as with any method. The window raise without activation (step 4) is made over a
+fullscreen app on its monitor too. A **windowed** game (borderless or not, not judged fullscreen) is treated like any program.
+The hook (Alt+Tab) is the only keyboard hook dbb installs, and with the defaults a game in front still sees no hook from dbb
+(R4); the ladder's input is the user's own click or Alt+Tab answered.
 ### 3.4 The overlay (`switcher::overlay`)
 
 A `popup::Content` opened by the app on the `Open` post, on the host with four small additions (§4.3):
@@ -728,7 +769,7 @@ A `popup::Content` opened by the app on the `Open` post, on the host with four s
   `glass_hidden() == false` with `redraw`, and the glass, the cards and the thumbnails appear. The input window is shaped
   like the glass rectangle from the start (a click there during the first 120 ms is a click on the switcher).
 - If the foreground cannot be taken (`show_popup` returns false), the session goes on without it: keys still come
-  from the hook; the switch on release uses `Entitlement::Click` semantics with the attach fallback. Logged; a desktop
+  from the hook; the switch on release uses `Entitlement::Click` semantics (the ladder of 2.5 still serves it). Logged; a desktop
   check counts how often (§6).
 - **Option B always**, also with `glass.mode = refraction` (`Content::refracts()` false): a refraction source takes
   about half a second to start, longer than most switcher sessions, and the look would change mid-session. [Open for
@@ -803,31 +844,26 @@ foreground back) and the thumbnails go. Selected window = the window in front al
 do, the popup closes and the host's restore is skipped. Cancel: the host's normal close, which gives the foreground back
 to the window that had it.
 
-**The raise** (`glass_window::raise`, pure plan `attach_plan`). 1. The plain `SetForegroundWindow` (our overlay is the
-foreground process, which Windows allows), checked with `GetForegroundWindow`. 2. Refused: join another thread's input
-state for one call (`AttachThreadInput`, `BringWindowToTop`, `SetForegroundWindow`, detach): the foreground window's
-thread when another program is in front, then the **target's** thread; when our own overlay is in front, the target's
-thread is the only one left to join. Never a hung thread, never the thread of a fullscreen app (in front, or the target:
-a minimised one is judged on its restored frame), and no `BringWindowToTop` over a fullscreen app on the target's
-monitor. 2b. Over a fullscreen app of another process, with `switcher.in_fullscreen` on and a pair left: one mask key and the plain
-call again, before the attach (§3.3, "Keys that let the foreground through"). 3. Refused again: `focus` schedules one retry on a one-shot timer (`msgs::TIMER_ACTIVATE_RETRY`, `RETRY_MS` =
-25 ms, so the overlay is gone), made only while the user's input is still the gesture that chose the window: the last
-input (`GetLastInputInfo`) is at most `INPUT_GRACE_MS` (300 ms) after the tick of Alt's release (the hook's `Commit`,
-`Entitlement::Switch { commit }`; the refusal's tick when the window was chosen with the mouse or Enter), as for a dock
-click, so the keys that come up after Alt (Tab, Shift) do not cancel it, and only once (the retry never schedules
-another). A retry that is refused too brings the window to the top without activating it (§2.5 step 4b), unless that
-would cover a fullscreen app in front on the same monitor. The retry logs its own line
-(`activate 0x..: retry after the refusal: ...`). Never `SwitchToThisWindow`.
-The session's log line carries the steps: the foreground before (window, pid, ours or not), `GetLastError` after the
-refused call, whether the foreground thread was in menu mode (`GetGUIThreadInfo`), each attach and its result, the
-foreground after, and `retry in 25 ms` when one was scheduled.
-
+**The raise** is the ladder of 2.5 (`dbb-activate`, `focus::bring_to_front_as(selected, Entitlement::Switch { commit }, "switcher")`):
+1. the plain `SetForegroundWindow` (our overlay is the foreground process, which Windows allows), checked with
+`GetForegroundWindow`, on the UI thread, so the overlay closes right after it as before. 2. Refused: the rest runs on the
+activation's thread, which pauses up to ten times 1 ms after each step: the attach to the foreground window's thread (a game's too;
+the target's thread when our own overlay is in front, then `BringWindowToTop`, `SetForegroundWindow`, detach), then the Alt and
+Ctrl key tap and a plain call. 3. All refused: the window comes to the top of the z-order without activation (over a fullscreen
+app too). Never a hung thread, never `SwitchToThisWindow`. The steps run only while the user's input is still the gesture that
+chose the window (`Os::entitled`): the last input (`GetLastInputInfo`) is at most `INPUT_GRACE_MS` (300 ms) after the tick of Alt's
+release (the hook's `Commit`, `Entitlement::Switch { commit }`; the call's tick when the window was chosen with the mouse or
+Enter), as for a dock click, so the keys that come up after Alt (Tab, Shift) do not cancel it. There is no retry timer any more
+(`msgs::TIMER_ACTIVATE_RETRY` is gone). The overlay itself takes the foreground at `Open` by the same ladder on the UI thread,
+without pauses (2.5, "Threads"); the keys of step 3 pass our own hook unseen (their `LADDER_TAG`), so they cannot end
+the session they serve. The session's log line carries `activation <Way>` and the steps known on the UI thread (`Queued`: the
+ladder's own line follows, from its thread).
 ### 3.8 Settings
 
 | Key | Default | Meaning | Settings window |
 |---|---|---|---|
 | `switcher.enabled` | false | Our switcher on Alt+Tab (installs the keyboard hook) | General > Alt+Tab: "Use the dbb window switcher for Alt+Tab". Description: "Shows your open windows on glass while you hold Alt and press Tab. Windows' own switcher still opens over admin windows, the sign-in and lock screens, and full-screen games." |
-| `switcher.in_fullscreen` | false | Keep the hook while a fullscreen app is in front | Same group: "Also over full-screen games". Description: "Off is the default and recommended (no keyboard hook while a full-screen app (a game) runs, which is safest with anti-cheat software); on, Alt+Tab over a full-screen app (a game) sends up to three unassigned key presses (0xE8), and a dock click or window-list pick over one sends one, so Windows lets the switch through, and the game's anti-cheat sees them, so it is not recommended with anti-cheat games." Usable only while the first is on |
+| `switcher.in_fullscreen` | false | Keep the hook (and its mask key) while a fullscreen app is in front; does not limit the activation ladder (3.3) | Same group: "Also over full-screen games". Description: "Off is the default and recommended (no keyboard hook while a full-screen app (a game) runs, so Windows' own switcher opens there, which is safest with anti-cheat software); on, the dbb switcher also opens over a full-screen app (a game) and keeps its keyboard hook there, with one unassigned key press (0xE8) per Alt+Tab, and the game's anti-cheat sees both, so it is not recommended with anti-cheat games. A dock click or window-list pick brings its window over a game whatever this says." Usable only while the first is on |
 | `dock.multi_window_click` | `"list"` | `list` \| `recent` (§2.3) | Dock > Clicks: "Clicking an app with several windows": "Shows its windows" / "Brings the last one forward" |
 | `dock.hover_previews` | `true` (code and release defaults; in presets) | bool (§2.4b) | Dock > Icons: "Window previews on hover" |
 
@@ -875,7 +911,8 @@ composition tree whose stacking with thumbnails is not documented [U]; the mirro
 
 | Module | New / changed | Holds |
 |---|---|---|
-| `dbb-shell` `apps::focus` | new (`apps/focus.rs`, `apps/focus/tests.rs`) | §2.5 |
+| `dbb-shell` `apps::focus` | new (`apps/focus.rs`, `apps/focus/{line.rs,tests.rs}`); 2026-12-07: the ladder moved to `dbb-activate`, `retry.rs`, `zorder.rs`, `glass_window/raise.rs` and `switcher/fgkey.rs` are gone | §2.5 |
+| `dbb-activate` | new 2026-12-07 (`crates/dbb-activate`: `ladder.rs` pure, `os.rs` `WinOs`, `inject.rs`) | §2.5; shared by dbb-shell and `dbb-admin-helper` |
 | `dbb-shell` `apps::click` | new (`apps/click.rs`, `apps/click/tests.rs`) | §2.3 table; `ClickInput`, `ClickAction` (moves out of `launch`) |
 | `dbb-shell` `apps::launch` | changed | `run` performs the new actions; `LaunchElevated` (`runas`); `activate` calls `focus`; `click_action`/`raise_plan` removed with their tests (replaced) |
 | `dbb-shell` `apps::model`, `apps` (`WindowInfo`), `apps::hook` | changed | `opened`, `switch_list`, `SwitchEntry`; `bring_forward` uses `focus` |
@@ -950,10 +987,31 @@ possible; not by agents):
     `dbb-admin-helper.exe` and `admin-helper.cfg`, and Task Scheduler holds the task `desktop-but-better admin helper`
     (no trigger). The log shows `admin helper: connected (pid N)` within seconds. Start Task Manager (approve its
     prompt), click its dock icon from behind, again to minimise, again to restore: the log shows
-    `admin helper: activate 0x..: Ok: plain ok` (or `attach ...: taken`), `minimize ... Ok: minimise queued`, and `restore ...`.
+    `admin helper: activate 0x..: Ok: front before ..; attach front thread N: taken; front after ..` (or `inject Alt tap: sent, plain taken`; a minimised window shows `restore queued` first) and `minimize ... Ok: minimise queued`.
     With the toggle off the same clicks log `window of an elevated process ... admin helper off`. Quit dbb-shell:
     the helper process ends at once (Task Manager > Details). Switch the toggle off and approve: the files and the task go.
 
+12. **Over a fullscreen game** (owner's live check of the activation ladder, 2026-12-07; an agent never runs it: it moves
+    focus and sends keys). Game in fullscreen on monitor 1 (exclusive or borderless, one run each), dock on monitor 2 or
+    over the game, one app open on monitor 1 behind the game and one on monitor 2, `switcher.in_fullscreen` off, then once more
+    on; `dbb-shell.log` open. For each of: (a) a click on the dock icon of the app on monitor 2, (b) a click on the icon of
+    the app on monitor 1 (from the dock on monitor 2), (c) a window-list pick, (d) Alt+Tab to the app on monitor 2
+    (`switcher.enabled` on, `in_fullscreen` on; with it off Windows' switcher runs and the log has no `switcher:` line), (e) Alt+Tab
+    to the app on monitor 1, with the app minimised first, and (f) the same with Task Manager, with the admin helper on:
+    - the target comes to the front and takes the keyboard (type into it); the game loses the foreground (exclusive: it may
+      minimise: note `fullscreen app left`), no Windows taskbar appears, no menu opens in the app that was in front;
+    - one `dock click: activate 0x..: <Way>` (or `window list`, `switcher`) line per activation. `Plain` when the plain call
+      worked (no `ladder thread` part). Otherwise the line is logged by the activation's thread, and its way is `Attached`
+      (`plain refused (error 0); attach front thread N: taken; front after 0x.. pid ..`), `Injected` (`attach front thread N: not
+      attached` or `refused (error E)`, then `inject Alt tap: sent, plain taken`) or `Raised` (everything refused: the window is
+      on top without the keyboard, `z-order raise without activation: queued`); these say `ladder thread took k ms`, and a
+      minimised window shows `restore queued` first;
+    - Task Manager: `admin helper: activate 0x..: Ok: ...` after `activate ...: handed to the admin helper`, and with the helper
+      off `window | foreground window of an elevated process ... admin helper off`;
+    - the `switcher: session N switched to ... activation Queued [...]` line is followed by the ladder's own line;
+    - nothing else moves: the order of the log lines is the order of the clicks, no `activate` line without a click, no retry
+      line, and an idle minute costs nothing (Task Manager: dbb-shell at 0 %).
+    Note per game whether its anti-cheat said anything (kicked, flagged, a warning) after the attach or the keys.
 ## 7. Decisions made (design agent, 2026-12-06)
 
 1. Several windows: a **glass window list** with live thumbnails (Windows' combined-button behaviour), not cycling:
@@ -965,7 +1023,8 @@ possible; not by agents):
    cycle in `opened` order from the front window, else the most recent.
 4. "In front" is read from `GetForegroundWindow` (root owner) at the click, not from the model.
 5. Activation order: grant → `SetForegroundWindow` on the last active popup → attach fallback (unchanged rule) →
-   `SW_RESTORE` if minimised. `SwitchToThisWindow` and the Alt key trick are rejected.
+   `SW_RESTORE` if minimised. `SwitchToThisWindow` and the Alt key trick are rejected. **Superseded 2026-12-07:** the order is
+   now restore first, then the ladder of 2.5, and the injected Alt key tap is its third step (owner decision, option C).
 6. No custom minimise target (`HSHELL_GETMINRECT`): DWM animates as it does today.
 7. Alt+Tab capture by `WH_KEYBOARD_LL` on a dedicated high-priority thread; `RegisterHotKey` is refused ([M]).
 8. The overlay takes the foreground at the first Tab (glass hidden for 120 ms); a quick tap switches without showing.
@@ -984,12 +1043,14 @@ possible; not by agents):
 
 | Risk | Mitigation |
 |---|---|
-| Our process may not count as "received the last input" for a key the hook swallowed, so taking the foreground at `Open` could be refused [U] | The attach fallback (the user's key is the last input); the session works without the foreground (keys come from the hook); check 4/5 counts refusals. If refusals are common, the next step is measured, not guessed |
+| Our process may not count as "received the last input" for a key the hook swallowed, so taking the foreground at `Open` could be refused [U] | The activation ladder of 2.5 (the attach, then the key tap); the session works without the foreground (keys come from the hook); check 4/5 counts refusals. If refusals are common, the next step is measured, not guessed |
 | Windows 11 no longer raises `EVENT_SYSTEM_SWITCHSTART` or the switcher class differs | Two independent signals; check 10. Without either, re-install still happens on unlock, resume and display change, and Windows' switcher works meanwhile (R3 holds) |
 | A kernel anti-cheat flags a process with a keyboard hook | Hook absent while a fullscreen app is in front (default); off by default overall |
+| A kernel anti-cheat flags the attach to the game's thread or the injected Alt tap of the ladder (owner accepted this on 2026-12-07, option C) | The steps run only for the user's own click or Alt+Tab and only after the plain call was refused; no polling; the attach is always detached; a hung thread is never joined. **Not mitigated:** a game in front of a click sees the attach and the keys, and an elevated helper does both from a high-integrity process. The owner can leave the helper off (it is opt-in) and Alt+Tab to Windows' own switcher (`switcher.in_fullscreen` off) |
+| The injected keys end an open Alt+Tab session or open a menu | Our hook skips the keys that carry the ladder's tag (`LADDER_TAG`); the unassigned key between Alt's events keeps the app in front from opening its menu on the Alt; the keys run only after an attach was detached |
 | DWM thumbnail of a minimised window is a placeholder | App icon in the box (designed in) |
 | Popup host changes touch every content (`MiddleDown/Up`) | Defaults keep behaviour; WS-E checks each `match` |
-| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Activate, minimise and restore go to the admin helper (§2.8, opt-in); `WM_CLOSE` stays refused and logged. The helper makes no plain `SetForegroundWindow` (it would be refused and flash the taskbar, §2.8); its attach to the foreground thread is the way, and check 11 confirms it |
+| `ShowWindowAsync` / `WM_CLOSE` refused for elevated windows | Activate (which restores) and minimise go to the admin helper (§2.8, opt-in), which runs the ladder of §2.5 elevated; `WM_CLOSE` stays refused and logged. The helper makes no plain `SetForegroundWindow` (it would be refused and flash the taskbar, §2.8); its attach to the foreground thread and its key tap are the way, and check 11 confirms it |
 | Large lists: 40 live thumbnails cost DWM GPU time while open | Visible rows only; nothing when closed; measured once (check 9) |
 
 Open for the owner (none blocks the build): liquid glass for the switcher; thumbnails on dock hover (Windows shows them

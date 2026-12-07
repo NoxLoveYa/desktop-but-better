@@ -1,16 +1,19 @@
 //! Bringing a window of another app to the front (docs/window-switching.md 2.5). One routine for every "show me this
 //! window" of the shell: the dock click, the dock window list, the menus' window rows (`launch::activate`), the first
-//! window of a launched app, the Alt+Tab switcher.
+//! window of a launched app, the Alt+Tab switcher. All of them run the same escalating ladder (`dbb-activate`), over a
+//! fullscreen game too (owner decision 2026-12-07).
 //!
-//! The decision ([`plan`]) is pure and takes the facts read at the call; [`bring_to_front`] reads them, grants, raises,
-//! restores and logs the way it went. Nothing waits on the target: `ShowWindowAsync` and `PostMessageW` only queue, and
-//! the raise never attaches to a hung thread. Never `SwitchToThisWindow`, never synthetic input, except the one opt-in
-//! key over a fullscreen app (`switcher.in_fullscreen`, [`MaskKey`]) of the Alt+Tab switcher, the dock click and the dock
-//! window list ([`dock_key`]). The dock waits for a visible Start to close before it asks (`dock::menus::activate`). The
-//! switcher's and the dock click's activation may be tried once more after it was refused (`retry`, which sends no key);
-//! a raise refused to the end brings the window to the top of the z-order without activating it (`zorder`,
-//! `Way::Raised`). A window of an elevated program goes to the admin helper instead (`super::admin`, `Way::Delegated`).
+//! The decision ([`plan`]) is pure and takes the facts read at the call; [`bring_to_front_as`] reads them, grants and runs
+//! the ladder. The first half of the ladder (the restore of a minimised window and the plain call) runs on the UI thread:
+//! it queues or calls once and never waits. When the plain call is refused, the rest (the attach, the injected keys, the
+//! z-order raise, with their bounded waits of 1 ms pauses) runs on a thread of its own, which logs the activation's one
+//! line when it is done, so the UI thread never stalls. A window of an elevated program goes to the admin helper instead
+//! (`super::admin`, `Way::Delegated`), which runs the same ladder elevated. Never `SwitchToThisWindow`. The dock waits for a
+//! visible Start to close before it asks (`dock::menus::activate`).
 
+use std::time::Instant;
+
+use dbb_activate::ladder;
 use windows::{
     core::w,
     Win32::{
@@ -21,16 +24,56 @@ use windows::{
             Input::KeyboardAndMouse::IsWindowEnabled,
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, FindWindowExW, GetAncestor, GetForegroundWindow,
-                GetLastActivePopup, GetMessageTime, GetWindowThreadProcessId, IsHungAppWindow,
-                IsIconic, IsWindow, IsWindowVisible, PostMessageW, ShowWindowAsync, GA_ROOTOWNER,
-                SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
+                GetLastActivePopup, GetMessageTime, GetWindowThreadProcessId, IsIconic, IsWindow,
+                IsWindowVisible, PostMessageW, ShowWindowAsync, GA_ROOTOWNER, SW_MINIMIZE,
+                WM_CLOSE,
             },
         },
     },
 };
 
 use super::Hwnd;
-pub use crate::glass_window::{MaskKey, Way};
+
+mod line;
+mod start;
+
+pub use line::after_click;
+pub use start::{activation_guard, entitled_since, latest_activation};
+
+/// How an activation went, in the words of the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// The plain `SetForegroundWindow` was enough.
+    Plain,
+    /// The attach to the foreground window's thread was needed.
+    Attached,
+    /// The attach to the target's own thread was needed (no other program in front).
+    AttachedTarget,
+    /// The injected Alt tap was needed.
+    Injected,
+    /// The foreground was refused to the end: the window only came to the top of the z-order, without activation.
+    Raised,
+    /// A window of an elevated program: the call was handed to the admin helper, which runs the same ladder and whose answer
+    /// is logged when it comes.
+    Delegated,
+    /// The plain call was refused: the rest of the ladder runs on a thread of its own, which logs the way it went.
+    Queued,
+    /// Nothing worked, or nothing more was allowed.
+    Failed,
+}
+
+impl From<ladder::Way> for Way {
+    fn from(way: ladder::Way) -> Self {
+        match way {
+            ladder::Way::Plain => Way::Plain,
+            ladder::Way::Attached => Way::Attached,
+            ladder::Way::AttachedTarget => Way::AttachedTarget,
+            ladder::Way::Injected => Way::Injected,
+            ladder::Way::Raised => Way::Raised,
+            ladder::Way::Failed => Way::Failed,
+        }
+    }
+}
 
 /// Why the caller may take the foreground now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +81,7 @@ pub enum Entitlement {
     /// A popup of ours holds the foreground (window list): Windows always lets the foreground process set it.
     Foreground,
     /// As [`Entitlement::Foreground`], for the Alt+Tab switcher's overlay; `commit` is the hook's tick of Alt's release
-    /// that chose the window (`None`: chosen with the mouse or Enter). The retry measures other input from there.
+    /// that chose the window (`None`: chosen with the mouse or Enter). Other input is measured from there.
     Switch { commit: Option<u32> },
     /// The user's click on one of our no-activate windows; `at` is `GetMessageTime()` of the click.
     Click { at: u32 },
@@ -62,8 +105,8 @@ impl Entitlement {
         }
     }
 
-    /// The tick the one retry measures the user's other input from: the click, Alt's release for the switcher, else `now`
-    /// (the refusal). Input within [`super::pending::INPUT_GRACE_MS`] of it is the same gesture (a key coming up).
+    /// The tick the user's other input is measured from: the click, Alt's release for the switcher, else `now`. Input
+    /// within [`super::pending::INPUT_GRACE_MS`] of it is the same gesture (a key coming up).
     pub fn anchor(self, now: u32) -> u32 {
         match self {
             Entitlement::Click { at } => at,
@@ -74,8 +117,8 @@ impl Entitlement {
 
     /// The input is still the one that entitles us: always for a held foreground; for a click, when the user gave no
     /// input since (`last_input`: `GetTickCount` of the last input of the session, `None` when unknown). With other
-    /// input since, Windows is left to flash the taskbar button instead of pulling the app in front of what the user
-    /// types in.
+    /// input since, only the plain call is made: Windows is left to flash the taskbar button instead of pulling the app in
+    /// front of what the user types in.
     pub fn is_last_input(self, last_input: Option<u32>) -> bool {
         match self {
             Entitlement::Foreground | Entitlement::Switch { .. } => true,
@@ -190,26 +233,21 @@ pub struct Facts {
     pub popup: Option<Popup>,
     /// The input that entitles us is still the last one ([`Entitlement::is_last_input`]).
     pub click_is_last_input: bool,
-    /// `IsHungAppWindow` of the window.
-    pub target_hung: bool,
 }
 
-/// The steps of one activation, in the order they run: grant, raise (`foreground_to`), restore.
+/// The steps of one activation, in the order they run: grant, then the ladder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The window to give the foreground: the window's last active popup when it is visible and enabled (a modal
     /// dialog), else the window.
     pub foreground_to: Hwnd,
-    /// Restore the window afterwards (it is minimised; only then: `SW_RESTORE` would un-maximise a maximised window).
-    pub restore: bool,
-    /// The fallback may borrow the foreground thread's input state ([`crate::glass_window::raise_foreground_keyed`]): only
-    /// while the entitling input is the last one, and never to a hung window.
-    pub attach: bool,
-    /// `AllowSetForegroundWindow` for the app's processes first: only while we are entitled.
+    /// The entitling input is still the last one: `AllowSetForegroundWindow` for the app's processes first, and the steps
+    /// of the ladder beyond the plain call (the attach, the keys, the z-order raise) are allowed. Without it only the
+    /// restore and the plain call are made.
     pub grant: bool,
 }
 
-/// Pure decision of [`bring_to_front`]. `None`: nothing to do (dead, hidden or cloaked, or in front and not minimised).
+/// Pure decision of [`bring_to_front_as`]. `None`: nothing to do (dead, hidden or cloaked, or in front and not minimised).
 pub fn plan(f: &Facts) -> Option<Plan> {
     if !f.live.usable() || (f.front_is_target && !f.live.minimized) {
         return None;
@@ -220,8 +258,6 @@ pub fn plan(f: &Facts) -> Option<Plan> {
     };
     Some(Plan {
         foreground_to,
-        restore: f.live.minimized,
-        attach: f.click_is_last_input && !f.target_hung,
         grant: f.click_is_last_input,
     })
 }
@@ -252,8 +288,6 @@ fn read_facts(h: Hwnd, e: Entitlement) -> Facts {
         front_is_target: usable && front_root() == h,
         popup: if usable { read_popup(h) } else { None },
         click_is_last_input: e.is_last_input(super::hook::last_input_tick()),
-        // SAFETY: a plain call that does not wait on the window.
-        target_hung: usable && unsafe { IsHungAppWindow(hwnd(h)) }.as_bool(),
     }
 }
 
@@ -290,14 +324,6 @@ fn grant(h: Hwnd) {
     }
 }
 
-/// Brings `h`, a window of another app, to the front on the monitor it is on (it is never moved): restores it when it is
-/// minimised, shows its modal dialog when it has one. Call it on the UI thread while handling the user's input.
-/// The way it went is logged at debug level (`Plain`, `Attached`, `Raised` or `Failed`): a dead, hidden or cloaked window is
-/// `Failed`; a window already in front and not minimised is `Plain` and nothing is called.
-pub fn bring_to_front(h: Hwnd, e: Entitlement) -> Way {
-    bring_to_front_with(h, e, false).way
-}
-
 /// How an activation went, with the steps for the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Activated {
@@ -305,10 +331,6 @@ pub struct Activated {
     /// What each step did (the foreground before and after, why a call was refused, the attaches); empty when nothing
     /// was called.
     pub detail: String,
-    /// Mask key pairs the raise sent over a fullscreen app (the switcher's opt-in; 0 or 1), and whether the foreground
-    /// came after it.
-    pub mask_keys: u8,
-    pub after_mask: Option<bool>,
 }
 
 impl Activated {
@@ -317,104 +339,29 @@ impl Activated {
         Activated {
             way,
             detail: String::new(),
-            mask_keys: 0,
-            after_mask: None,
         }
     }
 }
 
-/// [`bring_to_front`] with the steps reported. `retry`: a refused raise is tried once more, a few ms later, from a
-/// one-shot timer ([`on_retry_timer`]): the Alt+Tab switcher asks for it, because the overlay that held the foreground is
-/// gone by then, and the dock click does (`launch::activate`); only while the user gives no other input meanwhile.
-pub fn bring_to_front_with(h: Hwnd, e: Entitlement, retry: bool) -> Activated {
-    bring_to_front_keyed(h, e, retry, None)
+/// [`bring_to_front_as`] for a caller that has no line of its own to name (a launched app's first window).
+pub fn bring_to_front(h: Hwnd, e: Entitlement) -> Way {
+    bring_to_front_as(h, e, "launched app").way
 }
 
-/// The one mask key pair of a dock click or a dock window-list pick (`allowed`: `switcher.in_fullscreen`, read with
-/// [`crate::switcher::keys_in_fullscreen`]); `None` when the setting is off. The raise sends it only over a fullscreen app
-/// of another process ([`crate::glass_window::rungs`]).
-pub fn dock_key(allowed: bool) -> Option<MaskKey> {
-    allowed.then_some(MaskKey {
-        left: 1,
-        send: crate::switcher::send_mask_key,
-    })
+/// Brings `h`, a window of another app, to the front on the monitor it is on (it is never moved): restores it when it is
+/// minimised, shows its modal dialog when it has one. Call it on the UI thread while handling the user's input; it
+/// returns at once, with `Way::Queued` when the rest of the ladder runs on its thread. One `info` line, named by `who`
+/// (`dock click`, `menu`, `switcher`, ...), says how it went: here, or from that thread when it is done.
+pub fn bring_to_front_as(h: Hwnd, e: Entitlement, who: &'static str) -> Activated {
+    let started = Instant::now();
+    let after = e.age_ms(tick_now());
+    let done = start::start(h, e, who, after, started);
+    if done.way != Way::Queued {
+        let ui_ms = started.elapsed().as_millis() as u32;
+        log::info!("{}", line::activated(who, h, &done, after, ui_ms, None));
+    }
+    done
 }
-
-/// [`bring_to_front_with`] with `key`, the one injected key over a fullscreen app of the Alt+Tab switcher, the dock click
-/// and the dock window list (`None`: the menus never inject). The order of a refused activation: the plain call, the mask
-/// key and the plain call again, the attach to the target's thread, the one retry (without a key), the z-order raise.
-pub fn bring_to_front_keyed(
-    h: Hwnd,
-    e: Entitlement,
-    retry: bool,
-    key: Option<MaskKey>,
-) -> Activated {
-    let facts = read_facts(h, e);
-    let Some(plan) = plan(&facts) else {
-        let way = if facts.live.usable() {
-            Way::Plain
-        } else {
-            Way::Failed
-        };
-        log::debug!("activate {h:#x}: nothing to do ({:?}): {way:?}", facts.live);
-        return Activated::of(way);
-    };
-    // A window of an elevated program (Task Manager): Windows refuses every call of ours on it (UIPI), so the admin helper
-    // makes them (docs/window-switching.md 2.8). Every other window, and every case where the helper cannot take it, goes on.
-    let delegated = super::admin::activate(&super::admin::Activation {
-        hwnd: h,
-        foreground_to: plan.foreground_to,
-        restore: plan.restore,
-        grant: plan.grant,
-        attach: plan.attach,
-    });
-    if let Some(detail) = delegated {
-        log::debug!("activate {h:#x}: {detail} ({plan:?}, {e:?})");
-        return Activated {
-            detail,
-            ..Activated::of(Way::Delegated)
-        };
-    }
-    if plan.grant {
-        grant(plan.foreground_to);
-        if plan.foreground_to != h {
-            grant(h);
-        }
-    }
-    let raise =
-        crate::glass_window::raise_foreground_keyed(hwnd(plan.foreground_to), plan.attach, key);
-    let mut way = raise.way;
-    let mut detail = raise.describe();
-    let next = zorder::after_first_raise(way, retry, plan.grant);
-    if next == zorder::Next::ZOrder {
-        // No retry for this caller: the raise without activation is all that is left. It restores a minimised window
-        // itself, without activating it, so the `SW_RESTORE` below (which would activate) is not sent.
-        let (z_way, z_detail) = zorder::fallback(h, plan.foreground_to, facts.live.minimized);
-        detail.push_str(&format!("; {z_detail}"));
-        way = z_way;
-    } else if plan.restore {
-        // SAFETY: posts to the window's thread and returns at once; it does not wait for a hung window. After the
-        // raise on purpose: the window's own activation then runs in a process that owns the foreground.
-        let _ = unsafe { ShowWindowAsync(hwnd(h), SW_RESTORE) };
-    }
-    if next == zorder::Next::Retry {
-        retry::schedule(retry::Pending {
-            target: h,
-            foreground_to: plan.foreground_to,
-            since: e.anchor(tick_now()),
-        });
-        detail.push_str(&format!("; retry in {} ms", retry::RETRY_MS));
-    }
-    log::debug!("activate {h:#x}: {way:?} ({plan:?}, {e:?})");
-    Activated {
-        way,
-        detail,
-        mask_keys: raise.mask_keys,
-        after_mask: raise.after_mask,
-    }
-}
-
-pub use retry::on_timer as on_retry_timer;
 
 /// Minimises a window, asynchronously (DWM animates it when the user's setting says so).
 pub fn minimize(h: Hwnd) {
@@ -442,9 +389,6 @@ pub fn close(h: Hwnd) {
         log::debug!("WM_CLOSE to {h:#x}: {e}");
     }
 }
-
-mod retry;
-mod zorder;
 
 #[cfg(test)]
 mod tests;

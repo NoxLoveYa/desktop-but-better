@@ -23,7 +23,7 @@ pub fn task_xml(sid: &str, exe: &str) -> Option<String> {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>{description} Started by dbb-shell on demand; it only brings windows of administrator programs to the front, minimises and restores them.</Description>
+    <Description>{description} Started by dbb-shell on demand; it only brings windows of administrator programs to the front and minimises them.</Description>
   </RegistrationInfo>
   <Triggers />
   <Principals>

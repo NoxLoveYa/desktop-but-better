@@ -87,8 +87,6 @@ pub const TIMER_WORK_AREA: usize = 9;
 /// The end of a media grace (`media::select::GRACE_MS`): the shown session left, or its title went empty. A one-shot, armed
 /// only at that moment.
 pub const TIMER_MEDIA_GRACE: usize = 10;
-/// The one retry of an Alt+Tab switch the system refused (`apps::focus::RETRY_MS` after it): a one-shot, killed when it runs.
-pub const TIMER_ACTIVATE_RETRY: usize = 11;
 /// `--simulate-removal`: removes the glass device once, as a driver reset does (a development run on a secondary monitor).
 pub const TIMER_SIM_REMOVAL: usize = 12;
 /// A lost GPU device waits for something that posts no message when it lets go (`glass_window::REPLACE_RETRY_MS` after the

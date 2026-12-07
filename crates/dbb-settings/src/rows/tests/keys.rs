@@ -378,18 +378,19 @@ fn the_switcher_rows_say_it_is_experimental_and_off_in_fullscreen_games() {
     assert!(full.hint.contains("default"), "{}", full.hint);
     assert!(
         full.hint
-            .contains("up to three unassigned key presses (0xE8)"),
+            .contains("one unassigned key press (0xE8) per Alt+Tab"),
         "{}",
         full.hint
     );
     assert!(
-        full.hint
-            .contains("a dock click or window-list pick over one sends one"),
+        full.hint.contains(
+            "A dock click or window-list pick brings its window over a game whatever this says"
+        ),
         "{}",
         full.hint
     );
     assert!(
-        full.hint.contains("anti-cheat sees them") && full.hint.contains("not recommended"),
+        full.hint.contains("anti-cheat sees both") && full.hint.contains("not recommended"),
         "{}",
         full.hint
     );
@@ -404,7 +405,9 @@ fn the_admin_windows_row_is_a_toggle_that_says_why_and_what_the_helper_does() {
         "Task Manager",
         "administrator",
         "approval",
-        "only brings those windows to the front, minimises and restores them",
+        "only brings those windows to the front",
+        "a short Alt key tap",
+        "minimises and restores them",
         "ends when dbb ends",
     ] {
         assert!(r.hint.contains(needle), "{needle}: {}", r.hint);

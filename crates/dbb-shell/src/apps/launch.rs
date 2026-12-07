@@ -119,12 +119,10 @@ impl Target {
 }
 
 /// Brings a window of another app to the front (restoring it when minimised) as the answer to the user's input being
-/// handled now: the shared activation of [`focus::bring_to_front_with`] with the click as the entitlement and the one
-/// retry of a refused raise ([`focus::retry`]), so Windows is not left to flash the app's taskbar button when a second
-/// try can land. Call it on the UI thread inside the input's handler (our input windows are `WS_EX_NOACTIVATE`, so the
-/// process is never the foreground one; the click is the last input, which is what Windows asks for). `restore` is the
-/// caller's view of the window and is not trusted: the window is probed now. One `info` line, named by `source`, says how
-/// it went.
+/// handled now: the shared activation ladder of [`focus::bring_to_front_as`] (plain call, attach to the foreground thread,
+/// injected keys, over a fullscreen game too) with the click as the entitlement. Call it on the UI thread inside the input's
+/// handler: it returns at once, and a refused plain call goes on a thread of its own. `restore` is the caller's view of the
+/// window and is not trusted: the window is probed now. One `info` line, named by `source`, says how it went.
 pub fn activate(source: Source, hwnd: super::Hwnd, _restore: bool) {
     activate_entitled(source, hwnd, focus::Entitlement::click_now());
 }
@@ -133,17 +131,7 @@ pub fn activate(source: Source, hwnd: super::Hwnd, _restore: bool) {
 /// Start closes (`dock::menus::activate`) and activates when Start has left the foreground. The age of the click is in the
 /// log line; other input since the click ends the entitlement (`focus::Entitlement::is_last_input`).
 pub fn activate_entitled(source: Source, hwnd: super::Hwnd, e: focus::Entitlement) {
-    let key = key_for(source, crate::switcher::keys_in_fullscreen());
-    activate_with(source, hwnd, e, key, focus::bring_to_front_keyed);
-}
-
-/// The mask key a source may send over a fullscreen app (`allowed`: `switcher.in_fullscreen`): one pair for a dock click
-/// and the media popover's open row (the same click), none for a menu row.
-fn key_for(source: Source, allowed: bool) -> Option<focus::MaskKey> {
-    match source {
-        Source::DockClick | Source::Media => focus::dock_key(allowed),
-        Source::Menu => None,
-    }
+    activate_with(source, hwnd, e, focus::bring_to_front_as);
 }
 
 /// One `info` line for a click action that touches no window (a launch, or nothing to do), named by `source`.
@@ -151,26 +139,15 @@ pub fn note(source: Source, what: &str) {
     log::info!("{}", report::noted(source, what));
 }
 
-/// [`activate`] with the raise injected (`raise(hwnd, entitlement, retry, key)`), for the tests. The retry gets no key
-/// ([`focus::bring_to_front_keyed`] passes it to the first raise only).
+/// [`activate`] with the activation injected (`raise(hwnd, entitlement, who)`), for the tests. The activation logs its own
+/// line, named by `who` (the source's label).
 fn activate_with(
     source: Source,
     hwnd: super::Hwnd,
     e: focus::Entitlement,
-    key: Option<focus::MaskKey>,
-    raise: impl FnOnce(
-        super::Hwnd,
-        focus::Entitlement,
-        bool,
-        Option<focus::MaskKey>,
-    ) -> focus::Activated,
+    raise: impl FnOnce(super::Hwnd, focus::Entitlement, &'static str) -> focus::Activated,
 ) -> focus::Activated {
-    let after = e.age_ms(focus::tick_now());
-    let started = Instant::now();
-    let done = raise(hwnd, e, true, key);
-    let took = started.elapsed().as_millis() as u32;
-    log::info!("{}", report::activated(source, hwnd, &done, after, took));
-    done
+    raise(hwnd, e, source.label())
 }
 
 /// Minimises windows, each asynchronously. One `info` line says what was queued.

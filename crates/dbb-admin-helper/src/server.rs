@@ -191,7 +191,7 @@ fn read_client(pipe: HANDLE) -> (Client, Option<Handle>) {
 
 /// A refused client is told why once, then dropped.
 fn reject(pipe: HANDLE, event: &Handle, reason: &policy::Reject) {
-    let mut buf = [0u8; protocol::REQUEST_LEN];
+    let mut buf = [0u8; protocol::READ_LEN];
     if let Read::Message(_) = pipe::read_message(pipe, event, &mut buf, REJECT_READ_MS, None) {
         let reply = Reply::new(Status::Rejected, reason.to_string());
         if pipe::write_message(pipe, event, &protocol::encode_reply(&reply), WRITE_MS) {
@@ -224,7 +224,7 @@ fn serve_client(
     client: Option<&Handle>,
     handler: &mut dyn Handler,
 ) -> Exit {
-    let mut buf = [0u8; protocol::REQUEST_LEN + 1];
+    let mut buf = [0u8; protocol::READ_LEN];
     loop {
         let message =
             match pipe::read_message(pipe, event, &mut buf, FOREVER, client.map(Handle::raw)) {

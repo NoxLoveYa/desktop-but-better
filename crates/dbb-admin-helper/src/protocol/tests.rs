@@ -1,35 +1,41 @@
 use super::*;
 
 fn every_request() -> Vec<Request> {
-    let both = Flags {
-        join_front: true,
-        join_target: true,
-    };
     vec![
         Request::Hello,
         Request::Command(Command::Activate {
             hwnd: 0x164c0f7a,
-            flags: Flags::default(),
-            front: 0,
+            escalate: false,
+            restored: false,
         }),
         Request::Command(Command::Activate {
             hwnd: 0x164c0f7a,
-            flags: both,
-            front: 0x2a0b1c,
+            escalate: true,
+            restored: false,
+        }),
+        Request::Command(Command::Activate {
+            hwnd: 0x164c0f7a,
+            escalate: false,
+            restored: true,
         }),
         Request::Command(Command::Activate {
             hwnd: -0x1000,
-            flags: Flags {
-                join_front: false,
-                join_target: true,
-            },
-            front: 0,
+            escalate: true,
+            restored: true,
         }),
         Request::Command(Command::Minimize { hwnd: 7 }),
-        Request::Command(Command::Restore {
+        Request::Command(Command::Minimize {
             hwnd: i64::from(i32::MAX),
         }),
     ]
+}
+
+#[test]
+fn the_version_is_four_and_a_request_is_twenty_bytes() {
+    // Versions 3 (no `restored` flag), 2 (28 bytes, join flags, a front window) and 1 are out of date: the client says so
+    // and falls back.
+    assert_eq!(VERSION, 4);
+    assert_eq!(REQUEST_LEN, 20);
 }
 
 #[test]
@@ -42,14 +48,29 @@ fn every_request_round_trips() {
 }
 
 #[test]
+fn the_handshake_is_a_hello_that_names_the_version() {
+    let m = encode_request(&Request::Hello);
+    assert_eq!(&m[0..4], b"DBBA");
+    assert_eq!(u32::from_le_bytes([m[4], m[5], m[6], m[7]]), VERSION);
+    assert_eq!(decode_request(&m), Ok(Request::Hello));
+    // A hello carries no flag and no window.
+    let mut flagged = m;
+    flagged[9] = 1;
+    assert_eq!(decode_request(&flagged), Err(DecodeError::Flags(1)));
+    let mut windowed = m;
+    windowed[12] = 9;
+    assert_eq!(decode_request(&windowed), Err(DecodeError::Handle(9)));
+}
+
+#[test]
 fn a_message_of_the_wrong_length_is_refused() {
     let m = encode_request(&Request::Hello);
     assert_eq!(decode_request(&[]), Err(DecodeError::Length(0)));
     assert_eq!(decode_request(&m[..7]), Err(DecodeError::Length(7)));
-    assert_eq!(decode_request(&m[..27]), Err(DecodeError::Length(27)));
+    assert_eq!(decode_request(&m[..19]), Err(DecodeError::Length(19)));
     let mut long = m.to_vec();
     long.push(0);
-    assert_eq!(decode_request(&long), Err(DecodeError::Length(29)));
+    assert_eq!(decode_request(&long), Err(DecodeError::Length(21)));
 }
 
 #[test]
@@ -69,8 +90,27 @@ fn another_version_is_reported_as_such_before_anything_else() {
 }
 
 #[test]
+fn another_version_is_reported_whatever_the_length() {
+    // A version 2 client sends 28 bytes, a version 1 or 3 client 20 (the length of this version): all learn they are out of
+    // date.
+    for version in [1u32, 2, 3] {
+        for len in [20usize, 28, 40] {
+            let mut m = vec![0u8; len];
+            m[0..4].copy_from_slice(b"DBBA");
+            m[4..8].copy_from_slice(&version.to_le_bytes());
+            assert_eq!(
+                decode_request(&m),
+                Err(DecodeError::Version(version)),
+                "{version} {len}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_unknown_operation_is_refused() {
-    for op in [4u8, 5, 0x7f, 0xff] {
+    // 3 was Restore in version 2: it does not exist any more.
+    for op in [3u8, 4, 5, 0x7f, 0xff] {
         let mut m = encode_request(&Request::Hello);
         m[8] = op;
         assert_eq!(decode_request(&m), Err(DecodeError::Operation(op)));
@@ -87,18 +127,36 @@ fn reserved_bytes_must_be_zero() {
 }
 
 #[test]
-fn undefined_flags_are_refused_and_only_activate_takes_flags() {
+fn undefined_flags_are_refused_and_only_activate_takes_one() {
     let mut m = encode_request(&Request::Command(Command::Activate {
         hwnd: 5,
-        flags: Flags::default(),
-        front: 0,
+        escalate: false,
+        restored: false,
     }));
-    m[9] = 4;
-    assert_eq!(decode_request(&m), Err(DecodeError::Flags(4)));
+    for bad in [4u8, 5, 8, 0x80] {
+        m[9] = bad;
+        assert_eq!(decode_request(&m), Err(DecodeError::Flags(bad)));
+    }
+    for (flags, escalate, restored) in [
+        (1u8, true, false),
+        (2, false, true),
+        (3, true, true),
+        (0, false, false),
+    ] {
+        m[9] = flags;
+        assert_eq!(
+            decode_request(&m),
+            Ok(Request::Command(Command::Activate {
+                hwnd: 5,
+                escalate,
+                restored
+            })),
+            "{flags}"
+        );
+    }
     for r in [
         Request::Hello,
         Request::Command(Command::Minimize { hwnd: 5 }),
-        Request::Command(Command::Restore { hwnd: 5 }),
     ] {
         let mut m = encode_request(&r);
         m[9] = 1;
@@ -111,83 +169,30 @@ fn a_command_needs_a_window_handle_and_hello_takes_none() {
     for zero in [
         Command::Activate {
             hwnd: 0,
-            flags: Flags::default(),
-            front: 0,
+            escalate: true,
+            restored: false,
         },
         Command::Minimize { hwnd: 0 },
-        Command::Restore { hwnd: 0 },
     ] {
         let m = encode_request(&Request::Command(zero));
         assert_eq!(decode_request(&m), Err(DecodeError::Handle(0)), "{zero:?}");
     }
-    let mut m = encode_request(&Request::Hello);
-    m[12] = 9;
-    assert_eq!(decode_request(&m), Err(DecodeError::Handle(9)));
-}
-
-#[test]
-fn another_version_is_reported_whatever_the_length() {
-    // A version 1 client sends 20 bytes, a future one more: both learn that they are out of date.
-    for len in [20usize, 28, 40] {
-        let mut m = vec![0u8; len];
-        m[0..4].copy_from_slice(b"DBBA");
-        m[4..8].copy_from_slice(&1u32.to_le_bytes());
-        assert_eq!(decode_request(&m), Err(DecodeError::Version(1)), "{len}");
-    }
-}
-
-#[test]
-fn the_front_window_is_a_handle_or_zero_and_only_an_activation_has_one() {
-    let activate = |flags, front| {
-        encode_request(&Request::Command(Command::Activate {
-            hwnd: 5,
-            flags,
-            front,
-        }))
-    };
-    let target = Flags {
-        join_front: false,
-        join_target: true,
-    };
-    // No front window and a target join: the target is joined while there still is none.
-    assert!(decode_request(&activate(target, 0)).is_ok());
-    for bad in [1i64 << 32, i64::MAX, i64::MIN] {
-        assert_eq!(
-            decode_request(&activate(target, bad)),
-            Err(DecodeError::Handle(bad)),
-            "{bad:#x}"
-        );
-    }
-    for r in [
-        Request::Command(Command::Minimize { hwnd: 5 }),
-        Request::Command(Command::Restore { hwnd: 5 }),
-        Request::Hello,
-    ] {
-        let mut m = encode_request(&r);
-        m[20] = 7;
-        assert_eq!(decode_request(&m), Err(DecodeError::Handle(7)), "{r:?}");
-    }
-}
-
-#[test]
-fn joining_the_front_thread_names_the_front_window() {
-    let both = Flags {
-        join_front: true,
-        join_target: true,
-    };
-    let m = encode_request(&Request::Command(Command::Activate {
-        hwnd: 5,
-        flags: both,
-        front: 0,
-    }));
-    assert_eq!(decode_request(&m), Err(DecodeError::Flags(3)));
 }
 
 #[test]
 fn a_handle_outside_the_32_significant_bits_is_refused() {
     for h in [1i64 << 32, i64::MAX, i64::MIN, i64::from(i32::MAX) + 1] {
-        let m = encode_request(&Request::Command(Command::Restore { hwnd: h }));
-        assert_eq!(decode_request(&m), Err(DecodeError::Handle(h)), "{h:#x}");
+        for command in [
+            Command::Minimize { hwnd: h },
+            Command::Activate {
+                hwnd: h,
+                escalate: true,
+                restored: true,
+            },
+        ] {
+            let m = encode_request(&Request::Command(command));
+            assert_eq!(decode_request(&m), Err(DecodeError::Handle(h)), "{h:#x}");
+        }
     }
 }
 
@@ -206,12 +211,11 @@ fn a_sign_extended_handle_is_one() {
 fn the_command_names_the_window_and_itself() {
     let c = Command::Activate {
         hwnd: 3,
-        flags: Flags::default(),
-        front: 0,
+        escalate: false,
+        restored: false,
     };
     assert_eq!((c.hwnd(), c.name()), (3, "activate"));
     assert_eq!(Command::Minimize { hwnd: 4 }.name(), "minimize");
-    assert_eq!(Command::Restore { hwnd: 5 }.name(), "restore");
 }
 
 #[test]
@@ -227,6 +231,11 @@ fn every_status_round_trips_in_a_reply() {
         let r = Reply::new(status, "front before 0x1 pid 4; plain ok");
         assert_eq!(decode_reply(&encode_reply(&r)), Some(r));
     }
+}
+
+#[test]
+fn a_reply_carries_the_helpers_own_version() {
+    assert_eq!(Reply::new(Status::Ok, "").version, VERSION);
 }
 
 #[test]

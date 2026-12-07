@@ -48,7 +48,6 @@ mod gpu;
 pub mod look;
 mod native;
 mod popup;
-mod raise;
 pub mod refraction;
 mod stop_threads;
 
@@ -71,9 +70,6 @@ pub use gpu::{
 pub use look::{Look, Paint};
 pub use native::{default_proc, set_input_message, take_move, unpack_input, with_keys, Spec};
 pub use popup::PopupSpec;
-pub use raise::{
-    covers_fullscreen_front, foreground_other_fullscreen, raise_foreground_keyed, MaskKey, Way,
-};
 pub use refraction::rearm_removal_log;
 pub use stop_threads::{join_all as join_source_stops, EXIT_WAIT as SOURCE_STOP_WAIT};
 

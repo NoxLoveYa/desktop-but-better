@@ -16,13 +16,17 @@ use std::{
 use dbb_admin_helper::{
     client::{self, CallError, ConnectError, Connection},
     names,
-    protocol::{Command as Cmd, Flags, Reply, Request},
+    protocol::{Command as Cmd, Reply, Request},
     setup, winproc,
 };
 
 use super::{
-    route::{may_start, restore_follows, should_rerun_task},
+    route::{may_start, should_rerun_task},
     state, HelperState,
+};
+use crate::apps::{
+    focus::{entitled_since, latest_activation},
+    hook::last_input_tick,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -50,13 +54,17 @@ enum Msg {
 /// One request to the helper, made in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
-    /// Bring `hwnd` to the front; then, when `restore` is set, restore that window (a minimised one).
+    /// Bring `hwnd` to the front (the helper restores it first when it is minimised); `escalate`: the steps beyond the
+    /// restore may run.
     Activate {
         hwnd: i64,
-        flags: Flags,
-        /// The foreground window the flags were judged on (`0`: none, or no join allowed).
-        front: i64,
-        restore: Option<i64>,
+        escalate: bool,
+        /// The shell already queued the restore: the helper makes none.
+        restored: bool,
+        /// The tick the user's other input is measured from; `escalate` is checked against it again at the call.
+        anchor: u32,
+        /// The activation's number (`Some` when entitled): checked at the call, a newer activation drops the job.
+        number: Option<u64>,
     },
     Minimize {
         hwnd: i64,
@@ -245,28 +253,48 @@ fn call(c: &mut Connection, command: Cmd) -> Result<Reply, CallError> {
     Ok(reply)
 }
 
+/// Whether the helper may go beyond the restore: it was allowed at the click, and the user gave no other input since
+/// (`anchor` is the click's tick, `last_input` the system's last input now). The job waited for the worker and the pipe, so
+/// the helper must not act on an old click. Pure.
+pub(super) fn escalation(escalate: bool, anchor: u32, last_input: Option<u32>) -> bool {
+    escalate && entitled_since(anchor, last_input)
+}
+
+/// Whether a newer activation has started since the job's (`latest` is the newest number now): the job waited for the
+/// worker and the pipe, and the helper must not pull its window up behind the newer one. A job without a number (not
+/// entitled) is never stale: it only shows the window without activation. Pure.
+pub(super) fn stale(number: Option<u64>, latest: u64) -> bool {
+    number.is_some_and(|mine| mine != latest)
+}
+
 /// Makes the calls of a job in order. `Err`: the connection is no good any more.
 fn perform(c: &mut Connection, job: Job) -> Result<(), CallError> {
     match job {
         Job::Activate {
             hwnd,
-            flags,
-            front,
-            restore,
+            escalate,
+            restored,
+            anchor,
+            number,
         } => {
-            let reply = call(c, Cmd::Activate { hwnd, flags, front })?;
-            // Raise first, restore after (docs/window-switching.md 2.5 step 5), but only when the activation took the
-            // foreground: after a refusal the helper showed the window without activation, and `SW_RESTORE` would activate it.
-            if let Some(window) = restore {
-                if restore_follows(reply.status) {
-                    call(c, Cmd::Restore { hwnd: window })?;
-                } else {
-                    log::info!(
-                        "admin helper: restore {window:#x} skipped: the activation was {:?} (shown without activation)",
-                        reply.status
-                    );
-                }
+            if stale(number, latest_activation()) {
+                log::debug!(
+                    "admin helper: a newer activation has started: activate {hwnd:#x} dropped"
+                );
+                return Ok(());
             }
+            let now = escalation(escalate, anchor, last_input_tick());
+            if escalate && !now {
+                log::debug!("admin helper: other input since the click: activate {hwnd:#x} without the steps beyond the restore");
+            }
+            call(
+                c,
+                Cmd::Activate {
+                    hwnd,
+                    escalate: now,
+                    restored,
+                },
+            )?;
         }
         Job::Minimize { hwnd } => {
             call(c, Cmd::Minimize { hwnd })?;

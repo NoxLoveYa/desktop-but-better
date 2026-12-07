@@ -6,8 +6,6 @@
 //! * [`overlay`]: the `popup::Content` that shows the cards and carries out the session's decisions.
 //! * [`keys`]: the machine (key events in, swallow and a post to the UI out), the post encoding. Pure.
 //! * [`trace`]: the one log line of a session.
-//! * [`fgkey`]: the unassigned key the UI sends over a fullscreen app (opt-in) so Windows lets the overlay and the switch
-//!   take the foreground; its budget and its log part.
 //! * [`rules`]: what to do to the hook to match the wish, when a WinEvent means Windows' switcher ran, raw event to
 //!   machine input. Pure.
 //! * [`life`]: when the thread runs and when the hook is installed ([`Gate`]), at most one thread. Pure.
@@ -18,7 +16,6 @@
 //! The thread posts to the app window ([`WM_APP_SWITCH`] for key commands, [`WM_APP_SWITCH_HOOK`] for its own life).
 //! The app answers a session with [`ack`] (it took it) and [`end`] (it closed it, for any reason).
 
-mod fgkey;
 mod hook;
 mod keys;
 mod life;
@@ -31,10 +28,7 @@ mod trace;
 
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
-pub use hook::{
-    ack, end, fullscreen_mask_in, keys_in_fullscreen, send_mask_key, set_front_fullscreen, Options,
-    EV_ENDED, EV_READY,
-};
+pub use hook::{ack, end, fullscreen_mask_in, set_front_fullscreen, Options, EV_ENDED, EV_READY};
 pub use keys::{Cmd, Post};
 pub use life::Gate;
 
@@ -46,8 +40,9 @@ pub const WM_APP_SWITCH: u32 = WM_APP + 0x80;
 /// [`Switcher::on_thread_event`]. Never coalesced.
 pub const WM_APP_SWITCH_HOOK: u32 = WM_APP + 0x81;
 
-/// Whether keys may be sent over a fullscreen app (the hook's mask key, the overlay's keys, the dock's): the owner's
-/// `switcher.in_fullscreen`, which counts only while the switcher is on (`switcher.enabled`).
+/// Whether the switcher works over a fullscreen app (its keyboard hook stays, with its one mask key per Alt+Tab): the
+/// owner's `switcher.in_fullscreen`, which counts only while the switcher is on (`switcher.enabled`). It does not limit
+/// the activation ladder, which every dock click, window-list pick and switch runs over a fullscreen app too.
 pub fn keys_allowed(enabled: bool, in_fullscreen: bool) -> bool {
     enabled && in_fullscreen
 }
@@ -99,8 +94,8 @@ impl Switcher {
         }
     }
 
-    /// `switcher.in_fullscreen` as [`keys_allowed`] decided: the hook stays over a fullscreen app, and the switcher may
-    /// send its unassigned key there (the mask key, and the keys of [`fgkey`]).
+    /// `switcher.in_fullscreen` as [`keys_allowed`] decided: the hook stays over a fullscreen app, and sends its unassigned
+    /// menu mask key there.
     pub fn set_in_fullscreen(&mut self, in_fullscreen: bool) {
         hook::set_keys_in_fullscreen(in_fullscreen);
         if self.gate.in_fullscreen != in_fullscreen {
