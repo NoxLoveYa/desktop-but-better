@@ -15,6 +15,7 @@ use crate::supervise::{BarSet, HangGate, Supervisor, TrayHosting};
 use crate::sweep::{FileStore, Guard, Identity, Started};
 use crate::{Config, Error, Result};
 use ::windows::Win32::Foundation::CloseHandle;
+#[cfg(debug_assertions)]
 use ::windows::Win32::UI::WindowsAndMessaging::SetTimer;
 
 impl Ctx {

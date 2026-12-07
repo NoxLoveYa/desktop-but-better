@@ -219,7 +219,9 @@ it with a smaller frame), and `windows_set::hides_region` then decides with `fid
 - any other window must also leave the region out of a corner square at each frame corner: 16 px at 96 DPI, scaled by
   the larger of the window's DPI and its monitor's (`corner_size`), at most half the frame's shorter side.
 
-It culls less than before, never more; a maximised window over the bar is culled as it was. Tests:
+It culls less than before, never more. A maximised window's frame is the work area, which never covers the bar's app-bar strip, so the case that
+culls is fullscreen (frame = monitor). The monitor is the region's, read once per rebuild, and a frame that does not
+cover the region is rejected before any other OS call. Tests:
 `fidelity::tests` (`a_maximised_window_covers_the_region`, `an_invisible_border_does_not_cover_the_region`,
 `a_region_touching_a_rounded_corner_is_not_covered`, `a_frame_without_area_covers_nothing`,
 `the_corner_square_scales_with_the_dpi`).
