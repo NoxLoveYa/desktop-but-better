@@ -242,6 +242,11 @@ impl ThumbSet {
         self.thumbs.iter().any(|t| t.src == src)
     }
 
+    /// True when the thumbnail of `src` is hidden as DWM's no-preview placeholder: the mirror shows nothing of it.
+    pub fn is_placeholder(&self, src: isize) -> bool {
+        self.placeholders.contains(&src)
+    }
+
     /// The windows whose thumbnails are registered, bottom to top.
     pub fn windows(&self) -> impl Iterator<Item = isize> + '_ {
         self.thumbs.iter().map(|t| t.src)

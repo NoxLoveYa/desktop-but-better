@@ -429,8 +429,9 @@ impl ThumbTracker {
             .intersect(&clip)
             .is_some();
         if self.set.contains(h) {
-            // Still touching the region: two rectangles. Otherwise the list changes.
-            if touches {
+            // Still touching the region: two rectangles. Otherwise the list changes. So does it when the window hid
+            // what the list left out and may not cover that any more (`may_uncover`: not for any other window).
+            if touches && !self.may_uncover(h, rect) {
                 self.set.move_window(h, rect);
                 self.shared.stats.moves.fetch_add(1, Ordering::Relaxed);
             } else {

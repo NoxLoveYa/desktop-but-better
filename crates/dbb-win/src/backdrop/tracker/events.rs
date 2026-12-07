@@ -25,12 +25,8 @@ impl ThumbTracker {
                 // A window that was hidden for having no content may have some now.
                 self.set.recheck(h);
                 match kind {
-                    Kind::MoveSizeStart => {
-                        self.sizing.insert(h);
-                    }
-                    Kind::MoveSizeEnd => {
-                        self.sizing.remove(&h);
-                    }
+                    Kind::MoveSizeStart => self.on_move_size_start(h),
+                    Kind::MoveSizeEnd => self.on_move_size_end(h),
                     _ => {}
                 }
                 if kind.is_structural() {

@@ -27,6 +27,7 @@
 
 mod animate;
 mod command;
+mod cull;
 mod events;
 pub mod exit;
 mod stats;
@@ -53,12 +54,12 @@ use super::{
         latency::{LatencyConfig, LatencyEstimate},
         settings, Animator, Kind as AnimKind,
     },
-    fidelity::hwnd,
+    fidelity::{hwnd, CullTrace},
     geometry::Region,
     options::MirrorOptions,
     thumbs::{Posing, ThumbSet},
     win_events::Event,
-    windows_set::{self, behind, frame_bounds, Rules, WinEntry},
+    windows_set::{self, frame_bounds, WinEntry},
 };
 use crate::clock::{qpc_100ns, thread_cycles};
 
@@ -93,6 +94,9 @@ pub struct ThumbTracker {
     /// Every window below the mirror at the last rebuild, bottom to top (what an exit animation
     /// goes above).
     order: Vec<isize>,
+    /// What the last list left out because opaque windows above it hide it, and those windows
+    /// ([`windows_set::Behind::cull`]): a change of one of them makes a new list, see `cull.rs`.
+    cull: CullTrace,
     /// The last window rectangle seen of every top-level window that is not minimised (the
     /// rectangle a minimise starts from, and the one a maximise or a restore-down comes from: by the
     /// time the event reaches the hook the window is already in its new place).
@@ -168,6 +172,7 @@ impl ThumbTracker {
             animator: Animator::new(frame_ms),
             seen: HashSet::new(),
             order: Vec::new(),
+            cull: CullTrace::default(),
             rects: HashMap::new(),
             visibles: HashMap::new(),
             zoomed: HashSet::new(),
@@ -231,21 +236,7 @@ impl ThumbTracker {
     /// Makes the list of windows behind the region the one that is registered.
     pub fn rebuild(&mut self) {
         let at = self.frame_time();
-        let animator = &self.animator;
-        let animating = |h: isize| animator.get(h).is_some();
-        let include = self
-            .options
-            .window_filter
-            .as_ref()
-            .map(|f| &**f as &dyn Fn(isize) -> bool);
-        let rules = Rules {
-            animating: &animating,
-            occlusion_cull: self.options.occlusion_cull,
-            shadows: self.options.shadows,
-            include,
-            skip_process: self.skip_process,
-        };
-        let found = behind(self.mirror, self.region(), &self.own, &rules);
+        let found = self.windows_behind();
         let mut list = found.entries;
         self.hold_zoom_rects(&mut list);
         self.begin_minimises(&list);
@@ -265,6 +256,7 @@ impl ThumbTracker {
             return;
         }
         self.dirty = false;
+        self.cull = found.cull;
         let registered = self.set.apply(&list, &Posing::at(&self.animator, at));
         let s = &self.shared.stats;
         s.rebuilds.fetch_add(1, Ordering::Relaxed);
@@ -276,6 +268,11 @@ impl ThumbTracker {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = list;
         self.sync_clock();
+        // A placeholder is known only once registered. This list left out what such a cover hides; the next one does
+        // not count it (it stays in `placeholders` while listed), so this cannot repeat for the same window.
+        if self.cover_is_placeholder() {
+            self.rebuild();
+        }
     }
 
     /// A window whose zoom state changed is announced by a location change that comes after the

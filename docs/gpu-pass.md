@@ -146,14 +146,14 @@ Examined, not worth doing (numbers above):
 
 The spikes ran on branch `gpu-capture` (from 0e484ab), as `#[ignore]` tests that open their own windows on the
 secondary monitor (`WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`, no input, nothing activated). Debug build, 240 Hz secondary
-monitor, RTX 5080. Only the fix in 7.4 is merged code; items 1, 2 and 4 changed nothing in `main`.
+monitor at 96 DPI, RTX 5080. Items 1 and 2 changed nothing in `main`; 7.3 and 7.4 are merged code.
 
 | Item | Result | In `main` |
 |---|---|---|
 | 1 Clip `rcSource` | No gain. | no |
 | 2 Cap before the gate | Costs more, not less. | no |
-| 4 Cull by a union of windows | Works on frameless popups; shelved after the audit. | no (branch `shelved/gpu-union-cull`, d758104) |
-| Single-window cull, visible frame and rounded corners | Look fix. | yes |
+| 4 Cull by a union of windows | Works; 0 differing region bytes on real rounded windows. | yes (7.3) |
+| Single-window cull, visible frame and rounded corners | Look fix. | yes (7.4) |
 
 ### 7.1 Item 1: clipped `rcSource` gives no gain
 
@@ -187,22 +187,70 @@ that arrive meanwhile coalesce in the capture's mailbox. With a cap the callback
 frame, each costs a retain and a timer check, and the owner publishes about twice as many frames: more glass draws and
 20 to 40 % more CPU. The owner's trace (20 to 26 `os-frames` a second per top bar source) is far below 60 anyway.
 
-### 7.3 Item 4: union cull, built, shelved, not merged
+### 7.3 Item 4: union cull
 
-Built on `shelved/gpu-union-cull` (d758104): after the single-window cull, a window is dropped when every pixel of its
-reach over the visible region lies inside the union of the opaque windows above it. A spike with three own windows
-(one repainting every 16 ms under two opaque frameless popups side by side, together covering the region) went from 3 to
-2 registered thumbnails, from 40 to 0 mirror frames/s, with 0 bytes of the region different.
+After the single-window cull (7.4), a window is dropped when every pixel of its reach (frame and shadow) over the visible
+region lies inside the union of what the opaque windows above it hide. `fidelity/cover.rs` (`cull_covered`, pure
+geometry) does the judging; `windows_set::behind` reads the OS (`windows_set/shape.rs`) and calls it; `ThumbTracker`
+(`tracker/cull.rs`) decides when the list must be made again.
 
-It is not in `main`. The audit of the branch found:
+**What a cover hides.** The rules are the single-window cull's, applied to each cover:
 
-- a panic on inverted frames;
-- a rebuild of the window list on every drag of any opaque window on a common desktop;
-- pixel identity unproven for real rounded, DPI-scaled windows, Acrylic, extended-frame and region windows;
-- one frame missing when a window is uncovered.
+- its frame is `DWMWA_EXTENDED_FRAME_BOUNDS` (`windows_set::judged_frame`); no frame, or one with no area (an inverted
+  frame from another program gave a panic in the first version), hides nothing;
+- a maximised or fullscreen window is square; any other leaves four corner squares open, 16 px at 96 DPI scaled by the
+  larger of its DPI and its monitor's (`corner_size`);
+- any other window also leaves its border ring open: the 1 px line DWM draws on the edge of the frame is translucent
+  (`border_size`, scaled like the corners). **Measured, not guessed:** two rounded windows whose frames touch, a window
+  below them, a region over the seam: 480 of 48000 region bytes differed, the two columns of the seam (a mirror pixel
+  on the border is the border's grey at alpha 111 of 255 over what is below). So windows that only touch hide nothing
+  at the seam, and the cull acts when the covers overlap by more than the border, or one covers the region alone;
+- not covers: a window that is layered or has a transparent style, one with a window region (`GetWindowRgnBox`), one
+  with the acrylic backdrop (`DWMWA_SYSTEMBACKDROP_TYPE` transient) or the host backdrop brush
+  (`DWMWA_USE_HOSTBACKDROPBRUSH`), one that animates, one in a move or size loop, one that changes its zoom state (the
+  maximise morph is still drawn at the old frame), and one whose thumbnail is DWM's placeholder (the mirror shows
+  nothing of it; known once it is registered, so a list that counted one is made again at once).
 
-The gain is narrow: two windows side by side over the bar with something changing behind them. Reopen it only with
-those four points fixed and a pixel comparison on real windows.
+**When the list is made again.** `Behind::cull` names the covers that touch a culled window's hidden part, with the
+frame each hid it with, and the hidden parts. A location event makes a new list only when the moved window is one of
+those covers and its frame changed, or it is no longer opaque; any other window moving moves one thumbnail, as before.
+A move or size loop of a cover makes one list at its start (it is not a cover while the loop runs) and one at its end.
+Before, every move of any opaque window in the list made a new list as soon as anything was culled.
+
+**Measured** (`capture::spike::cull`, own windows on the secondary monitor, never activated):
+
+| What | Without the cull | With it |
+|---|---|---|
+| `A` repaints every 16 ms under frameless `B` and `C` overlapping by 20 px: thumbnails | 3 | 2 |
+| the same: mirror frames a second | 37.5 to 40 | 0 |
+| the same: region bytes that differ (80000) | | 0 |
+| framed windows (`WS_OVERLAPPEDWINDOW`), overlapping by 24 px, 3 regions (below the corners, just under the corner squares, C's corner over B): bytes that differ (48000, 1600, 64) | | 0, 0, 0 |
+| framed windows, frames touching, region on the seam (48000) and at the seam's corners (480): `A` | | kept; dropping it by hand would change 480 and 160 bytes |
+| one framed window, region on its frame edge (4800), and one pixel inside it | | kept (without the border rule: culled, 240 bytes differ) and culled, 0 differ |
+
+Drag of a window (100 steps of 1 px, the tracker driven with its location events, `stats.rebuilds` and `busy_ns`):
+
+| Drag | Before (rule: any opaque window of the list, once something is culled) | After |
+|---|---|---|
+| `D`, in the list by its shadow, hides nothing | 100 new lists, 57 ms busy | 0 new lists, 100 thumbnail moves, 5 to 7 ms |
+| `B`, hides `A`, moved by program | 100 new lists, 62 ms | 100 new lists, 34 to 75 ms (each step may uncover `A`) |
+| `B` in a move loop | 100 new lists, 62 ms | 2 new lists, 100 thumbnail moves, 8 ms |
+
+DPI: the secondary monitor is at 100 %; 150 % could not be set without changing the owner's display scale, so the
+scaling of corner and border is covered by unit tests only (`windows_set::tests`, `fidelity::tests`).
+
+**Residual risks.**
+
+- A window that draws transparent pixels into a plain surface (no layered style, no region, no backdrop) counts as
+  opaque. A window with its frame extended over the whole client area (`DwmExtendFrameIntoClientArea`) or with blur
+  behind (`DwmEnableBlurBehindWindow`) cannot be told from an opaque one: DWM has no getter. The Mica backdrops count
+  as opaque (they sample the wallpaper, not the windows below); not compared against the screen.
+- The border is assumed to be at most `ceil(dpi / 96)` px; measured at 96 DPI only.
+- One frame: a cover moved by a program (`SetWindowPos`, no move or size loop) is seen by its location event, after DWM
+  drew it at the new place, so what it uncovers shows one frame late. The same for a cover that turns translucent
+  without moving: a style change sends no event; it is seen at the next location or structural event.
+- The gain stays narrow: covers that overlap, or one that covers alone, over a bar or the dock, with something that
+  repaints behind them. Windows snapped side by side only touch, and the bars' app-bar strip is outside the work area.
 
 ### 7.4 Single-window cull: visible frame and rounded corners
 
@@ -219,6 +267,8 @@ it with a smaller frame), and `windows_set::hides_region` then decides with `fid
 - any other window must also leave the region out of a corner square at each frame corner: 16 px at 96 DPI, scaled by
   the larger of the window's DPI and its monitor's (`corner_size`), at most half the frame's shorter side.
 
+The border ring (7.3) is judged here too: a non-maximised window covers a region only inside its frame less
+`border_size`; found by the pixel comparison of the union cull (a region on a frame's edge showed 240 differing bytes).
 It culls less than before, never more. A maximised window's frame is the work area, which never covers the bar's app-bar strip, so the case that
 culls is fullscreen (frame = monitor). The monitor is the region's, read once per rebuild, and a frame that does not
 cover the region is rejected before any other OS call. Tests:

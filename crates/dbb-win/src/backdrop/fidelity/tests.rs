@@ -277,3 +277,25 @@ fn a_frame_without_area_covers_nothing() {
     // A frame smaller than two corners cuts them down to half its shorter side.
     assert!(!frame_covers(r(0, 0, 20, 20), false, 16, &r(0, 0, 20, 20)));
 }
+
+#[test]
+fn the_border_is_a_pixel_at_96_dpi_and_scales_up() {
+    assert_eq!(border_size(96), 1);
+    assert_eq!(border_size(0), 1, "unknown DPI counts as 96");
+    assert_eq!(border_size(97), 2);
+    assert_eq!(border_size(144), 2);
+    assert_eq!(border_size(192), 2);
+    assert_eq!(border_size(193), 3);
+    let frame = r(100, 100, 500, 400);
+    // The region stays out of the ring: one pixel in from every edge is fine, on the edge is not.
+    assert!(inside_border(&frame, 1, &r(101, 101, 499, 399)));
+    assert!(!inside_border(&frame, 1, &r(100, 150, 200, 200)));
+    assert!(!inside_border(&frame, 1, &r(150, 100, 200, 200)));
+    assert!(!inside_border(&frame, 1, &r(150, 150, 500, 200)));
+    assert!(!inside_border(&frame, 1, &r(150, 150, 200, 400)));
+    assert!(inside_border(&frame, 0, &frame));
+    assert!(
+        inside_border(&frame, -3, &frame),
+        "a negative border counts as none"
+    );
+}

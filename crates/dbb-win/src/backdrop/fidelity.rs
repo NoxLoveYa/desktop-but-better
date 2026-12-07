@@ -26,6 +26,10 @@ use windows::Win32::{
 use super::geometry::Rect;
 use crate::window::{is_cloaked, is_visible};
 
+mod cover;
+
+pub use cover::{cull_covered, CullTrace, Opaque};
+
 /// What the fidelity rule looks at in a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowFacts {
@@ -189,6 +193,24 @@ pub fn corner_size(dpi: u32) -> i32 {
     (CORNER_AT_96 as i64 * dpi as i64 / 96) as i32
 }
 
+/// The thickness of the border DWM draws on the edge of a window's frame at `dpi`: 1 px at 96 DPI, scaled up and rounded
+/// up (a `dpi` of 0 counts as 96). The border is translucent: measured on build 26300 with two rounded windows side by
+/// side, a mirror pixel on it is the border's grey at alpha 111 of 255 over what is below, so what is below shows. A
+/// maximised or fullscreen window has none.
+pub fn border_size(dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { 96 } else { dpi.min(1 << 14) };
+    ((i64::from(dpi) + 95) / 96) as i32
+}
+
+/// True when `visible` is inside `frame` and stays out of its `border` ring (the translucent edge, [`border_size`]).
+pub fn inside_border(frame: &Rect, border: i32, visible: &Rect) -> bool {
+    let b = border.max(0);
+    frame.left + b <= visible.left
+        && frame.top + b <= visible.top
+        && frame.right - b >= visible.right
+        && frame.bottom - b >= visible.bottom
+}
+
 /// True when a window with visible frame `frame` hides the whole of `visible`. The frame (`DWMWA_EXTENDED_FRAME_BOUNDS`)
 /// leaves out the invisible resize border `GetWindowRect` has. A `square` window (maximised or fullscreen) fills its
 /// frame; any other has rounded corners, so `visible` must also stay out of a `corner`-sized square at each corner of the
@@ -215,19 +237,28 @@ pub fn frame_covers(frame: Rect, square: bool, corner: i32, visible: &Rect) -> b
     !((in_left || in_right) && (in_top || in_bottom))
 }
 
-/// Drops every window below the highest one that covers `visible` and is opaque: what is under an
-/// opaque window cannot show in the region, and its updates (a live wallpaper, a game) would keep
-/// the mirror busy for nothing. `entries` are bottom to top. A window is a candidate only when its
-/// `rect()` covers `visible`; `opaque` then decides (the real test: the visible frame, [`frame_covers`]).
+/// The place in `entries` (bottom to top) of the highest window that covers `visible` and is opaque: everything below it
+/// is hidden. A window is a candidate only when its `rect()` covers `visible`; `opaque` then decides (the real test: the
+/// visible frame, [`frame_covers`]).
+pub fn occluder_index<E: HasRect>(
+    entries: &[E],
+    visible: &Rect,
+    opaque: impl Fn(isize) -> bool,
+) -> Option<usize> {
+    entries
+        .iter()
+        .rposition(|e| e.rect().covers(visible) && opaque(e.hwnd()))
+}
+
+/// Drops every window below the highest one that covers `visible` and is opaque ([`occluder_index`]): what is under an
+/// opaque window cannot show in the region, and its updates (a live wallpaper, a game) would keep the mirror busy for
+/// nothing. `entries` are bottom to top.
 pub fn cull_occluded<E: HasRect>(
     entries: Vec<E>,
     visible: &Rect,
     opaque: impl Fn(isize) -> bool,
 ) -> Vec<E> {
-    match entries
-        .iter()
-        .rposition(|e| e.rect().covers(visible) && opaque(e.hwnd()))
-    {
+    match occluder_index(&entries, visible, opaque) {
         Some(i) => entries.into_iter().skip(i).collect(),
         None => entries,
     }
