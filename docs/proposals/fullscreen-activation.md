@@ -1,6 +1,6 @@
 # Proposal: bringing an app to the front over a fullscreen app
 
-Status: **C chosen (owner, 2026-12-07), built in COMMIT_HASH.** The owner picked Option C below, knowing it carries the highest
+Status: **C chosen (owner, 2026-12-07), built in f7278d7.** The owner picked Option C below, knowing it carries the highest
 anti-cheat exposure and removes the rules listed in §6; the choice is final. Options A and B were not built. What was built, and
 the rules that went: `docs/window-switching.md` §2.5, §2.8, §3.3; the live check: its §6 check 12. Design agent, 2026-12-07.
 Scope: the dock click, the dock window list and the Alt+Tab switcher, when another app (often a fullscreen game) holds
