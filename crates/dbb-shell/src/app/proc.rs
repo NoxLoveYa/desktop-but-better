@@ -182,7 +182,10 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
         refraction_triggers::WM_WTSSESSION_CHANGE => {
             // Lock and unlock move the Alt+Tab hook's wish; unlock and reconnects install it again.
             let change = wp.0;
-            with_app(tag, move |a| a.on_switch_session(change));
+            with_app(tag, move |a| {
+                a.on_switch_session(change);
+                a.admin_environment_changed();
+            });
             if refraction_triggers::is_retry_event(wp.0) {
                 msgs::post_retry_refraction();
                 // The media service asks for its manager again when it had none (a channel send, no wait).

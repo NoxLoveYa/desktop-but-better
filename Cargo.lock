@@ -346,6 +346,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbb-admin-helper"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "dbb-config"
 version = "0.1.0"
 dependencies = [
@@ -368,6 +375,7 @@ dependencies = [
 name = "dbb-settings"
 version = "0.1.0"
 dependencies = [
+ "dbb-admin-helper",
  "dbb-config",
  "dbb-glass",
  "dbb-win",
@@ -386,6 +394,7 @@ dependencies = [
 name = "dbb-shell"
 version = "0.1.0"
 dependencies = [
+ "dbb-admin-helper",
  "dbb-config",
  "dbb-glass",
  "dbb-taskbar",

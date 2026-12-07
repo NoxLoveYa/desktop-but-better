@@ -19,6 +19,7 @@ members = [
     "crates/dbb",
     "crates/dbb-shell",
     "crates/dbb-settings",
+    "crates/dbb-admin-helper",
 ]
 
 [workspace.package]
@@ -31,6 +32,7 @@ publish = false
 dbb-glass = { path = "crates/dbb-glass" }
 dbb-win = { path = "crates/dbb-win" }
 dbb-taskbar = { path = "crates/dbb-taskbar" }
+dbb-admin-helper = { path = "crates/dbb-admin-helper" }
 # Phase 1 (docs/taskbar-hide-restore.md 8.2): debug and trace calls compile to nothing in release builds.
 log = { version = "0.4", features = ["release_max_level_info"] }
 # The libraries build wgpu with DX12 only (that is all DirectComposition presentation needs). Only glass-lab adds
@@ -89,6 +91,8 @@ windows = { version = "=0.62.2", features = [
     "Win32_Security_ExtensibleAuthenticationProtocol", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock",
     # dbb-win media (top bar media player: GSMTC sessions, cover streams, WIC decode through BitmapDecoder).
     "Media", "Media_Control", "Storage_Streams", "Graphics_Imaging",
+    # dbb-admin-helper (docs/window-switching.md 2.8): the named pipe, overlapped I/O, the pipe's security descriptor and SID text.
+    "Win32_System_Pipes", "Win32_System_IO", "Win32_Security_Authorization",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

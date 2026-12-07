@@ -110,6 +110,35 @@ pub fn spawn_dbb(job: DbbJob, proxy: EventLoopProxy<UserEvent>) -> std::io::Resu
         .map(|_| ())
 }
 
+/// `dbb-admin-helper.exe` next to this program (the administrator helper that ships with it).
+fn admin_helper_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe()
+        .ok()?
+        .with_file_name("dbb-admin-helper.exe");
+    exe.is_file().then_some(exe)
+}
+
+/// The administrator helper as the system has it (`apps.admin_windows`): off, on, or out of date against the one that ships
+/// with this program.
+pub fn admin_helper_status() -> dbb_admin_helper::state::Status {
+    dbb_admin_helper::setup::status(&admin_helper_exe().unwrap_or_default())
+}
+
+/// Installs (`on`) or removes the administrator helper on a worker thread: one UAC prompt, which the window never waits
+/// for; [`UserEvent::AdminHelper`] carries the result. `Err` when the thread could not start.
+pub fn spawn_admin_helper(on: bool, proxy: EventLoopProxy<UserEvent>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("dbb-admin-setup".into())
+        .spawn(move || {
+            let result = match admin_helper_exe() {
+                Some(exe) => dbb_admin_helper::setup::request(&exe, on),
+                None => Err("dbb-admin-helper.exe was not found next to dbb-settings.exe".into()),
+            };
+            let _ = proxy.send_event(UserEvent::AdminHelper(on, result));
+        })
+        .map(|_| ())
+}
+
 /// Opens a file in its default program or a folder in Explorer.
 pub fn open_path(path: &Path) -> Result<(), String> {
     let wide: Vec<u16> = path

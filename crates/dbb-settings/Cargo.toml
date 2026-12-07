@@ -17,6 +17,8 @@ path = "src/main.rs"
 [dependencies]
 # Not in [workspace.dependencies] (the root Cargo.toml is limited to the members line for this package).
 dbb-config = { path = "../dbb-config" }
+# The pure parts (status, exit-code sentences) compile on any OS; the setup request is Windows only (`apps.admin_windows`).
+dbb-admin-helper = { workspace = true }
 log = { workspace = true }
 serde_json = { workspace = true }
 

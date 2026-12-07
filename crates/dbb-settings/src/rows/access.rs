@@ -118,7 +118,7 @@ fn get_dock(s: &Settings, key: &str) -> Option<Value> {
     })
 }
 
-/// `motion.*`, `accent.*` and `switcher.*`.
+/// `motion.*`, `accent.*`, `switcher.*` and `apps.*`.
 fn get_look(s: &Settings, key: &str) -> Option<Value> {
     Some(match key {
         "motion.animations" => Value::Bool(s.motion.animations),
@@ -127,6 +127,7 @@ fn get_look(s: &Settings, key: &str) -> Option<Value> {
         "accent.highlights" => Value::Bool(s.accent.highlights),
         "switcher.enabled" => Value::Bool(s.switcher.enabled),
         "switcher.in_fullscreen" => Value::Bool(s.switcher.in_fullscreen),
+        "apps.admin_windows" => Value::Bool(s.apps.admin_windows),
         _ => return None,
     })
 }
@@ -278,7 +279,7 @@ fn set_dock(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
     }
 }
 
-/// `motion.*`, `accent.*` and `switcher.*`.
+/// `motion.*`, `accent.*`, `switcher.*` and `apps.*`.
 fn set_look(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
     match key {
         "motion.animations" => done(flag(v).map(|b| s.motion.animations = b)),
@@ -290,6 +291,7 @@ fn set_look(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "accent.highlights" => done(flag(v).map(|b| s.accent.highlights = b)),
         "switcher.enabled" => done(flag(v).map(|b| s.switcher.enabled = b)),
         "switcher.in_fullscreen" => done(flag(v).map(|b| s.switcher.in_fullscreen = b)),
+        "apps.admin_windows" => done(flag(v).map(|b| s.apps.admin_windows = b)),
         _ => None,
     }
 }

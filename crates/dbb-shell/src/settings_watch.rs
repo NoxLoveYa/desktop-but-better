@@ -47,6 +47,8 @@ pub struct Hooks {
     pub hover_previews: bool,
     /// `switcher.*`: the Alt+Tab hook is wanted or not, and stays over fullscreen apps or not.
     pub switcher: bool,
+    /// `apps.admin_windows`: the admin helper is started and connected, or dropped (`docs/window-switching.md` 2.8).
+    pub admin_windows: bool,
 }
 
 /// The [`Hooks`] for `keys` (dotted keys of `dbb_config::changed_keys`).
@@ -57,6 +59,7 @@ pub fn hooks(keys: &[String]) -> Hooks {
         bounce: keys.iter().any(|k| k == "dock.bounce"),
         hover_previews: keys.iter().any(|k| k == "dock.hover_previews"),
         switcher: keys.iter().any(|k| k.starts_with("switcher.")),
+        admin_windows: keys.iter().any(|k| k == "apps.admin_windows"),
     }
 }
 

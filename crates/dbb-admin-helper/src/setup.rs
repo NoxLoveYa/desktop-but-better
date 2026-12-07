@@ -1,0 +1,88 @@
+//! Setup, status and removal of the helper (docs/window-switching.md 2.8).
+//!
+//! The helper runs elevated through a Task Scheduler task that runs a copy in `%ProgramFiles%\desktop-but-better\`, a folder
+//! only administrators can write: a task that ran a file the user can write would give every program of the user silent
+//! admin rights. [`request`] (unelevated, from the settings window) starts the helper's own `--install` or `--uninstall`
+//! through one UAC prompt; [`elevated`] is what that elevated run does. [`status`] says whether the copy exists, is
+//! registered and is the one that ships next to the settings window.
+
+use std::path::{Path, PathBuf};
+
+use windows::{
+    core::PWSTR,
+    Win32::{
+        System::{Com::CoTaskMemFree, SystemInformation::GetSystemDirectoryW},
+        UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    },
+};
+
+use crate::{
+    names,
+    registration::Registration,
+    state::{status_from, Status},
+};
+
+mod elevated;
+mod request;
+mod xml;
+
+pub use elevated::{install, uninstall};
+pub use request::request;
+pub use xml::task_xml;
+
+fn known_folder_program_files() -> Option<PathBuf> {
+    // SAFETY: a plain call; the string it returns is freed with `CoTaskMemFree` after it is copied.
+    unsafe {
+        let p: PWSTR = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None).ok()?;
+        let path = p.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(p.0.cast()));
+        path
+    }
+}
+
+/// `%ProgramFiles%\desktop-but-better`, read from the system, not from an environment variable a program could set.
+pub fn install_dir() -> Option<PathBuf> {
+    Some(known_folder_program_files()?.join(names::INSTALL_DIR))
+}
+
+/// The installed copy of the helper.
+pub fn installed_exe() -> Option<PathBuf> {
+    Some(install_dir()?.join(names::HELPER_EXE))
+}
+
+/// The registration file in the install folder.
+pub fn registration_path() -> Option<PathBuf> {
+    Some(install_dir()?.join(names::REGISTRATION_FILE))
+}
+
+/// The registration, read from the install folder; `None` when missing or not exactly what setup writes.
+pub fn read_registration() -> Option<Registration> {
+    let text = std::fs::read_to_string(registration_path()?).ok()?;
+    Registration::parse(&text)
+}
+
+/// `%SystemRoot%\System32`, from the system (not from an environment variable).
+pub fn system_dir() -> Option<PathBuf> {
+    let mut buf = vec![0u16; 260];
+    // SAFETY: `buf` is a live buffer of the capacity passed.
+    let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    (n > 0 && n < buf.len()).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+}
+
+fn same_file_contents(a: &Path, b: &Path) -> Option<bool> {
+    let (a, b) = (std::fs::read(a).ok()?, std::fs::read(b).ok()?);
+    Some(a == b)
+}
+
+/// The helper's state for the settings window. `shipped`: the `dbb-admin-helper.exe` next to the running program.
+pub fn status(shipped: &Path) -> Status {
+    let installed = installed_exe();
+    let installed_ok = installed.as_deref().is_some_and(Path::is_file);
+    let same = installed
+        .as_deref()
+        .and_then(|i| same_file_contents(i, shipped));
+    status_from(read_registration().is_some(), installed_ok, same)
+}
+
+#[cfg(test)]
+mod tests;

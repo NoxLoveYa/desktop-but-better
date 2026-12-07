@@ -222,6 +222,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_tray();
         a.sync_media();
         a.sync_switcher();
+        a.sync_admin();
     });
     if let Some(secs) = run_secs {
         // SAFETY: our own window; a one-shot timer, killed when it fires.

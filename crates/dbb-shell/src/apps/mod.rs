@@ -15,6 +15,7 @@
 //! `Tracker::on_taskbar_created()`; after a launch call `Tracker::launched(id)`; arm a one-shot timer with
 //! `Tracker::next_timeout_ms()` after every call and run `Tracker::on_deadline()` when it fires.
 
+pub mod admin;
 pub mod click;
 pub mod focus;
 pub mod hook;

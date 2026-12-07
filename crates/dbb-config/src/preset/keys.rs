@@ -85,6 +85,8 @@ pub const LOCAL_KEYS: &[&str] = &[
     // A pasted preset must never install a keyboard hook (`docs/window-switching.md`).
     "switcher.enabled",
     "switcher.in_fullscreen",
+    // A pasted preset must never ask for an administrator helper (`docs/window-switching.md` 2.8).
+    "apps.admin_windows",
 ];
 
 /// Whether `key` is a preset key.

@@ -85,7 +85,14 @@ impl Running {
             reload_due: None,
             repaint_at: None,
             dbb_busy: false,
+            admin_busy: false,
         };
+        me.status = me.status.take().or_else(|| {
+            crate::admin::note(
+                me.model.settings.apps.admin_windows,
+                os::admin_helper_status(),
+            )
+        });
         if page == Page::Appearance {
             me.wanted.request();
             me.start_wallpaper();
@@ -193,6 +200,10 @@ impl Running {
             }
             UserEvent::Dbb(job, outcome) => {
                 self.dbb_done(job, outcome);
+                self.window.request_redraw();
+            }
+            UserEvent::AdminHelper(on, result) => {
+                self.admin_helper_done(on, result);
                 self.window.request_redraw();
             }
             UserEvent::DesktopChanged => {

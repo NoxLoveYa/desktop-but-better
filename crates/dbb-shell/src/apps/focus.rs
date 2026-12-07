@@ -9,7 +9,7 @@
 //! window list ([`dock_key`]). The dock waits for a visible Start to close before it asks (`dock::menus::activate`). The
 //! switcher's and the dock click's activation may be tried once more after it was refused (`retry`, which sends no key);
 //! a raise refused to the end brings the window to the top of the z-order without activating it (`zorder`,
-//! `Way::Raised`).
+//! `Way::Raised`). A window of an elevated program goes to the admin helper instead (`super::admin`, `Way::Delegated`).
 
 use windows::{
     core::w,
@@ -359,6 +359,22 @@ pub fn bring_to_front_keyed(
         log::debug!("activate {h:#x}: nothing to do ({:?}): {way:?}", facts.live);
         return Activated::of(way);
     };
+    // A window of an elevated program (Task Manager): Windows refuses every call of ours on it (UIPI), so the admin helper
+    // makes them (docs/window-switching.md 2.8). Every other window, and every case where the helper cannot take it, goes on.
+    let delegated = super::admin::activate(&super::admin::Activation {
+        hwnd: h,
+        foreground_to: plan.foreground_to,
+        restore: plan.restore,
+        grant: plan.grant,
+        attach: plan.attach,
+    });
+    if let Some(detail) = delegated {
+        log::debug!("activate {h:#x}: {detail} ({plan:?}, {e:?})");
+        return Activated {
+            detail,
+            ..Activated::of(Way::Delegated)
+        };
+    }
     if plan.grant {
         grant(plan.foreground_to);
         if plan.foreground_to != h {
@@ -407,6 +423,10 @@ pub fn minimize(h: Hwnd) {
 
 /// [`minimize`], saying whether the request was queued (`false`: the window is gone).
 pub fn try_minimize(h: Hwnd) -> bool {
+    // A window of an elevated program goes to the admin helper (Windows drops our own request: UIPI).
+    if super::admin::minimize(h) {
+        return true;
+    }
     // SAFETY: an asynchronous call on a handle that may be stale.
     let queued = unsafe { ShowWindowAsync(hwnd(h), SW_MINIMIZE) }.as_bool();
     if !queued {

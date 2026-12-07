@@ -47,6 +47,8 @@ pub enum UserEvent {
     DesktopChanged,
     /// `dbb.exe` finished the job it was started for.
     Dbb(DbbJob, DbbOutcome),
+    /// The elevated setup or removal of the administrator helper ended (`true`: installing).
+    AdminHelper(bool, Result<(), String>),
 }
 
 /// A slider that keeps moving is written at most this often (and once more when it is let go).
@@ -175,6 +177,8 @@ struct Running {
     repaint_at: Option<Instant>,
     /// A `dbb.exe` job runs on its worker: no second one starts until it ends.
     dbb_busy: bool,
+    /// The administrator helper's setup or removal waits for its UAC prompt: no second one starts until it ends.
+    admin_busy: bool,
 }
 
 #[cfg(test)]

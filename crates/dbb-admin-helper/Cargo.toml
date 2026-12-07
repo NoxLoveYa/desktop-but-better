@@ -1,0 +1,19 @@
+[package]
+name = "dbb-admin-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "dbb-admin-helper.exe: the opt-in elevated helper that brings windows of administrator processes to the front, minimises and restores them (docs/window-switching.md 2.8). The library holds the protocol, the pipe and the setup used by dbb-shell and dbb-settings. Windows only."
+
+[lib]
+name = "dbb_admin_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dbb-admin-helper"
+path = "src/main.rs"
+
+# Nothing but `windows`: the helper runs elevated, so it carries as little as possible.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
