@@ -39,3 +39,72 @@ fn with_no_shell_window_the_first_taskbar_whose_image_is_explorer_is_picked_neve
     assert_eq!(pick_primary(windows, None, |p| p == 99), None);
     assert_eq!(pick_primary(vec![], None, |_| true), None);
 }
+
+unsafe extern "system" fn default_proc(
+    h: HWND,
+    msg: u32,
+    wp: ::windows::Win32::Foundation::WPARAM,
+    lp: ::windows::Win32::Foundation::LPARAM,
+) -> ::windows::Win32::Foundation::LRESULT {
+    // SAFETY: default handling of a message of a window of this test.
+    unsafe { ::windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(h, msg, wp, lp) }
+}
+
+/// The tray host thread is blocked (it waits for the observer to start) and owns a `Shell_TrayWnd` window, as in production.
+/// Explorer's lookup from another thread of the process must not wait for it: reading that window's title would send
+/// `WM_GETTEXT` across threads and wait until the owner pumps messages.
+#[test]
+fn the_lookup_does_not_wait_for_a_taskbar_class_window_of_a_blocked_thread_of_ours() {
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, PeekMessageW, RegisterClassExW, UnregisterClassW, MSG,
+        PM_NOREMOVE, WNDCLASSEXW, WS_POPUP,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let class = wide(PRIMARY_CLASS);
+    // SAFETY: no arguments.
+    let inst = unsafe { ::windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }.unwrap();
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(default_proc),
+        hInstance: inst.into(),
+        lpszClassName: PCWSTR(class.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: `wc` and the class name outlive the calls; the window is destroyed and its class removed below.
+    let ours = unsafe {
+        assert_ne!(RegisterClassExW(&wc), 0);
+        CreateWindowExW(
+            Default::default(),
+            PCWSTR(class.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(inst.into()),
+            None,
+        )
+    }
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || tx.send(explorer_primary_taskbar()).unwrap());
+    // This thread does not pump: the worker is answered in time only when it never sends to our window.
+    let answered = rx.recv_timeout(Duration::from_millis(1500));
+    // One look at the queue dispatches a sent message that waits (it frees a worker that blocked, so the join below ends).
+    let mut msg = MSG::default();
+    // SAFETY: `msg` outlives the call.
+    let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE) };
+    worker.join().unwrap();
+    // SAFETY: made above by this thread.
+    unsafe {
+        let _ = DestroyWindow(ours);
+        let _ = UnregisterClassW(PCWSTR(class.as_ptr()), Some(inst.into()));
+    }
+    let found = answered.expect("the lookup waited for the window of a thread that does not pump");
+    assert_ne!(found, Some(raw(ours)), "our window is never explorer's");
+}
