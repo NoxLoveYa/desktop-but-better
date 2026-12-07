@@ -156,6 +156,118 @@ fn a_cover_that_starts_hiding_lists_what_it_hid_at_once() {
     destroy(w);
 }
 
+/// A hide of `w` that is running, with `under` the windows below it.
+fn hiding(s: &mut Scene, w: isize, under: Vec<isize>) {
+    s.tracker.animator.start(Animation {
+        hwnd: w,
+        kind: AnimKind::Hide,
+        t0: 0,
+        rect: window_rect(w).expect("a rectangle"),
+        dpi_scale: 1.0,
+        under,
+        from: None,
+        visible: None,
+        button: None,
+    });
+}
+
+fn registered(s: &Scene) -> u64 {
+    s.shared.stats.registered.load(Ordering::Relaxed)
+}
+
+#[test]
+fn a_culled_window_that_leaves_registers_nothing_above_it_again() {
+    let (a, b, w) = (at_region(), at_region(), at_region());
+    let mut s = Scene::new(&[a, b, w]);
+    let found = s.list(&[a, b, w], &[a], &[w]);
+    s.tracker.install(found, 0);
+    hiding(&mut s, w, vec![b, a]);
+    let before = registered(&s);
+    // `a` is gone (closed while culled): `w`, leaving, keeps its thumbnail and so does `b`.
+    let found = s.list(&[b, w], &[], &[]);
+    assert!(s.tracker.install(found, 0));
+    assert!(!s.tracker.dirty, "the list is not held back");
+    assert_eq!(s.tracker.set.windows().collect::<Vec<_>>(), vec![b, w]);
+    assert_eq!(registered(&s), before, "nothing was registered again");
+    for h in [a, b, w] {
+        destroy(h);
+    }
+}
+
+#[test]
+fn minimising_every_window_keeps_the_cover_that_fades_and_drops_the_culled_ones() {
+    let (a, b, w) = (at_region(), at_region(), at_region());
+    let mut s = Scene::new(&[a, b, w]);
+    let found = s.list(&[a, b, w], &[a, b], &[w]);
+    s.tracker.install(found, 0);
+    hiding(&mut s, w, vec![b, a]);
+    let before = registered(&s);
+    // Nothing is listed any more; the fading `w` is merged back.
+    let found = s.list(&[], &[], &[]);
+    assert!(s.tracker.install(found, 0));
+    assert_eq!(s.tracker.set.windows().collect::<Vec<_>>(), vec![w]);
+    assert_eq!(registered(&s), before);
+    for h in [a, b, w] {
+        destroy(h);
+    }
+}
+
+#[test]
+fn a_reorder_under_a_fading_cover_is_held_back_but_shows_what_it_uncovers() {
+    let (n, x, c) = (at_region(), at_region(), at_region());
+    let mut s = Scene::new(&[n, x, c]);
+    let found = s.list(&[n, x, c], &[n, x], &[c]);
+    s.tracker.install(found, 0);
+    assert!(s.tracker.set.is_culled(n) && s.tracker.set.is_culled(x));
+    hiding(&mut s, c, vec![x, n]);
+    let before = (s.rebuilds(), registered(&s));
+    // `c` fades, `n` came to the top: the new order would register `c` again.
+    let found = s.list(&[x, c, n], &[], &[]);
+    assert!(!s.tracker.install(found, 0));
+    assert!(s.tracker.dirty, "the list waits for the end of the fade");
+    assert_eq!((s.rebuilds(), registered(&s)), before);
+    assert_eq!(
+        s.tracker.set.windows().collect::<Vec<_>>(),
+        vec![n, x, c],
+        "the old order stays"
+    );
+    assert!(
+        !s.tracker.set.is_culled(n) && !s.tracker.set.is_culled(x),
+        "both show at once, in their old slots"
+    );
+    for h in [n, x, c] {
+        destroy(h);
+    }
+}
+
+#[test]
+fn a_culled_window_is_not_asked_for_its_size_until_it_is_shown() {
+    let a = at_region();
+    let mut s = Scene::new(&[a]);
+    let entry = |culled| WinEntry {
+        hwnd: a,
+        rect: window_rect(a).expect("a rectangle"),
+        culled,
+    };
+    let set = &mut s.tracker.set;
+    set.apply(&[entry(true)], &Posing::none());
+    // A window that was never shown has no picture: DWM gives the placeholder, which only a query finds.
+    assert!(!set.is_placeholder(a), "not asked while culled");
+    set.apply(&[entry(false)], &Posing::none());
+    assert!(set.is_placeholder(a), "asked when it stops being culled");
+    destroy(a);
+}
+
+#[test]
+fn a_resync_forgets_a_move_size_loop_that_ended_unseen() {
+    let a = at_region();
+    let mut s = Scene::new(&[a]);
+    s.tracker.sizing.insert(a);
+    s.tracker.handle(Event::Resync);
+    assert!(s.tracker.sizing.is_empty(), "no loop runs in its thread");
+    destroy(a);
+}
+
 #[test]
 fn a_cover_that_turns_out_to_have_a_placeholder_makes_a_list_again() {
     let (a, w) = (at_region(), at_region());

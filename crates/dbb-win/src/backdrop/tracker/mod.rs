@@ -42,7 +42,9 @@ use windows::Win32::{
     System::Threading::{
         GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     },
-    UI::WindowsAndMessaging::IsIconic,
+    UI::WindowsAndMessaging::{
+        GetGUIThreadInfo, GetWindowThreadProcessId, IsIconic, GUITHREADINFO,
+    },
 };
 
 pub use command::Command;
@@ -66,6 +68,20 @@ use crate::clock::{qpc_100ns, thread_cycles};
 fn is_iconic(h: isize) -> bool {
     // SAFETY: a plain call with a handle by value; a stale handle gives false.
     unsafe { IsIconic(hwnd(h)) }.as_bool()
+}
+
+/// True when window `h` is in a move or size loop now: its thread's GUI state names it (`hwndMoveSize`). A window that
+/// is gone, or a thread that cannot be asked, says no.
+fn in_move_size_loop(h: isize) -> bool {
+    // SAFETY: plain calls with a handle by value and a correctly sized out structure.
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd(h), None);
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        thread != 0 && GetGUIThreadInfo(thread, &mut info).is_ok() && info.hwndMoveSize == hwnd(h)
+    }
 }
 
 /// The WinEvent handler: owns the thumbnails.
@@ -193,9 +209,10 @@ impl ThumbTracker {
         self.rects.clear();
         self.visibles.clear();
         self.zoomed.clear();
-        // A move or size loop that is running goes on across a resync (its end is an event too): only windows that are
-        // gone are forgotten.
-        self.sizing.retain(|h| all.contains(h));
+        // A move or size loop that is running goes on across a resync (its end is an event too), if the thread of the
+        // window says so: only windows that are gone, or whose loop ended unseen, are forgotten.
+        self.sizing
+            .retain(|&h| all.contains(&h) && in_move_size_loop(h));
         for h in all {
             if !is_iconic(h) {
                 self.remember_rects(h);
@@ -259,11 +276,12 @@ impl ThumbTracker {
         // next one) makes the diff unregister it and register it again: DWM refuses a destroyed
         // window and the fade is gone. The list waits for the end of the exit animations (the
         // thumbnails keep their poses meanwhile; a window that opens or moves in that time shows
-        // when they are over).
+        // when they are over). What the cull no longer hides shows meanwhile, in its old slot.
         if self
             .set
             .would_drop_leaving(&list, |h| self.animator.is_exiting(h))
         {
+            self.set.refresh(&list, &Posing::at(&self.animator, at));
             self.dirty = true;
             self.sync_clock();
             return false;

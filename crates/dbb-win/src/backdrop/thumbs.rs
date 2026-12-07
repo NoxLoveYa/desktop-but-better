@@ -35,8 +35,11 @@ use super::{
 };
 
 mod gauge;
+mod order;
 
 pub use gauge::{readings, set_enabled, ThumbReading};
+use order::common_bottom;
+pub use order::drops_leaving;
 
 const DWM_TNP_RECTDESTINATION: u32 = 0x1;
 const DWM_TNP_RECTSOURCE: u32 = 0x2;
@@ -171,26 +174,6 @@ pub fn layout_posed(
         bottom: shown.bottom - region.y,
     };
     Some((source, dest))
-}
-
-/// How many thumbnails at the bottom of `current` (windows, bottom to top) `wanted` keeps: the
-/// longest common prefix.
-fn common_bottom(current: &[isize], wanted: &[isize]) -> usize {
-    current
-        .iter()
-        .zip(wanted)
-        .take_while(|(a, b)| a == b)
-        .count()
-}
-
-/// True when making `current` into `wanted` unregisters the thumbnail of a window `leaving` says is
-/// leaving (its exit animation runs): `apply` registers every thumbnail above the common bottom
-/// again, and the window of a close may be destroyed by then, so DWM refuses it and the fade is
-/// lost.
-pub fn drops_leaving(current: &[isize], wanted: &[isize], leaving: impl Fn(isize) -> bool) -> bool {
-    current[common_bottom(current, wanted)..]
-        .iter()
-        .any(|&h| leaving(h))
 }
 
 /// `dpi / 96` of a window (a DPI of 0, a window that is gone, counts as 96).
@@ -361,13 +344,22 @@ impl ThumbSet {
         is_placeholder(source, rect) || is_bigger_than_window(source, rect)
     }
 
-    /// Makes the registered thumbnails the list `entries` (bottom to top). The longest common
-    /// bottom part is kept (only its layout is updated); the rest is unregistered and registered
-    /// again in order, so the draw order follows the z-order. `posing` gives the poses of the
-    /// windows that are being animated. Returns how many thumbnails were (re)registered.
+    /// Makes the registered thumbnails the list `entries` (bottom to top). The windows that are not in it are
+    /// unregistered one by one first (that changes no draw order, so a window that left, a culled one included, costs
+    /// nothing above it); then the longest common bottom part of what is left is kept (only its layout is updated) and
+    /// the rest is unregistered and registered again in order, so the draw order follows the z-order. `posing` gives
+    /// the poses of the windows that are being animated. Returns how many thumbnails were (re)registered.
     pub fn apply(&mut self, entries: &[WinEntry], posing: &Posing) -> usize {
-        let current: Vec<isize> = self.windows().collect();
         let wanted: Vec<isize> = entries.iter().map(|e| e.hwnd).collect();
+        self.thumbs.retain(|t| {
+            let stays = wanted.contains(&t.src);
+            if !stays {
+                // SAFETY: the handle was registered by this set and is unregistered once.
+                let _ = unsafe { DwmUnregisterThumbnail(t.handle) };
+            }
+            stays
+        });
+        let current: Vec<isize> = self.windows().collect();
         let keep = common_bottom(&current, &wanted);
         for t in self.thumbs.drain(keep..) {
             // SAFETY: the handle was registered by this set and is unregistered once.
@@ -379,9 +371,12 @@ impl ThumbSet {
             match unsafe { DwmRegisterThumbnail(hwnd(self.dest), hwnd(e.hwnd)) } {
                 Ok(handle) => {
                     // A window found to have no content stays so until it announces itself (a
-                    // leaving window is not asked: it may be gone).
+                    // leaving window is not asked: it may be gone). A culled one is not asked either:
+                    // nothing of it shows, and the query is asked when it stops being culled.
                     let placeholder = self.placeholders.contains(&e.hwnd)
-                        || (!posing.leaving(e.hwnd) && Self::placeholder_at(handle, e.rect));
+                        || (!posing.leaving(e.hwnd)
+                            && !e.culled
+                            && Self::placeholder_at(handle, e.rect));
                     if placeholder {
                         self.placeholders.insert(e.hwnd);
                     }
@@ -407,14 +402,41 @@ impl ThumbSet {
                 Err(_) => self.refused += 1,
             }
         }
-        // Entries that were refused leave the lists different lengths; update by window. A
-        // thumbnail is told something only when the layout it results in changed.
+        self.update_layouts(entries, posing);
+        // Windows that left the list are forgotten (their handle may be reused).
+        self.placeholders
+            .retain(|h| entries.iter().any(|e| e.hwnd == *h));
+        self.publish();
+        registered
+    }
+
+    /// Lays the registered thumbnails out for `entries` without registering or unregistering any: a list that is held
+    /// back still shows a window that is not culled any more in its old slot of the draw order.
+    pub fn refresh(&mut self, entries: &[WinEntry], posing: &Posing) {
+        self.update_layouts(entries, posing);
+        self.publish();
+    }
+
+    /// Updates the thumbnails by window (a refused registration leaves the lists different lengths): rectangle, cull
+    /// flag, what a visible thumbnail is laid out with, pose. A thumbnail is told something only when the layout it
+    /// results in changed.
+    fn update_layouts(&mut self, entries: &[WinEntry], posing: &Posing) {
         for i in 0..self.thumbs.len() {
             let src = self.thumbs[i].src;
             let Some(e) = entries.iter().find(|e| e.hwnd == src) else {
                 continue;
             };
             let leaving = posing.leaving(src);
+            // It was not asked while culled: the window may have no content of its own.
+            if self.thumbs[i].culled
+                && !e.culled
+                && !leaving
+                && !self.placeholders.contains(&src)
+                && Self::placeholder_at(self.thumbs[i].handle, e.rect)
+            {
+                self.placeholders.insert(src);
+                self.thumbs[i].placeholder = true;
+            }
             let (shadows, t) = (self.shadows, &mut self.thumbs[i]);
             t.rect = e.rect;
             t.culled = e.culled;
@@ -428,11 +450,6 @@ impl ThumbSet {
             t.pose = posing.pose(src);
             self.lay_out(i);
         }
-        // Windows that left the list are forgotten (their handle may be reused).
-        self.placeholders
-            .retain(|h| entries.iter().any(|e| e.hwnd == *h));
-        self.publish();
-        registered
     }
 
     /// The poses changed (an animation tick): lays out again every thumbnail whose pose differs

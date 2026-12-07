@@ -246,8 +246,9 @@ pub fn touches(h: isize, rect: Rect, shadows: bool, clip: &Rect) -> bool {
 /// mirror. `own` are windows of ours that are never part of the backdrop (the glass, its input
 /// window, the mirror).
 ///
-/// A window whose shadow alone reaches the region is in the list. An opaque window that covers
-/// the part of the region on a monitor ends the list's bottom: nothing below it can show.
+/// A window whose shadow alone reaches the region is in the list. A window that the opaque windows above it hide
+/// (alone or together) stays in the list with [`WinEntry::culled`] set: nothing of it can
+/// show, and its thumbnail is registered hidden.
 pub fn behind(mirror: isize, region: Region, own: &[isize], rules: &Rules) -> Behind {
     let clip = region.rect();
     let all = top_level_windows();

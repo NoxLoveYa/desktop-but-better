@@ -245,9 +245,36 @@ cover fading over whatever was under the culled window. Measured (`capture::spik
 A hidden thumbnail costs DWM no mirror frame, so a culled window stays registered and uncovering it is a property
 update (`fVisible = true`), never a reorder: the list `[A, W]` stays `[A, W]` when `W` starts an exit animation and
 `A` stops being culled, so nothing is held back (`tracker::cull::tests::a_cover_that_starts_hiding_lists_what_it_hid_at_once`).
-Costs: a culled window is registered (one `DwmRegisterThumbnail` and one source-size query when it first enters the
-list), not asked for its opacity, DPI or animation flag until it is shown, and counted in `stats.thumbs`, not in
-`last_list`. A culled window starts no exit animation (`ThumbSet::info` says nothing of it).
+Costs: a culled window is registered (one `DwmRegisterThumbnail` when it first enters the list), not asked for its
+source size (the placeholder test), opacity, DPI or animation flag until it is shown (the size is asked when the flag goes
+from culled to shown), and counted in `stats.thumbs`, not in `last_list`. A culled window starts no exit animation
+(`ThumbSet::info` says nothing of it).
+
+**A culled window that leaves or is reordered.** `ThumbSet::apply` first unregisters, one by one, the thumbnails of the
+windows that are not in the new list (that changes no draw order, as the end of an exit animation does with `remove`), then
+diffs what is left against the list by the shared bottom. Before, one culled window that closed, or three that changed
+order, re-registered everything above it, and `would_drop_leaving` held the list back while a cover was fading, leaving the
+windows it had hidden hidden. Now `drops_leaving` looks at the order of what stays only, and a list that is still held back
+runs `ThumbSet::refresh` (the per-window layout of `apply`, no registration): a window that is not culled any more shows in
+its old slot until the real list goes in. Tests: `tracker::cull::tests::a_culled_window_that_leaves_registers_nothing_above_it_again`,
+`minimising_every_window_keeps_the_cover_that_fades_and_drops_the_culled_ones`,
+`a_reorder_under_a_fading_cover_is_held_back_but_shows_what_it_uncovers`; `thumbs::tests::a_rebuild_that_would_register_a_leaving_window_again_is_seen`.
+
+**Flip-model sources.** The table above is a GDI window. With `A` a wgpu window presenting a flip-model swap chain
+continuously (`capture::spike::cull::hidden::a_hidden_thumbnail_of_a_flip_model_window`, DX12, vsynced, 4 s each, secondary
+monitor; two runs, ranges):
+
+| `A` (flip model) | frames/s |
+|---|---|
+| registered and visible (no cull) | 240 to 280 |
+| not registered | 0 to 0.5 |
+| registered with `fVisible = false` | 0 to 0.5 |
+| ten registrations, all `fVisible = false` | 0 |
+| registered, no property set | 0 |
+
+A hidden flip-model thumbnail, one or ten of them, produces no more mirror frames than none: a culled window stays
+registered whatever it presents with. The CPU time of `dwm.exe` was not measured: a normal process cannot open it
+(`OpenProcess` gives access denied).
 
 **Measured** (`capture::spike::cull`, own windows on the secondary monitor, never activated):
 
@@ -274,9 +301,13 @@ four tests in one process and crashed with an access violation at the start of t
 fault (a vectored exception handler printing a backtrace) put it in `GraphicsCaptureSession::IsSupported` called through
 the `windows` crate's cached activation factory: every test runs on a thread of its own, the first test's thread ended,
 its implicit multithreaded apartment went with it, and the cached factory was dead. It was not the capture teardown
-(the old `Drop` also ran 6 single-test runs without a crash). The spike now keeps the apartment (`CoIncrementMTAUsage`);
-the four tests pass twice in a row. The product's capture threads live as long as the mirror, but a thread whose
-apartment is the last one of the process and that ends before a later thread starts a session would hit the same.
+(the old `Drop` also ran 6 single-test runs without a crash). The product is exposed to the same: no thread holds the
+multithreaded apartment for the life of the process (the audio, network, media and tab-title workers uninitialise when
+their items turn off, the `wallpaper` workers are one thread per request), and the `windows` crate asks for the apartment
+(`CoIncrementMTAUsage`) only when the first load of a factory fails with `CO_E_NOTINITIALIZED`. So `dbb_win::apartment::keep_mta_alive`
+counts one usage that is never given back: `dbb-shell` and `dbb-settings` call it at the start of `main`, and
+`capture::item_for_window` and `item_for_monitor` call it too (tools and tests). The result is logged once at info; a
+failure is a warning. The four spikes pass twice in a row.
 `CaptureSession::drop` still had a race: it removed the handler and closed the pool before taking the state lock, so a
 `FrameArrived` that was running used a closing pool; it now sets `stopped` under the lock first.
 
@@ -292,6 +323,8 @@ scaling of corner and border is covered by unit tests only (`windows_set::tests`
   one: none of them has a getter. Such a window that covers a culled window shows what is below the culled window in
   the mirror, as if the culled one were missing, until the cover moves.
 - The border is assumed to be at most `ceil(dpi / 96)` px; measured at 96 DPI only.
+- Mica and Mica Alt covers were compared in their inactive look only (the test windows are never activated): the active
+  material was not compared.
 - One frame: a cover moved by a program (`SetWindowPos`, no move or size loop) is seen by its location event, after DWM
   drew it at the new place, so what it uncovers shows one frame late. The same for a cover that turns translucent
   without moving: a style change sends no event; it is seen at the next location or structural event.

@@ -163,6 +163,8 @@ impl D3d {
 /// `IGraphicsCaptureItemInterop::CreateForMonitor`: the whole monitor, as it is shown (our own
 /// windows included).
 pub fn item_for_monitor(handle: isize) -> Result<GraphicsCaptureItem> {
+    // Tools and tests have no shell `main` that did it: the cached factory below must not outlive its apartment.
+    crate::apartment::keep_mta_alive();
     if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
         return Err(BackdropError::Unsupported("Windows.Graphics.Capture"));
     }
@@ -175,6 +177,7 @@ pub fn item_for_monitor(handle: isize) -> Result<GraphicsCaptureItem> {
 
 /// `IGraphicsCaptureItemInterop::CreateForWindow`: the window alone, as DWM renders it.
 pub fn item_for_window(hwnd: isize) -> Result<GraphicsCaptureItem> {
+    crate::apartment::keep_mta_alive();
     if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
         return Err(BackdropError::Unsupported("Windows.Graphics.Capture"));
     }

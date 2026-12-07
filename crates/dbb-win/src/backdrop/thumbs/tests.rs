@@ -74,8 +74,15 @@ fn a_rebuild_that_would_register_a_leaving_window_again_is_seen() {
     // one): the common bottom ends before the leaving window, which would be unregistered and
     // registered again.
     assert!(drops_leaving(&[1, 2, 3], &[2, 1, 3], leaving));
-    assert!(drops_leaving(&[1, 2, 3], &[1, 3], leaving));
     assert!(drops_leaving(&[1, 2, 3], &[], leaving));
+    // A window that is gone is unregistered by itself, without a change of the order above it.
+    assert!(!drops_leaving(&[1, 2, 3], &[1, 3], leaving));
+    assert!(!drops_leaving(&[1, 2, 3], &[2, 3], leaving));
+    // A window that is gone and leaving itself is still dropped.
+    assert!(drops_leaving(&[1, 2, 3], &[1, 2], leaving));
+    // The order of what is left decides.
+    assert!(drops_leaving(&[1, 2, 3], &[3, 2], leaving));
+    assert!(drops_leaving(&[9, 1, 2, 3], &[2, 1, 3], leaving));
     // Nothing leaving: any change is fine.
     assert!(!drops_leaving(&[1, 2, 3], &[2, 1], |_| false));
 }

@@ -19,7 +19,7 @@
 use std::{
     sync::{
         atomic::{AtomicU32, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -32,7 +32,7 @@ use windows::{
             BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect,
             PAINTSTRUCT,
         },
-        System::{Com::CoIncrementMTAUsage, LibraryLoader::GetModuleHandleW},
+        System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             WindowsAndMessaging::{
@@ -212,21 +212,8 @@ struct Mirror {
     session: Option<CaptureSession>,
 }
 
-/// Keeps the process's multithreaded apartment alive for the rest of the run. Every test runs on its own thread, and the
-/// `windows` crate caches the activation factory of `GraphicsCaptureSession` in a static: when the thread of the first test
-/// ends, its implicit apartment goes with it and the cached factory is dead (an access violation in the next test's
-/// `GraphicsCaptureSession::IsSupported`, found with a stack of the fault). The product's threads outlive their sessions.
-fn keep_apartment() {
-    static COOKIE: OnceLock<isize> = OnceLock::new();
-    COOKIE.get_or_init(|| {
-        // SAFETY: a plain call; the cookie is never given back, so the apartment stays.
-        unsafe { CoIncrementMTAUsage() }.map_or(0, |c| c.0 as isize)
-    });
-}
-
 impl Mirror {
     fn start(region: Region) -> Self {
-        keep_apartment();
         let dest = create_hidden_window(region).expect("mirror window");
         pump(300);
         let frames = Arc::new(Mutex::new(0u64));
