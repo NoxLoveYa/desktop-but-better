@@ -146,14 +146,14 @@ Examined, not worth doing (numbers above):
 
 The spikes ran on branch `gpu-capture` (from 0e484ab), as `#[ignore]` tests that open their own windows on the
 secondary monitor (`WS_EX_NOACTIVATE`, `SW_SHOWNOACTIVATE`, no input, nothing activated). Debug build, 240 Hz secondary
-monitor, RTX 5080. Only the fix in 7.4 is merged code; items 1, 2 and 4 changed nothing in `main`.
+monitor at 96 DPI, RTX 5080. Items 1 and 2 changed nothing in `main`; 7.3 and 7.4 are merged code.
 
 | Item | Result | In `main` |
 |---|---|---|
 | 1 Clip `rcSource` | No gain. | no |
 | 2 Cap before the gate | Costs more, not less. | no |
-| 4 Cull by a union of windows | Works on frameless popups; shelved after the audit. | no (branch `shelved/gpu-union-cull`, d758104) |
-| Single-window cull, visible frame and rounded corners | Look fix. | yes |
+| 4 Cull by a union of windows | Works; 0 differing region bytes on real rounded windows. | yes (7.3) |
+| Single-window cull, visible frame and rounded corners | Look fix. | yes (7.4) |
 
 ### 7.1 Item 1: clipped `rcSource` gives no gain
 
@@ -187,29 +187,159 @@ that arrive meanwhile coalesce in the capture's mailbox. With a cap the callback
 frame, each costs a retain and a timer check, and the owner publishes about twice as many frames: more glass draws and
 20 to 40 % more CPU. The owner's trace (20 to 26 `os-frames` a second per top bar source) is far below 60 anyway.
 
-### 7.3 Item 4: union cull, built, shelved, not merged
+### 7.3 Item 4: union cull
 
-Built on `shelved/gpu-union-cull` (d758104): after the single-window cull, a window is dropped when every pixel of its
-reach over the visible region lies inside the union of the opaque windows above it. A spike with three own windows
-(one repainting every 16 ms under two opaque frameless popups side by side, together covering the region) went from 3 to
-2 registered thumbnails, from 40 to 0 mirror frames/s, with 0 bytes of the region different.
+After the single-window cull (7.4), a window is culled when every pixel of its reach (frame and shadow) over the visible
+region lies inside the union of what the opaque windows above it hide. `fidelity/cover.rs` (`cull_covered`, pure
+geometry) does the judging; `windows_set::behind` reads the OS (`windows_set/shape.rs`) and calls it; `ThumbTracker`
+(`tracker/cull.rs`) decides when the list must be made again. A culled window is **not unregistered**: its thumbnail
+stays registered in its place of the z-order with `fVisible = false` (`WinEntry::culled`, `ThumbSet`), see "Hidden
+thumbnails" below.
 
-It is not in `main`. The audit of the branch found:
+**What a cover hides.** The rules are the single-window cull's, applied to each cover:
 
-- a panic on inverted frames;
-- a rebuild of the window list on every drag of any opaque window on a common desktop;
-- pixel identity unproven for real rounded, DPI-scaled windows, Acrylic, extended-frame and region windows;
-- one frame missing when a window is uncovered.
+- its frame is `DWMWA_EXTENDED_FRAME_BOUNDS` (`windows_set::judged_frame`); no frame, or one with no area (an inverted
+  frame from another program gave a panic in the first version), hides nothing;
+- a maximised or fullscreen window is square; any other leaves four corner squares open, 16 px at 96 DPI scaled by the
+  larger of its DPI and its monitor's (`corner_size`);
+- any other window also leaves its border ring open: the 1 px line DWM draws on the edge of the frame is translucent
+  (`border_size`, scaled like the corners). **Measured, not guessed:** two rounded windows whose frames touch, a window
+  below them, a region over the seam: 480 of 48000 region bytes differed, the two columns of the seam (a mirror pixel
+  on the border is the border's grey at alpha 111 of 255 over what is below). So windows that only touch hide nothing
+  at the seam, and the cull acts when the covers overlap by more than the border, or one covers the region alone;
+- not covers: a window that is layered or has a transparent style, one with a window region (`GetWindowRgnBox`), one
+  with the acrylic backdrop (`DWMWA_SYSTEMBACKDROP_TYPE` transient), one that animates, one in a move or size loop, one
+  that changes its zoom state (the maximise morph is still drawn at the old frame), and one whose thumbnail is DWM's
+  placeholder (the mirror shows nothing of it; known once it is registered, so a list that counted one is made again at
+  once). The Mica (`MAINWINDOW`) and Mica Alt (`TABBEDWINDOW`) backdrops count as opaque: **measured** (`framed` spike,
+  `DBB_CULL_BACKDROP=main` and `=tabbed` on window `B`, 8 regions each, one inside `B`'s title bar): 0 region
+  bytes differ from the un-culled mirror in every case, and `A` was culled where it should be. The test windows are never
+  activated, so this is Mica's inactive look; the active material is not compared. Window `B` with the acrylic type
+  (`=transient`) is kept as a non-cover (the test's expectation that `A` is culled fails, as it should);
+- the host backdrop brush (`DWMWA_USE_HOSTBACKDROPBRUSH`) is not asked: the attribute is write-only (`DwmGetWindowAttribute`
+  returns `E_INVALIDARG`), so the query the first version made never fired. It is a residual risk, below.
 
-The gain is narrow: two windows side by side over the bar with something changing behind them. Reopen it only with
-those four points fixed and a pixel comparison on real windows.
+**When the list is made again.** `Behind::cull` names the covers that touch a culled window's hidden part, with the
+frame each hid it with. A location event makes a new list when the moved window is one of those covers and its frame
+changed or it is no longer opaque (also when the cover is not registered, or no longer touches the region: a cover
+whose registration DWM refused is still a cover), or when it is a culled window itself (it may have left its hiding
+place); any other window moving moves one thumbnail, as before. A move or size loop of a cover makes one list at its
+start (it is not a cover while the loop runs) and one at its end. Before, every move of any opaque window in the list
+made a new list as soon as anything was culled. A cover moved by a program in steps (a tiling window manager) makes a
+new list at every step, each seen after DWM drew it; the list is made of cheap property updates (below), 28 to 43 ms
+for 100 steps (the drag table).
+
+**Hidden thumbnails** (`WinEntry::culled`). The first version unregistered a culled window, so when a cover started to
+close, hide or minimise, the list that had to register the window again below the cover's thumbnail was held back until
+the exit animation was over (a re-registered leaving thumbnail loses its fade): for 150 to 250 ms the mirror showed the
+cover fading over whatever was under the culled window. Measured (`capture::spike::cull::hidden`, `A` repaints every
+16 ms under `B` and `C`, 4 s each, mirror frames a second):
+
+| `A` | frames/s |
+|---|---|
+| registered and visible (no cull) | 36.5 |
+| not registered | 0 |
+| registered with `fVisible = false` | 0 |
+| registered, no property set | 0 |
+
+A hidden thumbnail costs DWM no mirror frame, so a culled window stays registered and uncovering it is a property
+update (`fVisible = true`), never a reorder: the list `[A, W]` stays `[A, W]` when `W` starts an exit animation and
+`A` stops being culled, so nothing is held back (`tracker::cull::tests::a_cover_that_starts_hiding_lists_what_it_hid_at_once`).
+Costs: a culled window is registered (one `DwmRegisterThumbnail` when it first enters the list), not asked for its
+source size (the placeholder test), opacity, DPI or animation flag until it is shown (the size is asked when the flag goes
+from culled to shown), and counted in `stats.thumbs`, not in `last_list`. A culled window starts no exit animation
+(`ThumbSet::info` says nothing of it).
+
+**A culled window that leaves or is reordered.** `ThumbSet::apply` first unregisters, one by one, the thumbnails of the
+windows that are not in the new list (that changes no draw order, as the end of an exit animation does with `remove`), then
+diffs what is left against the list by the shared bottom. Before, one culled window that closed, or three that changed
+order, re-registered everything above it, and `would_drop_leaving` held the list back while a cover was fading, leaving the
+windows it had hidden hidden. Now `drops_leaving` looks at the order of what stays only, and a list that is still held back
+runs `ThumbSet::refresh` (the per-window layout of `apply`, no registration): a window that is not culled any more shows in
+its old slot until the real list goes in. Tests: `tracker::cull::tests::a_culled_window_that_leaves_registers_nothing_above_it_again`,
+`minimising_every_window_keeps_the_cover_that_fades_and_drops_the_culled_ones`,
+`a_reorder_under_a_fading_cover_is_held_back_but_shows_what_it_uncovers`; `thumbs::tests::a_rebuild_that_would_register_a_leaving_window_again_is_seen`.
+
+**Flip-model sources.** The table above is a GDI window. With `A` a wgpu window presenting a flip-model swap chain
+continuously (`capture::spike::cull::hidden::a_hidden_thumbnail_of_a_flip_model_window`, DX12, vsynced, 4 s each, secondary
+monitor; two runs, ranges):
+
+| `A` (flip model) | frames/s |
+|---|---|
+| registered and visible (no cull) | 240 to 280 |
+| not registered | 0 to 0.5 |
+| registered with `fVisible = false` | 0 to 0.5 |
+| ten registrations, all `fVisible = false` | 0 |
+| registered, no property set | 0 |
+
+A hidden flip-model thumbnail, one or ten of them, produces no more mirror frames than none: a culled window stays
+registered whatever it presents with. The CPU time of `dwm.exe` was not measured: a normal process cannot open it
+(`OpenProcess` gives access denied).
+
+**Measured** (`capture::spike::cull`, own windows on the secondary monitor, never activated):
+
+| What | Without the cull | With it |
+|---|---|---|
+| `A` repaints every 16 ms under frameless `B` and `C` overlapping by 20 px: thumbnails shown (registered) | 3 (3) | 2 (3) |
+| the same: mirror frames a second | 37.5 to 40 | 0 |
+| the same: region bytes that differ (80000) | | 0 |
+| framed windows (`WS_OVERLAPPEDWINDOW`), overlapping by 24 px, 3 regions (below the corners, just under the corner squares, C's corner over B): bytes that differ (48000, 1600, 64) | | 0, 0, 0 |
+| framed windows, frames touching, region on the seam (48000) and at the seam's corners (480): `A` | | kept; dropping it by hand would change 480 and 160 bytes |
+| one framed window, region on its frame edge (4800), and one pixel inside it | | kept (without the border rule: culled, 240 bytes differ) and culled, 0 differ |
+| the same, region inside the title bar (6400), `B` with no backdrop, Mica or Mica Alt | | culled, 0 differ, 0 differ, 0 differ |
+
+Drag of a window (100 steps of 1 px, the tracker driven with its location events, `stats.rebuilds` and `busy_ns`):
+
+| Drag | Before (rule: any opaque window of the list, once something is culled) | After |
+|---|---|---|
+| `D`, in the list by its shadow, hides nothing | 100 new lists, 57 ms busy | 0 new lists, 100 thumbnail moves, 5 to 7 ms |
+| `B`, hides `A`, moved by program | 100 new lists, 62 ms | 100 new lists, 28 to 43 ms (each step may uncover `A`; `A` is registered hidden, so a list is property updates) |
+| `B` in a move loop | 100 new lists, 62 ms | 2 new lists, 100 thumbnail moves, 5 to 7 ms |
+
+**Running the spikes together.** `cargo test -p dbb-win --lib capture::spike::cull -- --ignored --test-threads 1` ran the
+four tests in one process and crashed with an access violation at the start of the second capture test. A stack of the
+fault (a vectored exception handler printing a backtrace) put it in `GraphicsCaptureSession::IsSupported` called through
+the `windows` crate's cached activation factory: every test runs on a thread of its own, the first test's thread ended,
+its implicit multithreaded apartment went with it, and the cached factory was dead. It was not the capture teardown
+(the old `Drop` also ran 6 single-test runs without a crash). The product is exposed to the same: no thread holds the
+multithreaded apartment for the life of the process (the audio, network, media and tab-title workers uninitialise when
+their items turn off, the `wallpaper` workers are one thread per request), and the `windows` crate asks for the apartment
+(`CoIncrementMTAUsage`) only when the first load of a factory fails with `CO_E_NOTINITIALIZED`. So `dbb_win::apartment::keep_mta_alive`
+counts one usage that is never given back: `dbb-shell` and `dbb-settings` call it at the start of `main`, and
+`capture::item_for_window` and `item_for_monitor` call it too (tools and tests). The result is logged once at info; a
+failure is a warning. The four spikes pass twice in a row.
+`CaptureSession::drop` still had a race: it removed the handler and closed the pool before taking the state lock, so a
+`FrameArrived` that was running used a closing pool; it now sets `stopped` under the lock first.
+
+DPI: the secondary monitor is at 100 %; 150 % could not be set without changing the owner's display scale, so the
+scaling of corner and border is covered by unit tests only (`windows_set::tests`, `fidelity::tests`).
+
+**Residual risks.**
+
+- A window that draws transparent pixels into a plain surface (no layered style, no region, no acrylic backdrop) counts
+  as opaque. A window with its frame extended over the whole client area (`DwmExtendFrameIntoClientArea`), with blur
+  behind (`DwmEnableBlurBehindWindow`, `SetWindowCompositionAttribute` with an accent policy) or with the host backdrop
+  brush (`DWMWA_USE_HOSTBACKDROPBRUSH`, write-only: reading it returns `E_INVALIDARG`) cannot be told from an opaque
+  one: none of them has a getter. Such a window that covers a culled window shows what is below the culled window in
+  the mirror, as if the culled one were missing, until the cover moves.
+- The border is assumed to be at most `ceil(dpi / 96)` px; measured at 96 DPI only.
+- Mica and Mica Alt covers were compared in their inactive look only (the test windows are never activated): the active
+  material was not compared.
+- One frame: a cover moved by a program (`SetWindowPos`, no move or size loop) is seen by its location event, after DWM
+  drew it at the new place, so what it uncovers shows one frame late. The same for a cover that turns translucent
+  without moving: a style change sends no event; it is seen at the next location or structural event.
+- A window manager that tiles by moving windows in steps (a program, no move loop) makes a new list at each step of a
+  cover, as the second drag row shows: it is the price of seeing the uncovering at all.
+- The gain stays narrow: covers that overlap, or one that covers alone, over a bar or the dock, with something that
+  repaints behind them. Windows snapped side by side only touch, and the bars' app-bar strip is outside the work area.
 
 ### 7.4 Single-window cull: visible frame and rounded corners
 
-Found by the same audit, in code that was already in `main`. `fidelity::cull_occluded` decided that one opaque window
-hides the whole region from `GetWindowRect`, which includes the invisible resize border (about 7 px at 96 DPI, more
-scaled) and ignores the Windows 11 rounded corners. A non-maximised window whose border or corner overlapped the
-region could cull windows that were visible there: a hole in the glass.
+Found by the same audit, in code that was already in `main`. The single-window cull (`cull_occluded`, now
+`fidelity::occluder_index`, which only finds the place) decided that one opaque window hides the whole region from
+`GetWindowRect`, which includes the invisible resize border (about 7 px at 96 DPI, more scaled) and ignores the Windows
+11 rounded corners. A non-maximised window whose border or corner overlapped the region could cull windows that were
+visible there: a hole in the glass.
 
 Now the list is still pre-filtered by `GetWindowRect` (a window whose rectangle does not cover the region cannot cover
 it with a smaller frame), and `windows_set::hides_region` then decides with `fidelity::frame_covers`:
@@ -219,6 +349,8 @@ it with a smaller frame), and `windows_set::hides_region` then decides with `fid
 - any other window must also leave the region out of a corner square at each frame corner: 16 px at 96 DPI, scaled by
   the larger of the window's DPI and its monitor's (`corner_size`), at most half the frame's shorter side.
 
+The border ring (7.3) is judged here too: a non-maximised window covers a region only inside its frame less
+`border_size`; found by the pixel comparison of the union cull (a region on a frame's edge showed 240 differing bytes).
 It culls less than before, never more. A maximised window's frame is the work area, which never covers the bar's app-bar strip, so the case that
 culls is fullscreen (frame = monitor). The monitor is the region's, read once per rebuild, and a frame that does not
 cover the region is rejected before any other OS call. Tests:

@@ -15,6 +15,8 @@
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    // No thread holds the apartment for the whole run, and a cached activation factory dies with it.
+    dbb_win::apartment::keep_mta_alive();
     dbb_settings::app::run()
 }
 

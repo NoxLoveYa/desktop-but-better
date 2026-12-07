@@ -163,6 +163,8 @@ impl D3d {
 /// `IGraphicsCaptureItemInterop::CreateForMonitor`: the whole monitor, as it is shown (our own
 /// windows included).
 pub fn item_for_monitor(handle: isize) -> Result<GraphicsCaptureItem> {
+    // Tools and tests have no shell `main` that did it: the cached factory below must not outlive its apartment.
+    crate::apartment::keep_mta_alive();
     if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
         return Err(BackdropError::Unsupported("Windows.Graphics.Capture"));
     }
@@ -175,6 +177,7 @@ pub fn item_for_monitor(handle: isize) -> Result<GraphicsCaptureItem> {
 
 /// `IGraphicsCaptureItemInterop::CreateForWindow`: the window alone, as DWM renders it.
 pub fn item_for_window(hwnd: isize) -> Result<GraphicsCaptureItem> {
+    crate::apartment::keep_mta_alive();
     if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
         return Err(BackdropError::Unsupported("Windows.Graphics.Capture"));
     }
@@ -500,12 +503,16 @@ fn on_frames(
 }
 impl Drop for CaptureSession {
     fn drop(&mut self) {
+        // First: taking the lock waits for a handler that is running to finish, and the flag keeps one that was about to
+        // start from running (it checks the flag under the same lock before it touches the pool). Only then are the
+        // handler removed and the session and the pool closed: a handler that ran on while they closed used a closing
+        // pool. The ring a later session reuses is written by that session only.
+        {
+            lock(&self._state.0).stopped = true;
+        }
         let _ = self.pool.RemoveFrameArrived(self.token);
         let _ = self.session.Close();
         let _ = self.pool.Close();
-        // A handler that was running waits for no one: taking the lock waits for it to finish, and the flag keeps one
-        // that was about to start from running. The ring a later session reuses is then written by that session only.
-        lock(&self._state.0).stopped = true;
     }
 }
 

@@ -5,6 +5,8 @@
 //! `dbb-glass` draws the glass and knows no operating system. This crate is everything around
 //! it that does:
 //!
+//! * [`apartment`]: keeps the multithreaded apartment alive for the whole run, so the activation factories the `windows`
+//!   crate caches never die with it.
 //! * [`audio`]: Core Audio for the top bar's volume item (volume, mute, output devices; event driven, no polling).
 //! * [`media`]: the top bar's media item (the system's media sessions: what plays, cover, controls; event driven).
 //! * [`network`]: the top bar's network item (connectivity, wired or Wi-Fi, signal, visible Wi-Fi networks; event driven).
@@ -45,6 +47,7 @@
 
 #![cfg(windows)]
 
+pub mod apartment;
 pub mod audio;
 pub mod backdrop;
 pub mod clock;

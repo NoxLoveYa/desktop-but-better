@@ -14,6 +14,7 @@ fn entry(hwnd: isize) -> WinEntry {
     WinEntry {
         hwnd,
         rect: rect(0, 0, 10, 10),
+        culled: false,
     }
 }
 

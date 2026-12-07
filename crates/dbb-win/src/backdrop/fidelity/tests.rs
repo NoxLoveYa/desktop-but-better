@@ -134,6 +134,12 @@ impl HasRect for Entry {
     }
 }
 
+/// The windows that stay when everything below the occluder is cut (all of them when there is none).
+fn after_cut(list: &[Entry], visible: &Rect, opaque: impl Fn(isize) -> bool) -> Vec<isize> {
+    let from = occluder_index(list, visible, |e| opaque(e.0)).unwrap_or(0);
+    list[from..].iter().map(|e| e.0).collect()
+}
+
 #[test]
 fn an_opaque_window_that_covers_the_region_culls_what_is_below() {
     let e = |h, l, t, rr, b| Entry(h, r(l, t, rr, b));
@@ -147,22 +153,15 @@ fn an_opaque_window_that_covers_the_region_culls_what_is_below() {
             e(4, 0, 0, 100, 40),
         ]
     };
-    let hwnds = |v: Vec<Entry>| v.into_iter().map(|e| e.0).collect::<Vec<_>>();
     // Everything opaque: the topmost cover (4) hides all below it.
-    assert_eq!(hwnds(cull_occluded(list(), &visible, |_| true)), vec![4]);
+    assert_eq!(after_cut(&list(), &visible, |_| true), vec![4]);
     // 4 is translucent: the next cover down (2) is the cut.
-    assert_eq!(
-        hwnds(cull_occluded(list(), &visible, |h| h != 4)),
-        vec![2, 3, 4]
-    );
+    assert_eq!(after_cut(&list(), &visible, |h| h != 4), vec![2, 3, 4]);
     // Nothing both covers and is opaque: nothing is culled.
-    assert_eq!(
-        hwnds(cull_occluded(list(), &visible, |_| false)),
-        vec![1, 2, 3, 4]
-    );
+    assert_eq!(after_cut(&list(), &visible, |_| false), vec![1, 2, 3, 4]);
     // A window that stops one pixel short does not cover.
     let short = vec![e(1, 0, 0, 99, 40), e(2, 5, 5, 20, 20)];
-    assert_eq!(hwnds(cull_occluded(short, &visible, |_| true)), vec![1, 2]);
+    assert_eq!(after_cut(&short, &visible, |_| true), vec![1, 2]);
 }
 
 #[test]
@@ -177,22 +176,21 @@ fn a_frame_based_cull_keeps_a_superset_of_the_rect_only_cull() {
             e(4, 0, 0, 100, 40),
         ]
     };
-    let hwnds = |v: Vec<Entry>| v.into_iter().map(|e| e.0).collect::<Vec<_>>();
     // Frames: the rect less a 7 px invisible border (window 2 then misses the region's top edge), rounded corners.
     let frame_of = |h: isize| {
         let b = list().into_iter().find(|x| x.0 == h).unwrap().1;
         r(b.left + 7, b.top + 7, b.right - 7, b.bottom - 7)
     };
     let by_frame = |h: isize| frame_covers(frame_of(h), false, 16, &visible);
-    let all = hwnds(cull_occluded(list(), &visible, |_| true));
-    let kept = hwnds(cull_occluded(list(), &visible, by_frame));
+    let all = after_cut(&list(), &visible, |_| true);
+    let kept = after_cut(&list(), &visible, by_frame);
     assert!(all.iter().all(|h| kept.contains(h)), "{kept:?} vs {all:?}");
     // Here no frame covers the region: nothing is culled at all.
     assert_eq!(kept, vec![1, 2, 3, 4]);
     // Frames equal to the rects, square: the same cut as the rect-only rule.
     let rect_of = |h: isize| list().into_iter().find(|x| x.0 == h).unwrap().1;
     let square = |h: isize| frame_covers(rect_of(h), true, 0, &visible);
-    assert_eq!(hwnds(cull_occluded(list(), &visible, square)), all);
+    assert_eq!(after_cut(&list(), &visible, square), all);
 }
 
 #[test]
@@ -276,4 +274,26 @@ fn a_frame_without_area_covers_nothing() {
     ));
     // A frame smaller than two corners cuts them down to half its shorter side.
     assert!(!frame_covers(r(0, 0, 20, 20), false, 16, &r(0, 0, 20, 20)));
+}
+
+#[test]
+fn the_border_is_a_pixel_at_96_dpi_and_scales_up() {
+    assert_eq!(border_size(96), 1);
+    assert_eq!(border_size(0), 1, "unknown DPI counts as 96");
+    assert_eq!(border_size(97), 2);
+    assert_eq!(border_size(144), 2);
+    assert_eq!(border_size(192), 2);
+    assert_eq!(border_size(193), 3);
+    let frame = r(100, 100, 500, 400);
+    // The region stays out of the ring: one pixel in from every edge is fine, on the edge is not.
+    assert!(inside_border(&frame, 1, &r(101, 101, 499, 399)));
+    assert!(!inside_border(&frame, 1, &r(100, 150, 200, 200)));
+    assert!(!inside_border(&frame, 1, &r(150, 100, 200, 200)));
+    assert!(!inside_border(&frame, 1, &r(150, 150, 500, 200)));
+    assert!(!inside_border(&frame, 1, &r(150, 150, 200, 400)));
+    assert!(inside_border(&frame, 0, &frame));
+    assert!(
+        inside_border(&frame, -3, &frame),
+        "a negative border counts as none"
+    );
 }

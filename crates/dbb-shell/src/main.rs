@@ -193,6 +193,8 @@ fn main() -> ExitCode {
     };
 
     dbb_win::dpi::make_dpi_aware();
+    // Before any worker: no thread holds the apartment for the whole run, and a cached activation factory dies with it.
+    dbb_win::apartment::keep_mta_alive();
     let Some(_instance) = single_instance() else {
         log::warn!("another dbb-shell is running");
         logger::flush();

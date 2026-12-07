@@ -273,21 +273,21 @@ fn a_window_that_is_gone_never_starts_an_animation() {
 }
 
 /// A window that is never shown, at `x`, `y`: its rectangle is what the tracker reads. The caller destroys it.
-fn parked(x: i32, y: i32) -> isize {
+pub(super) fn parked(x: i32, y: i32) -> isize {
     use super::super::{mirror_window::create_window, source::HideMode};
     create_window(Region { x, y, w: 50, h: 50 }, HideMode::Under)
         .expect("a window")
         .0 as isize
 }
 
-fn destroy(h: isize) {
+pub(super) fn destroy(h: isize) {
     // SAFETY: the window was made by the test, on this thread.
     let _ = unsafe {
         windows::Win32::UI::WindowsAndMessaging::DestroyWindow(super::super::fidelity::hwnd(h))
     };
 }
 
-fn send(tracker: &mut ThumbTracker, kind: Kind, hwnd: isize) {
+pub(super) fn send(tracker: &mut ThumbTracker, kind: Kind, hwnd: isize) {
     tracker.handle(Event::Window {
         kind,
         hwnd,
@@ -376,4 +376,125 @@ fn a_location_change_far_from_the_region_is_ignored_and_one_that_enters_it_is_pi
     );
     assert_eq!(ignored(), ignored_before + 1);
     destroy(far);
+}
+
+/// A plain opaque popup (no extended style) at `x`, `y`, never shown. The caller destroys it.
+fn opaque_popup(x: i32, y: i32) -> isize {
+    use windows::{
+        core::{w, PCWSTR},
+        Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_POPUP},
+    };
+    // SAFETY: a window of the system's STATIC class made on this thread.
+    unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_POPUP,
+            x,
+            y,
+            50,
+            50,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .expect("a window")
+    .0 as isize
+}
+
+pub(super) fn move_to(h: isize, x: i32, y: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    // SAFETY: our own window, moved on this thread.
+    unsafe {
+        SetWindowPos(
+            super::super::fidelity::hwnd(h),
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .expect("moved");
+}
+
+#[test]
+fn only_a_cover_with_another_frame_or_a_style_that_is_not_opaque_may_uncover() {
+    let region = Region {
+        x: 0,
+        y: 0,
+        w: 100,
+        h: 50,
+    };
+    let (mut tracker, _shared) = tracker(vec![], region);
+    let (opaque, layered) = (opaque_popup(10, 10), parked(10, 10));
+    let rect_of = |h| windows_set::window_rect(h).expect("a rectangle");
+    let frame_of = |h| frame_bounds(h).unwrap_or_else(|| rect_of(h));
+    tracker.cull = CullTrace {
+        covers: vec![(opaque, frame_of(opaque)), (layered, frame_of(layered))],
+    };
+    // A window that hid nothing never does.
+    assert!(!tracker.may_uncover(77, frame_of(opaque)));
+    // The cover is where it was, and opaque: no.
+    assert!(!tracker.may_uncover(opaque, frame_of(opaque)));
+    // It moved: yes.
+    move_to(opaque, 30, 10);
+    assert!(tracker.may_uncover(opaque, frame_of(opaque)));
+    // A cover that is layered now hides nothing for sure, wherever it is.
+    assert!(tracker.may_uncover(layered, frame_of(layered)));
+    destroy(opaque);
+    destroy(layered);
+}
+
+#[test]
+fn a_window_in_a_move_size_loop_or_changing_zoom_is_not_a_cover() {
+    let region = Region {
+        x: 0,
+        y: 0,
+        w: 100,
+        h: 50,
+    };
+    let (mut tracker, _shared) = tracker(vec![], region);
+    assert!(!tracker.not_a_cover()(5));
+    tracker.sizing.insert(5);
+    assert!(tracker.not_a_cover()(5));
+    tracker.sizing.clear();
+    // Remembered as maximised, and not any more (handle 5 is gone: `IsZoomed` says no): a restore-down in flight.
+    tracker.zoomed.insert(5);
+    assert!(tracker.not_a_cover()(5));
+}
+
+#[test]
+fn a_move_size_loop_of_a_cover_makes_a_new_list_at_its_start() {
+    let region = Region {
+        x: 0,
+        y: 0,
+        w: 100,
+        h: 50,
+    };
+    let (mut tracker, shared) = tracker(vec![], region);
+    let rebuilds = || shared.stats.rebuilds.load(Ordering::Relaxed);
+    let start = rebuilds();
+    // Nothing is culled: the loop of any window changes nothing in the list.
+    send(&mut tracker, Kind::MoveSizeStart, 5);
+    send(&mut tracker, Kind::MoveSizeEnd, 5);
+    assert_eq!(rebuilds(), start);
+    assert!(tracker.sizing.is_empty());
+    // 5 hides a culled window: its loop shows what it hid before the first step.
+    tracker.cull = CullTrace {
+        covers: vec![(5, region.rect())],
+    };
+    send(&mut tracker, Kind::MoveSizeStart, 6);
+    assert_eq!(rebuilds(), start, "6 hid nothing");
+    send(&mut tracker, Kind::MoveSizeStart, 5);
+    assert_eq!(rebuilds(), start + 1);
+    assert!(tracker.sizing.contains(&5));
+    // A new list does not count it as a cover while the loop runs.
+    assert!(tracker.not_a_cover()(5));
 }

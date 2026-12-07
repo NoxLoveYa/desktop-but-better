@@ -27,6 +27,7 @@
 
 mod animate;
 mod command;
+mod cull;
 mod events;
 pub mod exit;
 mod stats;
@@ -41,7 +42,9 @@ use windows::Win32::{
     System::Threading::{
         GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     },
-    UI::WindowsAndMessaging::{IsIconic, IsZoomed},
+    UI::WindowsAndMessaging::{
+        GetGUIThreadInfo, GetWindowThreadProcessId, IsIconic, GUITHREADINFO,
+    },
 };
 
 pub use command::Command;
@@ -53,12 +56,12 @@ use super::{
         latency::{LatencyConfig, LatencyEstimate},
         settings, Animator, Kind as AnimKind,
     },
-    fidelity::hwnd,
+    fidelity::{hwnd, CullTrace},
     geometry::Region,
     options::MirrorOptions,
     thumbs::{Posing, ThumbSet},
     win_events::Event,
-    windows_set::{self, behind, frame_bounds, Rules, WinEntry},
+    windows_set::{self, frame_bounds, is_zoomed, Behind, WinEntry},
 };
 use crate::clock::{qpc_100ns, thread_cycles};
 
@@ -67,9 +70,18 @@ fn is_iconic(h: isize) -> bool {
     unsafe { IsIconic(hwnd(h)) }.as_bool()
 }
 
-fn is_zoomed(h: isize) -> bool {
-    // SAFETY: a plain call with a handle by value; a stale handle gives false.
-    unsafe { IsZoomed(hwnd(h)) }.as_bool()
+/// True when window `h` is in a move or size loop now: its thread's GUI state names it (`hwndMoveSize`). A window that
+/// is gone, or a thread that cannot be asked, says no.
+fn in_move_size_loop(h: isize) -> bool {
+    // SAFETY: plain calls with a handle by value and a correctly sized out structure.
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd(h), None);
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        thread != 0 && GetGUIThreadInfo(thread, &mut info).is_ok() && info.hwndMoveSize == hwnd(h)
+    }
 }
 
 /// The WinEvent handler: owns the thumbnails.
@@ -93,6 +105,9 @@ pub struct ThumbTracker {
     /// Every window below the mirror at the last rebuild, bottom to top (what an exit animation
     /// goes above).
     order: Vec<isize>,
+    /// The windows that hide what the last list marked culled ([`windows_set::Behind::cull`]): a change of one of them
+    /// makes a new list, see `cull.rs`.
+    cull: CullTrace,
     /// The last window rectangle seen of every top-level window that is not minimised (the
     /// rectangle a minimise starts from, and the one a maximise or a restore-down comes from: by the
     /// time the event reaches the hook the window is already in its new place).
@@ -168,6 +183,7 @@ impl ThumbTracker {
             animator: Animator::new(frame_ms),
             seen: HashSet::new(),
             order: Vec::new(),
+            cull: CullTrace::default(),
             rects: HashMap::new(),
             visibles: HashMap::new(),
             zoomed: HashSet::new(),
@@ -193,7 +209,10 @@ impl ThumbTracker {
         self.rects.clear();
         self.visibles.clear();
         self.zoomed.clear();
-        self.sizing.clear();
+        // A move or size loop that is running goes on across a resync (its end is an event too), if the thread of the
+        // window says so: only windows that are gone, or whose loop ended unseen, are forgotten.
+        self.sizing
+            .retain(|&h| all.contains(&h) && in_move_size_loop(h));
         for h in all {
             if !is_iconic(h) {
                 self.remember_rects(h);
@@ -230,22 +249,24 @@ impl ThumbTracker {
 
     /// Makes the list of windows behind the region the one that is registered.
     pub fn rebuild(&mut self) {
+        self.rebuild_with(&mut |t| t.windows_behind());
+    }
+
+    /// [`rebuild`](Self::rebuild) with `find` making the list (a test makes its own).
+    fn rebuild_with(&mut self, find: &mut dyn FnMut(&Self) -> Behind) {
         let at = self.frame_time();
-        let animator = &self.animator;
-        let animating = |h: isize| animator.get(h).is_some();
-        let include = self
-            .options
-            .window_filter
-            .as_ref()
-            .map(|f| &**f as &dyn Fn(isize) -> bool);
-        let rules = Rules {
-            animating: &animating,
-            occlusion_cull: self.options.occlusion_cull,
-            shadows: self.options.shadows,
-            include,
-            skip_process: self.skip_process,
-        };
-        let found = behind(self.mirror, self.region(), &self.own, &rules);
+        let found = find(self);
+        // A placeholder is known only once registered. That list hid what such a cover hides; the next one does not
+        // count it (it stays in `placeholders` while listed), so this cannot repeat for the same window. A list that
+        // was held back registered nothing and its covers are not the new ones.
+        if self.install(found, at) && self.cover_is_placeholder() {
+            self.rebuild_with(find);
+        }
+    }
+
+    /// Registers the list `found` (made for a frame that shows at `at`): the part of [`rebuild`](Self::rebuild) that
+    /// does not read the OS. False when the list was held back (nothing registered).
+    fn install(&mut self, found: Behind, at: i64) -> bool {
         let mut list = found.entries;
         self.hold_zoom_rects(&mut list);
         self.begin_minimises(&list);
@@ -255,27 +276,32 @@ impl ThumbTracker {
         // next one) makes the diff unregister it and register it again: DWM refuses a destroyed
         // window and the fade is gone. The list waits for the end of the exit animations (the
         // thumbnails keep their poses meanwhile; a window that opens or moves in that time shows
-        // when they are over).
+        // when they are over). What the cull no longer hides shows meanwhile, in its old slot.
         if self
             .set
             .would_drop_leaving(&list, |h| self.animator.is_exiting(h))
         {
+            self.set.refresh(&list, &Posing::at(&self.animator, at));
             self.dirty = true;
             self.sync_clock();
-            return;
+            return false;
         }
         self.dirty = false;
+        self.cull = found.cull;
         let registered = self.set.apply(&list, &Posing::at(&self.animator, at));
         let s = &self.shared.stats;
         s.rebuilds.fetch_add(1, Ordering::Relaxed);
         s.registered.fetch_add(registered as u64, Ordering::Relaxed);
         s.thumbs.store(self.set.len(), Ordering::Relaxed);
+        // What the mirror shows: the windows the cull hides are registered, not listed.
+        list.retain(|e| !e.culled);
         *self
             .shared
             .last_list
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = list;
         self.sync_clock();
+        true
     }
 
     /// A window whose zoom state changed is announced by a location change that comes after the
@@ -307,7 +333,10 @@ impl ThumbTracker {
             .set
             .windows()
             .filter(|&h| {
-                self.animator.get(h).is_none() && !list.iter().any(|e| e.hwnd == h) && is_iconic(h)
+                self.animator.get(h).is_none()
+                    && !self.set.is_culled(h)
+                    && !list.iter().any(|e| e.hwnd == h)
+                    && is_iconic(h)
             })
             .collect();
         if !minimised.is_empty() {
@@ -410,7 +439,8 @@ impl ThumbTracker {
                 self.paused = false;
                 // Events were not looked at while paused: the handle of a window that was
                 // destroyed meanwhile must not stay in `seen` (it may be reused), and one created
-                // meanwhile must not count as new.
+                // meanwhile must not count as new. A loop may have ended meanwhile, with no event seen.
+                self.sizing.clear();
                 self.seed();
                 self.rebuild();
                 self.shared.acknowledge();

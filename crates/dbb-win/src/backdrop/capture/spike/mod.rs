@@ -49,6 +49,7 @@ use windows::{
 use super::{item_for_window, CaptureSession, D3d, SessionOptions};
 use crate::{clock::qpc_100ns, monitor::secondary_monitor};
 
+mod cull;
 mod feed;
 
 /// The timer swaps the picture while set.
