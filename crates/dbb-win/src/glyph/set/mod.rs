@@ -100,6 +100,20 @@ fn pin() -> Vec<Op> {
     ]
 }
 
+/// Two diagonal strokes.
+fn cross() -> Vec<Op> {
+    let mut ops = path(&[[6.0, 6.0], [18.0, 18.0]], HW);
+    ops.extend(path(&[[18.0, 6.0], [6.0, 18.0]], HW));
+    ops
+}
+
+/// A vertical and a horizontal stroke.
+fn plus() -> Vec<Op> {
+    let mut ops = path(&[[12.0, 5.0], [12.0, 19.0]], HW);
+    ops.extend(path(&[[5.0, 12.0], [19.0, 12.0]], HW));
+    ops
+}
+
 fn power() -> Vec<Op> {
     vec![
         Op::Add(Shape::Arc {
@@ -390,17 +404,9 @@ impl Glyph {
             Self::ChevronUp => chevron(3),
             Self::Window => window(),
             Self::Minimise => path(&[[6.0, 16.0], [18.0, 16.0]], HW),
-            Self::Close => {
-                let mut ops = path(&[[6.0, 6.0], [18.0, 18.0]], HW);
-                ops.extend(path(&[[18.0, 6.0], [6.0, 18.0]], HW));
-                ops
-            }
+            Self::Close => cross(),
             Self::Quit => power(),
-            Self::Plus => {
-                let mut ops = path(&[[12.0, 5.0], [12.0, 19.0]], HW);
-                ops.extend(path(&[[5.0, 12.0], [19.0, 12.0]], HW));
-                ops
-            }
+            Self::Plus => plus(),
             Self::Pin => pin(),
             Self::Unpin => unpin(),
             Self::Folder => folder(),
@@ -453,6 +459,14 @@ impl Glyph {
             | Self::Repeat
             | Self::RepeatOne
             | Self::MusicNote => super::media::ops(self),
+            Self::Search
+            | Self::SignOut
+            | Self::Sleep
+            | Self::UpdateRestart
+            | Self::UpdateShutDown
+            | Self::Calculator
+            | Self::File
+            | Self::ControlPanel => super::launcher::ops(self),
         }
     }
 }

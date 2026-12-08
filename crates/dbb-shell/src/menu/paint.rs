@@ -21,7 +21,7 @@ const Z_LINE: i32 = 110;
 const Z_ICON: i32 = 120;
 const Z_TEXT: i32 = 130;
 /// The image slot of the chevron (the glyph slots are below `Glyph::ALL.len()`).
-const CHEVRON_IMAGE: usize = 64;
+const CHEVRON_IMAGE: usize = Glyph::ALL.len();
 
 #[derive(Clone, Copy)]
 enum Part {

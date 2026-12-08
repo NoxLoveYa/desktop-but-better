@@ -165,7 +165,10 @@ impl Media {
                 (changed, force) = (true, true);
             }
             // Not opted in (`wants_middle`, `wants_alt_keys`): never delivered.
-            Event::MiddleDown { .. } | Event::MiddleUp { .. } | Event::AltUp => {}
+            Event::MiddleDown { .. }
+            | Event::MiddleUp { .. }
+            | Event::AltUp
+            | Event::Frame { .. } => {}
         }
         if self.sync_fade() {
             (changed, force) = (true, true);

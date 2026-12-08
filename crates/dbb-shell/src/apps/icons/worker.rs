@@ -16,7 +16,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::PostMessageW,
 };
 
-use super::{render::render, IconImage, IconKey, Notify};
+use super::{render::render, type_icon::render_type, IconImage, IconKey, Notify};
 
 pub(super) struct Job {
     pub(super) key: IconKey,
@@ -106,8 +106,11 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
             }
         };
         let px = job.key.px;
-        let image =
-            std::panic::catch_unwind(AssertUnwindSafe(|| render(&job.names, px))).unwrap_or(None);
+        let image = std::panic::catch_unwind(AssertUnwindSafe(|| match job.key.type_ext() {
+            Some(ext) => render_type(ext, px),
+            None => render(&job.names, px),
+        }))
+        .unwrap_or(None);
         let done = match settle(job, image) {
             Settled::Retry(job) => {
                 // The other icons go on meanwhile; this one is asked again when its time is due.

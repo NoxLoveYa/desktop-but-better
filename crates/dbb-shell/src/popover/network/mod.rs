@@ -434,7 +434,8 @@ impl Content for Network {
             | Event::Wheel { .. }
             | Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
-            | Event::AltUp => {}
+            | Event::AltUp
+            | Event::Frame { .. } => {}
         }
         Reply {
             redraw: changed,
