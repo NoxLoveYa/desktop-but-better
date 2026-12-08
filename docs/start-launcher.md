@@ -1247,7 +1247,7 @@ pub struct View {
   pub fn switcher::hook::set_launcher_active(on: bool);
   pub fn switcher::hook::set_launcher_panel_open(open: bool);
   pub fn switcher::hook::ack_launcher(seq: u32);
-  pub fn switcher::hook::flush_typeahead();                       // posts FLUSH to the hook thread
+  pub fn switcher::hook::flush_typeahead(seq: u32);               // posts FLUSH(seq) to the hook thread (L1 `flush(seq)`)
   pub fn switcher::hook::decode_launcher(wparam: usize, lparam: isize) -> (dbb_launcher::winkey::Cmd, u32 /* tick */);
   ```
 - **Check:** every existing switcher test passes unchanged; new: the gate truth table (switcher × launcher × fullscreen
@@ -1396,12 +1396,17 @@ pub struct View {
 
 #### L12 wiring, docs, credits (M, about 400 lines)
 
-- **Owns:** `crates/dbb-shell/src/app/{mod.rs, proc.rs, boot.rs, run.rs, popovers.rs, look.rs, shell.rs}` (as needed),
+- **Owns:** `crates/dbb-shell/src/app/{mod.rs, proc.rs, boot.rs, run.rs, popovers.rs, look.rs, shell.rs, layout.rs}` (as
+  needed; `layout.rs` for `crate::popup::set_fps_ratio(settings.motion.fps_ratio.clone())` next to the dock's
+  `set_fps_ratio`, L9),
   `crates/dbb-shell/src/msgs.rs` (+ tests), `crates/dbb-shell/src/top_bar/bars/platform.rs`, `CREDITS.md`,
   `docs/shell-design.md` (§6.4 Windows glyph row: one sentence + link), `docs/visual-design.md` (§2 Windows glyph row),
   `docs/window-switching.md` (§3.3: the hook is shared, one paragraph).
 - **Inputs:** everything above; the APIs of L10, L11, L15.
-- **Work:** `TranslateMessage` scoped to `popup::wants_text` (§8.4); `WM_APP_LAUNCHER` (ack, then `Launcher::toggle` on
+- **Work:** `TranslateMessage` scoped to `popup::wants_text` (§8.4); `popup::set_fps_ratio` on every settings apply;
+  the popup input windows' `WM_FRAME = WM_APP + 0x50` (L9) noted in the `msgs` block comment; the L9 dead-code items
+  (`IconKey::for_type`, `IconCache::get_type`, `popup::wants_text`, `popup::set_fps_ratio`) all reach a caller;
+  `WM_APP_LAUNCHER` (ack, then `Launcher::toggle` on
   the cursor's monitor) and `WM_APP_LAUNCHER_DATA` (`on_data`) dispatch, both listed in `msgs::APP_MESSAGES`; settings
   apply → `Launcher::apply_settings` and `set_launcher_active`; foreground and fullscreen handlers and lock/unlock feed
   `active`; resume → `Launcher::on_resume`; the app's deadline includes `Launcher::deadline`; start of the apps thread
