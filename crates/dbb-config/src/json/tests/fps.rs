@@ -12,16 +12,17 @@ fn motion(json: &str) -> Parsed {
 }
 
 #[test]
-fn a_file_without_the_key_has_no_limit_and_no_warning() {
+fn a_file_without_the_key_gets_half_and_no_warning() {
     let p = parse(r#"{"motion": {"speed": 1.5}}"#).unwrap();
     assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     assert_eq!(p.settings.motion.fps_ratio, FpsRatio::default());
+    assert_eq!(p.settings.motion.fps_ratio.get(D1), 0.5);
 }
 
 #[test]
 fn the_default_is_written_as_the_star_object() {
     let v = to_value(&Settings::default());
-    assert_eq!(v["motion"]["fps_ratio"], json!({"*": 1.0}));
+    assert_eq!(v["motion"]["fps_ratio"], json!({"*": 0.5}));
 }
 
 #[test]
@@ -74,7 +75,7 @@ fn bad_kinds_are_dropped_with_a_warning() {
     let p = motion(r#"{"\\\\.\\DISPLAY1": "half", "\\\\.\\DISPLAY2": 0.5, "*": null}"#);
     let f = &p.settings.motion.fps_ratio;
     assert_eq!(f.get(D2), 0.5);
-    assert_eq!((f.get(D1), f.default), (1.0, 1.0));
+    assert_eq!((f.get(D1), f.default), (0.5, 0.5));
     assert_eq!(p.warnings.len(), 2, "{:?}", p.warnings);
     for bad in ["true", r#""half""#, "[]", "null"] {
         let p = motion(bad);
@@ -99,12 +100,12 @@ fn the_ratios_survive_a_round_trip() {
 fn an_edit_is_one_changed_key_and_the_object_is_one_value() {
     let old = Settings::default();
     let mut new = old.clone();
-    new.motion.fps_ratio.set(D1, 0.5);
+    new.motion.fps_ratio.set(D1, 0.75);
     assert_eq!(changed_keys(&old, &new), ["motion.fps_ratio"]);
     let mut root = Obj::new();
     apply_changes(&mut root, &old, &new, &[]);
     assert_eq!(
         Value::Object(root),
-        json!({"motion": {"fps_ratio": {"*": 1.0, "\\\\.\\DISPLAY1": 0.5}}})
+        json!({"motion": {"fps_ratio": {"*": 0.5, "\\\\.\\DISPLAY1": 0.75}}})
     );
 }

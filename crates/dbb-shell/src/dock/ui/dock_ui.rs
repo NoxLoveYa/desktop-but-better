@@ -460,7 +460,8 @@ impl DockUi {
                     .iter()
                     .find(|m| m.device == b.device)
                     .map_or(0, |m| m.refresh_hz);
-                v.limit.set(ratio.get(&b.device), hz);
+                v.limit
+                    .set(dbb_config::effective_ratio(ratio.get(&b.device), hz), hz);
                 v.on_frame(sh, b, monitors, frame);
             }
         });

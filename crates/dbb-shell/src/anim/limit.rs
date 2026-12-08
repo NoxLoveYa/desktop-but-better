@@ -92,6 +92,8 @@ impl FrameLimit {
 }
 
 #[cfg(test)]
+mod magnify_tests;
+#[cfg(test)]
 mod slide_tests;
 #[cfg(test)]
 mod tests;

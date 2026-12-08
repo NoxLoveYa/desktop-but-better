@@ -27,7 +27,7 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("clock.date_format", json!("ddd d MMM")),
         ("motion.animations", json!(true)),
         ("motion.speed", json!(1.0)),
-        ("motion.fps_ratio", json!({"*": 1.0})),
+        ("motion.fps_ratio", json!({"*": 0.5})),
         ("accent.color", json!("default")),
         ("accent.highlights", json!(false)),
         ("switcher.enabled", json!(false)),

@@ -18,7 +18,7 @@ no behaviour. What it adds: the `DBB_TRACE` GPU lines, `Scene::pass_sizes`, one 
   2. *Animation frames* (the "doubling"): a dock animation ticks at the compositor rate, about 270 a second on the
      owner's 279 Hz display (`dbb_win::frame_clock`: "DWM composed about 270 frames/s on a 240 Hz-class display"), and
      every tick is a draw, a submit, a present and a DWM frame. The 60 fps cap (`FPS_CAP`) applies to backdrop frames
-     only. This is the one big lever and also the one that changes what the animation is; it is the owner's call (item 6).
+     only. This was the one big lever; done 2026-12-08: each animation window now draws at most half its monitor's refresh rate by default (`motion.fps_ratio`, floor 60 fps, `visual-design.md` 1).
 - DWM (5.4 to 6.8 % of the 3D engine for everything on the PC) cannot be split by owner from this session's data:
   nothing could be toggled on the owner's live desktop (section 4).
 

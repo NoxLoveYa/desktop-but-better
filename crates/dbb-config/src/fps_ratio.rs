@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use crate::range;
 
 /// `motion.fps_ratio`: for each monitor (keyed by its device name, `\\.\DISPLAY1`, as every per-monitor value of the
-/// shell) the share of its refresh rate that the animations may draw: 0.25 to 1.0. 1.0 is no limit. In the file it is an
-/// object (`"\\\\.\\DISPLAY1": 0.5`, and `"*"` for the monitors that are not listed); a single number is read as the value
+/// shell) the share of its refresh rate that the animations may draw: 0.25 to 1.0, default 0.5 (half; never below
+/// [`MIN_FPS`] frames a second, see [`target_fps`]). 1.0 is no limit. In the file it is an object (`"\\\\.\\DISPLAY1": 0.5`, and `"*"` for the monitors that are not listed); a single number is read as the value
 /// of every monitor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FpsRatio {
@@ -47,11 +47,26 @@ pub fn refresh_or_assumed(hz: u32) -> u32 {
     }
 }
 
-/// The frames per second a ratio allows on a display of `refresh_hz`: `None` for no limit (ratio 1 or more, or a refresh
-/// rate of 0, a monitor that is gone). A caller whose display does not report its rate passes
+/// The animations never draw fewer frames a second than this, whatever the ratio (a 60 Hz monitor is never limited).
+pub const MIN_FPS: f64 = 60.0;
+
+/// The frames per second a ratio allows on a display of `refresh_hz`: `ratio x refresh rate`, but never below
+/// [`MIN_FPS`]. `None` for no limit: ratio 1 or more, a refresh rate of 0 (a monitor that is gone), or a floor that
+/// reaches the refresh rate itself (60 Hz and below). A caller whose display does not report its rate passes
 /// [`refresh_or_assumed`] first, so the limit is the same everywhere.
 pub fn target_fps(ratio: f32, refresh_hz: u32) -> Option<f64> {
-    (ratio < 1.0 && refresh_hz > 0).then(|| f64::from(ratio) * f64::from(refresh_hz))
+    if ratio >= 1.0 || refresh_hz == 0 {
+        return None;
+    }
+    let hz = f64::from(refresh_hz);
+    let fps = (f64::from(ratio) * hz).max(MIN_FPS);
+    (fps < hz).then_some(fps)
+}
+
+/// The ratio the frame limit uses on a display of `refresh_hz`: [`target_fps`] as a share of the refresh rate, 1 (no
+/// limit) when there is none.
+pub fn effective_ratio(ratio: f32, refresh_hz: u32) -> f32 {
+    target_fps(ratio, refresh_hz).map_or(1.0, |fps| (fps / f64::from(refresh_hz)) as f32)
 }
 
 impl FpsRatio {

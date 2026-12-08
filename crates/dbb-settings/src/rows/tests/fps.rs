@@ -9,9 +9,9 @@ use crate::model::{Edit, Model};
 const D1: &str = r"\\.\DISPLAY1";
 const D2: &str = r"\\.\DISPLAY2";
 
-fn half_on_d1() -> FpsRatio {
+fn three_quarters_on_d1() -> FpsRatio {
     let mut r = FpsRatio::default();
-    r.set(D1, 0.5);
+    r.set(D1, 0.75);
     r
 }
 
@@ -23,10 +23,10 @@ fn the_key_has_no_row_and_reads_the_ratios() {
         get(&s, "motion.fps_ratio"),
         Some(Value::Ratios(FpsRatio::default()))
     );
-    s.motion.fps_ratio = half_on_d1();
+    s.motion.fps_ratio = three_quarters_on_d1();
     assert_eq!(
         get(&s, "motion.fps_ratio"),
-        Some(Value::Ratios(half_on_d1()))
+        Some(Value::Ratios(three_quarters_on_d1()))
     );
 }
 
@@ -37,9 +37,9 @@ fn set_stores_the_ratios_and_changes_only_that_key() {
     assert!(set(
         &mut s,
         "motion.fps_ratio",
-        &Value::Ratios(half_on_d1())
+        &Value::Ratios(three_quarters_on_d1())
     ));
-    assert_eq!(s.motion.fps_ratio.get(D1), 0.5);
+    assert_eq!(s.motion.fps_ratio.get(D1), 0.75);
     assert_eq!(changed_keys(&base, &s), ["motion.fps_ratio"]);
 }
 
@@ -68,16 +68,16 @@ fn set_clamps_every_ratio_and_refuses_another_kind_of_value() {
 #[test]
 fn a_slider_move_queues_one_edit_and_the_same_value_again_queues_nothing() {
     let mut m = Model::default();
-    assert!(m.change("motion.fps_ratio", Value::Ratios(half_on_d1())));
+    assert!(m.change("motion.fps_ratio", Value::Ratios(three_quarters_on_d1())));
     assert!(
-        !m.change("motion.fps_ratio", Value::Ratios(half_on_d1())),
+        !m.change("motion.fps_ratio", Value::Ratios(three_quarters_on_d1())),
         "the slider re-reports the same value every frame"
     );
     assert_eq!(
         m.queue.take(),
         [Edit {
             key: "motion.fps_ratio",
-            value: Value::Ratios(half_on_d1())
+            value: Value::Ratios(three_quarters_on_d1())
         }]
     );
 }

@@ -17,12 +17,17 @@ fn the_slider_runs_from_25_to_100_percent_in_steps_of_5() {
 #[test]
 fn the_value_text_shows_the_resulting_frames_per_second() {
     assert_eq!(value_text(0.5, 279), "50 % \u{b7} 140 fps of 279 Hz");
-    assert_eq!(value_text(0.25, 60), "25 % \u{b7} 15 fps of 60 Hz");
+    assert_eq!(
+        value_text(0.25, 60),
+        "25 % \u{b7} 60 fps of 60 Hz",
+        "never below 60 fps"
+    );
+    assert_eq!(value_text(0.25, 144), "25 % \u{b7} 60 fps of 144 Hz");
     assert_eq!(value_text(0.75, 144), "75 % \u{b7} 108 fps of 144 Hz");
     assert_eq!(value_text(1.0, 279), "100 % \u{b7} 279 fps of 279 Hz");
     assert_eq!(
         value_text(0.5, 0),
-        "50 % \u{b7} 30 fps of 60 Hz (assumed)",
+        "50 % \u{b7} 60 fps of 60 Hz (assumed)",
         "no rate: 60 Hz, as the shell assumes"
     );
     assert_eq!(value_text(1.0, 0), "100 % \u{b7} 60 fps of 60 Hz (assumed)");
@@ -63,15 +68,15 @@ fn monitors_are_listed_by_number() {
 fn a_slider_move_changes_one_monitor_and_keeps_the_others() {
     let mut now = FpsRatio::default();
     now.set(r"\\.\DISPLAY9", 0.3); // a monitor that is not connected
-    let next = with_percent(&now, r"\\.\DISPLAY1", 50.0);
-    assert_eq!(next.get(r"\\.\DISPLAY1"), 0.5);
+    let next = with_percent(&now, r"\\.\DISPLAY1", 75.0);
+    assert_eq!(next.get(r"\\.\DISPLAY1"), 0.75);
     assert_eq!(
         next.get(r"\\.\DISPLAY9"),
         0.3,
         "an absent monitor keeps its value"
     );
-    // Back to 100 %: the entry goes, the file stays small.
-    let back = with_percent(&next, r"\\.\DISPLAY1", 100.0);
+    // Back to the default (50 %): the entry goes, the file stays small.
+    let back = with_percent(&next, r"\\.\DISPLAY1", 50.0);
     assert!(!back.monitors.contains_key(r"\\.\DISPLAY1"));
 }
 

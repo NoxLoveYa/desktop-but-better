@@ -24,6 +24,7 @@
 
 mod dock_hide;
 mod dock_ui;
+mod frame;
 mod hide;
 mod icons;
 mod pointer;

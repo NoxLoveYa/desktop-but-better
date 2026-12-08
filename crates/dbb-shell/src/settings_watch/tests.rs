@@ -299,7 +299,7 @@ fn each_p3b_key_is_a_key_of_the_file() {
         ("motion.animations", |s| s.motion.animations = false),
         ("motion.speed", |s| s.motion.speed = 2.0),
         ("motion.fps_ratio", |s| {
-            s.motion.fps_ratio.set("\\\\.\\DISPLAY1", 0.5)
+            s.motion.fps_ratio.set("\\\\.\\DISPLAY1", 0.75)
         }),
         ("accent.color", |s| s.accent.color = AccentColor::System),
         ("accent.highlights", |s| s.accent.highlights = true),

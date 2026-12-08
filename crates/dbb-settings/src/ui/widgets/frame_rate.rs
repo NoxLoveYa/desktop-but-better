@@ -27,7 +27,7 @@ pub fn fps_card(
     card(ui, pal, "Animation frame rate", |ui| {
         let intro = RowSpec::new(
             "Limit the frames the animations draw",
-            "The dock and the top bar animations draw at most this share of each monitor's refresh rate. They keep their timing and draw fewer frames, which costs the GPU and Windows' compositor less.",
+            "The dock and the top bar animations draw at most this share of each monitor's refresh rate (half by default, never below 60 frames a second). They keep their timing and draw fewer frames, which costs the GPU and Windows' compositor less.",
             0.0,
         )
         .enabled(enabled);

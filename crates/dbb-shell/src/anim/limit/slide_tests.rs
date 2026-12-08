@@ -13,7 +13,7 @@ const BOUNCE: AnimId = AnimId(2);
 const P279: i64 = 35_842;
 
 #[derive(Default)]
-struct Clock(Cell<i32>);
+pub(super) struct Clock(pub(super) Cell<i32>);
 
 impl ClockControl for &Clock {
     fn acquire(&self) {

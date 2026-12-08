@@ -18,7 +18,10 @@ mod store;
 
 pub use accent::AccentColor;
 pub use choices::*;
-pub use fps_ratio::{clamp_ratio, refresh_or_assumed, target_fps, FpsRatio, ASSUMED_REFRESH_HZ};
+pub use fps_ratio::{
+    clamp_ratio, effective_ratio, refresh_or_assumed, target_fps, FpsRatio, ASSUMED_REFRESH_HZ,
+    MIN_FPS,
+};
 
 /// Keys whose object is one value: its own keys are device names (`\\.\DISPLAY1`, with dots), not settings keys. Walks
 /// that flatten the settings into dotted leaves (`json::diff`, `preset::tree`) stop at these.
@@ -93,8 +96,8 @@ pub mod range {
     pub const DOCK_MAGNIFY_SPREAD: Num = Num::new(1.5, 4.0, 2.5);
     /// Speed of the dock and menu animations (`motion.speed`).
     pub const MOTION_SPEED: Num = Num::new(0.5, 2.0, 1.0);
-    /// Share of a monitor's refresh rate the animations may draw (`motion.fps_ratio`, per monitor); 1 is no limit.
-    pub const MOTION_FPS_RATIO: Num = Num::new(0.25, 1.0, 1.0);
+    /// Share of a monitor's refresh rate the animations may draw (`motion.fps_ratio`, per monitor); 1 is no limit, the default is half.
+    pub const MOTION_FPS_RATIO: Num = Num::new(0.25, 1.0, 0.5);
 }
 
 /// The longest `clock.date_format`, in characters.
