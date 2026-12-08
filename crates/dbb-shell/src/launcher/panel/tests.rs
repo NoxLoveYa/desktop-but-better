@@ -1,10 +1,30 @@
 //! What the content decides, through the `popup::Content` the host sees.
 
+use std::cell::Cell;
+
 use dbb_launcher::intent::Intent;
 
-use super::link::{self, Work};
+use super::link::{self, Data, Work};
+use super::sync_with;
 use super::testutil::{calls, Fixture, Spec};
+use crate::launcher::testutil::{enabled, Harness};
 use crate::popup::{CloseReason, Content, Event};
+
+thread_local! {
+    static TOLD: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How the popup is told in a test: counted.
+fn told() {
+    TOLD.set(TOLD.get() + 1);
+}
+
+/// What `open` does to the link, and a panel for it.
+fn opened(h: &Harness) -> Fixture {
+    link::baseline(Data::of(&h.launcher));
+    link::set_open(true);
+    Fixture::new(Spec::default())
+}
 
 #[test]
 fn the_window_plan_is_the_same_for_every_query_of_one_open() {
@@ -127,6 +147,55 @@ fn the_caret_rectangle_is_in_screen_pixels_inside_the_field() {
     assert!(caret.left >= field.left && caret.right <= field.right);
     assert!(caret.top >= field.top && caret.bottom <= field.bottom);
     let _ = f.panel.plan();
+}
+
+#[test]
+fn a_paste_that_arrives_is_passed_on_by_the_sync_and_typed() {
+    let mut h = Harness::new(&enabled());
+    let mut f = opened(&h);
+    sync_with(&mut h.launcher, told);
+    assert_eq!(TOLD.get(), 0, "nothing changed: the popup is not woken");
+    // The worker of Ctrl+V leaves its text and wakes the app: the sync must reach the popup, with no data change.
+    link::paste_slot().finish(Some("hello".to_owned()));
+    sync_with(&mut h.launcher, told);
+    assert_eq!(TOLD.get(), 1);
+    f.panel.external_changed();
+    assert_eq!(f.panel.session.view().query, "hello");
+    sync_with(&mut h.launcher, told);
+    assert_eq!(TOLD.get(), 1, "taken once: no second wake");
+}
+
+#[test]
+fn a_paste_that_arrives_after_the_close_is_not_typed_at_the_next_open() {
+    let mut h = Harness::new(&enabled());
+    let mut first = opened(&h);
+    let worker = link::paste_slot();
+    first.panel.closed(CloseReason::Dismissed);
+    worker.finish(Some("late".to_owned()));
+    sync_with(&mut h.launcher, told);
+    assert_eq!(TOLD.get(), 0, "no panel is open: nobody is woken");
+    let mut second = opened(&h);
+    sync_with(&mut h.launcher, told);
+    assert_eq!(TOLD.get(), 0, "the new open has no paste");
+    second.panel.external_changed();
+    assert_eq!(second.panel.session.view().query, "");
+}
+
+#[test]
+fn what_the_closed_panel_left_runs_before_a_reopen_so_the_new_open_stays_open() {
+    let mut h = Harness::new(&enabled());
+    h.launcher.panel_opened();
+    let mut first = opened(&h);
+    first.panel.closed(CloseReason::Dismissed);
+    // `open` first runs what is left, then opens: the old `Closed` ran against the old open.
+    sync_with(&mut h.launcher, told);
+    assert!(!h.launcher.open);
+    h.launcher.panel_opened();
+    let _second = opened(&h);
+    // The app's turn for the messages of the old close finds nothing left.
+    sync_with(&mut h.launcher, told);
+    assert!(h.launcher.open, "the reopened panel is still open");
+    assert!(link::is_open());
 }
 
 #[test]

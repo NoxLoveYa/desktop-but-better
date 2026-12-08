@@ -218,7 +218,7 @@ fn ctrl_v_reads_the_clipboard_on_a_worker_and_the_text_arrives_later() {
     f.panel.on_event(Event::KeyRepeat(0x56));
     assert_eq!(calls(|c| c.paste), 1, "once, not for the repeats");
     assert_eq!(f.panel.session.view().query, "", "nothing is typed yet");
-    *link::paste_slot().lock().unwrap() = Some("hello world".to_owned());
+    link::paste_slot().finish(Some("hello world".to_owned()));
     let r = f.panel.on_external();
     assert!(r.redraw);
     assert_eq!(f.panel.session.view().query, "hello world");
@@ -350,6 +350,115 @@ fn a_tile_dragged_over_another_drops_as_a_move_and_esc_cancels_it() {
         vec![Work::Intents(vec![Intent::MovePin { from: 0, to: 2 }])]
     );
     assert_eq!(f.panel.session.view().tiles[2].name, "a");
+}
+
+fn down(f: &mut Fixture, at: (i32, i32)) {
+    f.panel.on_event(Event::MouseDown {
+        x: at.0,
+        y: at.1,
+        primary: true,
+    });
+}
+
+fn up(f: &mut Fixture, at: (i32, i32)) -> Reply {
+    f.panel.on_event(Event::MouseUp {
+        x: at.0,
+        y: at.1,
+        primary: true,
+    })
+}
+
+fn move_to(f: &mut Fixture, at: (i32, i32)) {
+    f.panel.on_event(Event::MouseMove { x: at.0, y: at.1 });
+}
+
+#[test]
+fn a_tile_dragged_and_dropped_on_its_own_place_is_not_opened() {
+    let mut f = Fixture::new(Spec {
+        pins: vec![tile("a"), tile("b")],
+        ..Spec::default()
+    });
+    let from = centre(f.panel.geo.tile_rect(0).unwrap());
+    down(&mut f, from);
+    move_to(&mut f, (from.0 + 30, from.1));
+    assert!(f.panel.drag.dragging());
+    move_to(&mut f, from);
+    let r = up(&mut f, from);
+    assert!(!r.close && r.redraw, "the lifted tile is put down");
+    assert!(link::take_work().is_empty(), "no move and no open");
+    assert!(!f.panel.gives_foreground());
+    // A plain click on the same tile still opens it.
+    click(&mut f, from);
+    assert!(
+        matches!(&link::take_work()[..], [Work::Intents(i)] if matches!(i.last(), Some(Intent::Open { .. })))
+    );
+}
+
+#[test]
+fn new_pins_end_a_drag_and_its_release_moves_nothing() {
+    let mut f = Fixture::new(Spec {
+        pins: vec![tile("a"), tile("b"), tile("c")],
+        ..Spec::default()
+    });
+    let from = centre(f.panel.geo.tile_rect(0).unwrap());
+    let to = centre(f.panel.geo.tile_rect(2).unwrap());
+    down(&mut f, from);
+    move_to(&mut f, (from.0 + 30, from.1));
+    move_to(&mut f, to);
+    assert!(f.panel.drag.dragging());
+    let mut d = f.panel.applied.clone();
+    d.pins = vec![tile("a"), tile("b"), tile("c"), tile("d")];
+    link::baseline(f.panel.applied.clone());
+    assert!(link::publish(d));
+    assert!(f.panel.on_external().redraw);
+    assert!(!f.panel.drag.dragging() && f.panel.pressed.is_none());
+    up(&mut f, to);
+    assert!(
+        link::take_work().is_empty(),
+        "the drag of the old list is over"
+    );
+}
+
+#[test]
+fn only_a_session_call_that_takes_the_clock_moves_last_clock() {
+    let mut f = Fixture::new(Spec::default());
+    f.at(5);
+    typed_all(&mut f, "a");
+    assert_eq!(f.panel.last_clock, 5);
+    // A press on a control, the pointer moving and a caret blink call no clocked session method.
+    f.at(900);
+    let power = centre(f.panel.geo.footer_rect(FooterItem::Power));
+    down(&mut f, power);
+    assert!(f.panel.pressed.is_some());
+    assert_eq!(f.panel.last_clock, 5);
+    // A key does take it.
+    press(&mut f, VK_LEFT);
+    assert_eq!(f.panel.last_clock, 900);
+}
+
+#[test]
+fn a_press_below_the_shorter_glass_closes_with_the_close_motion() {
+    let mut f = Fixture::new(Spec {
+        animate: true,
+        ..Spec::default()
+    });
+    let (glass, max) = (f.panel.geo.glass(), f.panel.geo.max_glass());
+    let below = (centre(glass).0, (glass.bottom + max.bottom) / 2);
+    let r = f.panel.on_event(Event::MouseDown {
+        x: below.0,
+        y: below.1,
+        primary: true,
+    });
+    assert!(!r.close && r.redraw, "the 90 ms motion runs first");
+    assert!(f.panel.motion.closing());
+    // Without a motion the same press closes at once.
+    let mut g = Fixture::new(Spec::default());
+    let r = g.panel.on_event(Event::MouseDown {
+        x: below.0,
+        y: below.1,
+        primary: true,
+    });
+    assert!(r.close);
 }
 
 #[test]

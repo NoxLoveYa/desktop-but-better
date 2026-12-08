@@ -52,7 +52,6 @@ enum State {
 struct Slide {
     tile: usize,
     from: usize,
-    to: usize,
     /// Set by the first tick of the clock after the slide began.
     start: Option<i64>,
 }
@@ -171,7 +170,6 @@ impl Drag {
             self.slides.push(Slide {
                 tile,
                 from: a,
-                to: b,
                 start: None,
             });
         }

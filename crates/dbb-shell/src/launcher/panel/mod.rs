@@ -19,10 +19,12 @@
 //!
 //! # How the app uses it (`Launcher`'s forwarding methods)
 //!
-//! * `open` / `toggle` build the session, `panel_opened`, and call `popup::open`; `toggle` closes an open panel.
+//! * `open` / `toggle` run what the last panel left (`sync`), build the session, `panel_opened`, and call `popup::open`;
+//!   `toggle` closes an open panel.
 //! * The panel is a popup content, so it never calls the launcher from its window procedure. It leaves its work in the
 //!   [`link`] and posts `WM_APP_LAUNCHER_DATA`; the app's handler of that message calls `Launcher::on_data`, then
-//!   `Launcher::sync_panel` (runs the work in order, hands the newest data to the open panel), then `take_requests`.
+//!   `Launcher::sync_panel` (runs the work in order, hands the newest data and a waiting paste to the open panel), then
+//!   `take_requests`.
 //! * Opening an item: the panel allows the foreground (`apps::launch::allow_foreground`, on the UI thread) and closes with
 //!   `gives_foreground() == true`; its intents run on the app's next turn, where the launch thread starts them.
 
@@ -72,9 +74,28 @@ pub(super) fn open(
     at: Option<Rect>,
     seq: Option<u32>,
 ) -> Result<(), String> {
+    let opened = open_now(l, ctx, settings, at, seq);
+    // No panel took the keys the hook held back for it: they go to the window they were meant for.
+    if let (Err(_), Some(seq)) = (&opened, seq) {
+        crate::switcher::hook::flush_typeahead(seq);
+    }
+    opened
+}
+
+/// [`open`] without the type-ahead's end: the panel's own `foreground_result` flushes it when it shows.
+fn open_now(
+    l: &mut Launcher,
+    ctx: &popup::Context<'_>,
+    settings: &Settings,
+    at: Option<Rect>,
+    seq: Option<u32>,
+) -> Result<(), String> {
     if link::is_open() {
         return Ok(());
     }
+    // What the panel before this open left (its `Closed` among it) runs first, as it ran in its own open: when it
+    // waits for the app's turn it would run after `panel_opened` below, and close the panel this open is making.
+    sync(l);
     let (x, y) = start::point(at, cursor);
     let (work, dpi) = screen::work_area_at(x, y).ok_or("the monitor is unknown")?;
     let work = RectI::new(work.left, work.top, work.right, work.bottom);
@@ -136,10 +157,19 @@ pub(super) fn close(l: &mut Launcher) {
 /// work the panel left, in order; the requests it gave back wait in `Launcher::take_requests`. An open panel is handed
 /// the launcher's data when it differs from what it has.
 pub(super) fn sync(l: &mut Launcher) {
+    sync_with(l, popup::content_changed);
+}
+
+/// [`sync`] with the way the popup is told (`notify`: `popup::content_changed`, which reaches `external_changed`). The
+/// open panel is told when the launcher's data differs from what it has or a paste of this open waits.
+fn sync_with(l: &mut Launcher, notify: fn()) {
     let work = link::take_work();
     let requests = link::drain(l, work);
     l.requests.extend(requests);
-    if link::is_open() && link::publish(Data::of(l)) {
-        popup::content_changed();
+    if link::is_open() {
+        let data = link::publish(Data::of(l));
+        if link::paste_ready() || data {
+            notify();
+        }
     }
 }

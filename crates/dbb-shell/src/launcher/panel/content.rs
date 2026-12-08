@@ -184,15 +184,16 @@ impl Panel {
         let pose = self.motion.pose();
         let max = self.geo.max_glass();
         let shift = [glass.x - max.left as f32, glass.y - max.top as f32];
-        if std::mem::take(&mut self.first_paint) {
-            // §8.2.2 rules 2 and 3, once per open: blur and region at the maximum, scheme held after the hand-over.
-            s.bounds(Some(glass));
-            s.hold_scheme(true);
-        }
         s.glass(
             glass_now(self.geo.glass(), max, shift, pose),
             px(layout::RADIUS, self.dpi) as f32 * pose.scale,
         );
+        if std::mem::take(&mut self.first_paint) {
+            // §8.2.2 rules 2 and 3, once per open: blur and region at the maximum, scheme held after the hand-over.
+            // After the first glass: the window has no piece 0 to pin before it.
+            s.bounds(Some(glass));
+            s.hold_scheme(true);
+        }
         let places = self
             .drag
             .places(self.session.view().tiles.len(), &|i| self.geo.tile_rect(i));
@@ -219,6 +220,12 @@ impl Panel {
             folders: &self.folders,
         };
         self.painter.paint(s, &mut *self.icons, &cx);
+    }
+
+    /// The image slot a glyph at `size` px was drawn with.
+    #[cfg(test)]
+    pub(super) fn glyph_image(&self, glyph: dbb_win::glyph::Glyph, size: u32) -> Option<usize> {
+        self.painter.glyph_image(glyph, size)
     }
 
     /// The data the session was given changed: the folder paths follow.

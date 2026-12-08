@@ -136,11 +136,14 @@ pub(super) fn take_work() -> Vec<Work> {
     with(|l| std::mem::take(&mut l.work))
 }
 
-/// What the panel was built from: later data is only passed on when it differs.
+/// What the panel was built from: later data is only passed on when it differs. A new open also gets a paste slot of
+/// its own: a paste still on its way from the open before (or one that arrived after its close) fills the old slot,
+/// which nobody reads, and is never typed into this open.
 pub(super) fn baseline(data: Data) {
     with(|l| {
         l.inbox = None;
         l.given = Some(data);
+        l.paste = PasteSlot::default();
     });
 }
 
@@ -160,16 +163,19 @@ pub(super) fn take_data() -> Option<Data> {
     with(|l| l.inbox.take())
 }
 
-/// The slot the paste worker fills.
+/// The slot the paste worker of this open fills.
 pub(super) fn paste_slot() -> PasteSlot {
     with(|l| Arc::clone(&l.paste))
 }
 
 /// The text the paste worker left, if it did.
 pub(super) fn take_paste() -> Option<String> {
-    let slot = paste_slot();
-    let mut text = slot.lock().ok()?;
-    text.take()
+    paste_slot().take()
+}
+
+/// A paste of this open is waiting for the panel.
+pub(super) fn paste_ready() -> bool {
+    paste_slot().has_text()
 }
 
 #[cfg(test)]

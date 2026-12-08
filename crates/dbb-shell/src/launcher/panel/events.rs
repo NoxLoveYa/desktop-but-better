@@ -50,14 +50,8 @@ impl Panel {
         }
     }
 
-    /// The clock for a call that takes one: the session counts its timer from it.
-    fn clocked(&mut self) -> u64 {
-        self.last_clock = self.now();
-        self.last_clock
-    }
-
     fn key(&mut self, vk: u32, repeat: bool) -> Reply {
-        let now = self.clocked();
+        let now = self.now();
         let (ctrl, shift) = ((self.ports.ctrl_down)(), (self.ports.shift_down)());
         self.touch(now);
         // Esc first ends a drag in progress, and the pin order stays.
@@ -75,14 +69,17 @@ impl Panel {
             }
             return self.settle(Outcome::default());
         }
+        // Only a call that takes the clock moves `last_clock`: `settle` restarts the session's timer from it.
+        self.last_clock = now;
         let o = self.session.key(vk, ctrl, shift, repeat, now);
         self.settle(o)
     }
 
     /// Typed or pasted text.
     pub(super) fn typed(&mut self, text: &str) -> Reply {
-        let now = self.clocked();
+        let now = self.now();
         self.touch(now);
+        self.last_clock = now;
         let o = self.session.text(text, &self.ports.decompose, now);
         self.settle(o)
     }
@@ -113,12 +110,14 @@ impl Panel {
     }
 
     fn mouse_down(&mut self, x: i32, y: i32, primary: bool) -> Reply {
-        let now = self.clocked();
+        let now = self.now();
         self.touch(now);
-        // The window is the maximum glass: a press below a shorter glass is still outside it.
+        // The window is the maximum glass: a press below a shorter glass is still outside it. It closes as Esc does,
+        // with the close motion.
         if self.outside(x, y) {
             return Reply {
-                close: true,
+                redraw: true,
+                close: self.begin_close(),
                 ..Reply::IDLE
             };
         }
@@ -129,6 +128,7 @@ impl Panel {
             return Reply::IDLE;
         };
         if !primary {
+            self.last_clock = now;
             let o = self.session.click(focus, true, now);
             return self.settle(o);
         }
@@ -156,6 +156,7 @@ impl Panel {
             }
             None => {
                 let at = self.geo.hit(x, y).unwrap_or(Focus::Field);
+                self.last_clock = now;
                 let o = self.session.click(at, false, now);
                 self.settle(o)
             }
@@ -167,16 +168,25 @@ impl Panel {
             return Reply::IDLE;
         }
         let was = self.pressed.take();
+        // Read before `release` ends it: a tile dropped on its own place was dragged, so it is never a click.
+        let dragged = self.drag.dragging();
         if let Some((from, to)) = self.drag.release() {
             let o = self.session.move_pin(from, to);
             return self.settle(Outcome { redraw: true, ..o });
         }
-        let now = self.clocked();
+        if dragged {
+            return Reply {
+                redraw: true,
+                ..Reply::IDLE
+            };
+        }
         let o = match was {
             Some(Press::Menu(i)) if self.geo.menu_hit(x, y) == Some(i) => {
                 self.session.menu_click(i)
             }
             Some(Press::Control(f)) if self.geo.hit(x, y) == Some(f) => {
+                let now = self.now();
+                self.last_clock = now;
                 self.session.click(f, false, now)
             }
             Some(_) => Outcome {
@@ -249,8 +259,9 @@ impl Panel {
     pub(super) fn on_external(&mut self) -> Reply {
         let mut o = Outcome::default();
         if let Some(text) = link::take_paste() {
-            let now = self.clocked();
+            let now = self.now();
             self.touch(now);
+            self.last_clock = now;
             o = merge(o, self.session.text(&text, &self.ports.decompose, now));
         }
         if let Some(data) = link::take_data() {
@@ -267,7 +278,10 @@ impl Panel {
             o = merge(o, self.session.set_catalog(Arc::clone(&data.catalog)));
         }
         if old.pins != data.pins {
+            // A drag or a press holds tile numbers of the old list: it ends, and its release does nothing.
+            let held = self.drag.cancel() | self.pressed.take().is_some();
             o = merge(o, self.session.set_pins(data.pins.clone()));
+            o.redraw |= held;
         }
         if old.recent != data.recent {
             o = merge(o, self.session.set_recent(data.recent.clone()));

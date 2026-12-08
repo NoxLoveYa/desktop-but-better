@@ -109,7 +109,26 @@ fn a_rebuilt_catalog_counts_as_a_change() {
 #[test]
 fn the_paste_slot_hands_its_text_over_once() {
     assert_eq!(take_paste(), None);
-    *paste_slot().lock().unwrap() = Some("hello".to_owned());
+    paste_slot().finish(Some("hello".to_owned()));
+    assert!(paste_ready());
     assert_eq!(take_paste().as_deref(), Some("hello"));
+    assert!(!paste_ready());
+    assert_eq!(take_paste(), None);
+}
+
+#[test]
+fn a_new_open_never_sees_the_paste_of_an_open_before() {
+    let d = data(Vec::new(), facts());
+    baseline(d.clone());
+    // The worker of the first open holds its slot while the panel closes and opens again.
+    let worker = paste_slot();
+    worker.finish(Some("late".to_owned()));
+    baseline(d);
+    assert!(!paste_ready(), "the slot was cleared at the open");
+    worker.finish(Some("later".to_owned()));
+    assert!(
+        !paste_ready(),
+        "and the old worker fills a slot nobody reads"
+    );
     assert_eq!(take_paste(), None);
 }

@@ -204,8 +204,11 @@ impl Surface for Rec {
         self.glass.push(rect);
     }
 
+    /// As the real `Content` does: there is no piece to pin until a glass has been set.
     fn bounds(&mut self, bounds: Option<RectF>) {
-        self.bounds.push(bounds);
+        if !self.glass.is_empty() {
+            self.bounds.push(bounds);
+        }
     }
 
     fn hold_scheme(&mut self, hold: bool) {

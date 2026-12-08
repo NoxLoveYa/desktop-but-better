@@ -13,10 +13,6 @@ fn type_in(f: &mut Fixture, text: &str) {
     }
 }
 
-fn glyph_slot(g: Glyph) -> usize {
-    Glyph::ALL.iter().position(|x| *x == g).unwrap()
-}
-
 #[test]
 fn the_glass_is_pinned_at_the_maximum_and_the_scheme_held_once_per_open() {
     let mut f = Fixture::new(Spec::default());
@@ -33,6 +29,22 @@ fn the_glass_is_pinned_at_the_maximum_and_the_scheme_held_once_per_open() {
     );
     assert_eq!(rec.holds, vec![true], "hold_scheme(true), once");
     assert_eq!(rec.glass.len(), 3, "the glass is set on every paint");
+}
+
+#[test]
+fn a_cold_open_pins_the_blur_once_the_first_glass_exists() {
+    // The window has no piece 0 before the first `glass` call, so a pin asked for before it does nothing.
+    let mut f = Fixture::new(Spec::default());
+    let max = f.glass_in_window();
+    let mut rec = Rec::default();
+    f.paint(&mut rec);
+    assert_eq!(
+        rec.bounds,
+        vec![Some(max)],
+        "pinned on the very first paint"
+    );
+    assert_eq!(rec.holds, vec![true]);
+    assert_eq!(rec.glass.len(), 1);
 }
 
 #[test]
@@ -207,6 +219,57 @@ fn a_menu_replaces_the_list_and_its_items_are_drawn() {
 }
 
 #[test]
+fn a_menu_clears_the_hint_the_list_below_it_showed() {
+    // No pins: the hint shows, and the Power item of the footer has a menu.
+    let mut f = Fixture::new(Spec::default());
+    let mut rec = Rec::default();
+    f.paint(&mut rec);
+    assert!(rec.images.contains_key(&(I_TEXT + T_HINT)));
+    let r = f
+        .panel
+        .geo
+        .footer_rect(dbb_launcher::view::FooterItem::Power);
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    f.panel.on_event(Event::MouseDown {
+        x,
+        y,
+        primary: false,
+    });
+    assert!(f.panel.session.view().menu.is_some());
+    f.paint(&mut rec);
+    assert!(
+        !rec.images.contains_key(&(I_TEXT + T_HINT)) && !rec.quads.contains_key(&(Q_TEXT + T_HINT)),
+        "the hint is not drawn under the menu"
+    );
+}
+
+#[test]
+fn one_glyph_in_two_sizes_has_an_image_for_each_size() {
+    // The tile grid draws the window glyph at 32 px, the app rows below the top hit at 24 px: each quad shows an image
+    // of its own size.
+    let mut f = Fixture::new(Spec {
+        pins: vec![tile("a")],
+        ..Spec::default()
+    });
+    let mut rec = Rec::default();
+    f.paint(&mut rec);
+    let tile_quad = rec.quads[&Q_TILE_ICON];
+    type_in(&mut f, "e");
+    f.paint(&mut rec);
+    let row_quad = rec.quads[&(Q_ROW_ICON + 1)];
+    assert_ne!(row_quad.rect.w, tile_quad.rect.w, "two sizes");
+    for quad in [tile_quad, row_quad] {
+        let slot = quad.image.expect("a glyph image");
+        assert_eq!(
+            rec.images[&slot],
+            [quad.rect.w.round() as u32; 2],
+            "the image is as big as the quad"
+        );
+    }
+    assert_ne!(tile_quad.image, row_quad.image, "two sizes, two slots");
+}
+
+#[test]
 fn file_rows_show_the_folder_glyph_for_a_folder_and_the_file_glyph_otherwise() {
     let mut f = Fixture::new(Spec::default());
     let mut data = f.panel.applied.clone();
@@ -219,14 +282,12 @@ fn file_rows_show_the_folder_glyph_for_a_folder_and_the_file_glyph_otherwise() {
     f.panel.on_external();
     let mut rec = Rec::default();
     f.paint(&mut rec);
-    assert_eq!(
-        rec.quads[&Q_ROW_ICON].image,
-        Some(glyph_slot(Glyph::Folder))
-    );
-    assert_eq!(
-        rec.quads[&(Q_ROW_ICON + 1)].image,
-        Some(glyph_slot(Glyph::File))
-    );
+    let (folder, file) = (rec.quads[&Q_ROW_ICON], rec.quads[&(Q_ROW_ICON + 1)]);
+    let size = folder.rect.w.round() as u32;
+    assert!(folder.image.is_some());
+    assert_eq!(folder.image, f.panel.glyph_image(Glyph::Folder, size));
+    assert_eq!(file.image, f.panel.glyph_image(Glyph::File, size));
+    assert_ne!(folder.image, file.image);
 }
 
 #[test]

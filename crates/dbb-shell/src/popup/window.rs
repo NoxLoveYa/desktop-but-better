@@ -283,9 +283,10 @@ fn key_message(from: isize, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT>
         // Never into menu mode, whichever way the key message reached `DefWindowProc` (Alt, F10, Alt+Space).
         return Some(LRESULT(0));
     }
-    if let Some(keyed) = key_event(msg, wp.0 as u32, takes_alt_keys(from)) {
+    let text = wants_text(from);
+    if let Some(keyed) = key_event(msg, wp.0 as u32, takes_alt_keys(from), text) {
         if let Keyed::Event(event) = keyed {
-            let event = with_repeat(event, lp.0, wants_text(from));
+            let event = with_repeat(event, lp.0, text);
             dispatch_from(from, Raw::Event(event));
         }
         return Some(LRESULT(0));

@@ -12,6 +12,7 @@ const VK_MENU: u32 = 0x12;
 const VK_LMENU: u32 = 0xA4;
 const VK_RMENU: u32 = 0xA5;
 const VK_F4: u32 = 0x73;
+const VK_F10: u32 = 0x79;
 
 impl Event {
     /// A button went down (left, right or middle).
@@ -120,13 +121,18 @@ pub(super) fn with_repeat(event: Event, lp: isize, text: bool) -> Event {
     }
 }
 
-/// The key message `msg` with the virtual key `vk`. `alt_keys`: the content asked for [`super::Content::wants_alt_keys`].
-/// `None`: the message is not the host's (it goes to `DefWindowProc`, which is what Alt+F4 needs: it stays a close
-/// request even for a content that takes the Alt keys).
-pub(super) fn key_event(msg: u32, vk: u32, alt_keys: bool) -> Option<Keyed> {
+/// The key message `msg` with the virtual key `vk`. `alt_keys`: the content asked for [`super::Content::wants_alt_keys`];
+/// `text`: it asked for [`super::Content::wants_text`], and so hears F10 (Shift+F10 is its context menu key, and F10 is
+/// always a system key). `None`: the message is not the host's (it goes to `DefWindowProc`, which is what Alt+F4 needs:
+/// it stays a close request even for a content that takes the Alt keys).
+pub(super) fn key_event(msg: u32, vk: u32, alt_keys: bool, text: bool) -> Option<Keyed> {
     match msg {
         WM_KEYDOWN => Some(Keyed::Event(Event::Key(vk))),
         WM_SYSKEYDOWN if alt_keys && vk != VK_F4 => Some(Keyed::Event(Event::Key(vk))),
+        // Neither F10 message reaches `DefWindowProc`, which would start the menu mode (`SC_KEYMENU`) and so refuse
+        // every later `SetForegroundWindow`. Every other system key of a text popup goes to it as before.
+        WM_SYSKEYDOWN if text && vk == VK_F10 => Some(Keyed::Event(Event::Key(vk))),
+        WM_SYSKEYUP if text && vk == VK_F10 => Some(Keyed::Swallow),
         WM_KEYUP | WM_SYSKEYUP if alt_keys && is_alt(vk) => Some(Keyed::Event(Event::AltUp)),
         WM_SYSKEYUP | WM_SYSCHAR if alt_keys => Some(Keyed::Swallow),
         _ => None,

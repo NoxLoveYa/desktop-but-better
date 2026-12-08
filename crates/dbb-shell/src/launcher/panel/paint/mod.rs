@@ -54,7 +54,8 @@ pub(super) const Q_TILE_ICON: usize = 64;
 /// Quad slots from here are the text quads (`Q_TEXT + text id`).
 pub(super) const Q_TEXT: usize = 128;
 
-// Image slots: the glyphs first (one per `Glyph`), then the icons by place, then the texts.
+// Image slots: the glyphs first (one per glyph and pixel size, in the order they are first drawn), then the icons by
+// place, then the texts.
 pub(super) const I_ROW_ICON: usize = 100;
 pub(super) const I_TILE_ICON: usize = 160;
 pub(super) const I_TEXT: usize = 256;
@@ -182,9 +183,8 @@ struct Painted {
 }
 
 pub(in crate::launcher::panel) struct Painter {
-    glyphs: HashMap<(Glyph, u32), Vec<u8>>,
-    /// Glyph images already given to the window.
-    uploaded: HashSet<usize>,
+    /// The image slot (below `I_ROW_ICON`) a glyph at a pixel size was given to the window in.
+    glyph_images: HashMap<(Glyph, u32), usize>,
     texts: Texts,
     painted: Painted,
 }
@@ -192,11 +192,16 @@ pub(in crate::launcher::panel) struct Painter {
 impl Painter {
     pub(in crate::launcher::panel) fn new(texts: Texts) -> Self {
         Self {
-            glyphs: HashMap::new(),
-            uploaded: HashSet::new(),
+            glyph_images: HashMap::new(),
             texts,
             painted: Painted::default(),
         }
+    }
+
+    /// The image slot of `glyph` at `size` px, once it was drawn.
+    #[cfg(test)]
+    pub(in crate::launcher::panel) fn glyph_image(&self, glyph: Glyph, size: u32) -> Option<usize> {
+        self.glyph_images.get(&(glyph, size)).copied()
     }
 
     /// Puts the whole panel into `s`.
@@ -209,6 +214,7 @@ impl Painter {
         self.plate(s, cx);
         self.field(s, cx);
         let (rows, headers, tiles, menu) = if let Some(menu) = &cx.view.menu {
+            self.clear_text(s, T_HINT);
             (0, 0, 0, self.menu(s, menu, cx))
         } else {
             let headers = self.headers(s, cx);
@@ -316,19 +322,26 @@ impl Painter {
         cx: &Cx,
     ) {
         let size = at.w.round().max(1.0) as u32;
-        let image = Glyph::ALL.iter().position(|x| *x == g).unwrap_or(0);
-        if self.uploaded.insert(image) {
-            let rgba = self.glyphs.entry((g, size)).or_insert_with(|| {
-                glyph::rasterize(g, size)
+        let image = match self.glyph_images.get(&(g, size)) {
+            Some(image) => *image,
+            None => {
+                // One image slot for each (glyph, size): the same glyph at two sizes never shares a raster.
+                let image = self.glyph_images.len();
+                let Some(rgba) = glyph::rasterize(g, size)
                     .map(|i| i.rgba)
-                    .unwrap_or_default()
-            });
-            if rgba.is_empty() {
-                self.uploaded.remove(&image);
-                return;
+                    .filter(|rgba| !rgba.is_empty())
+                else {
+                    return;
+                };
+                if image >= I_ROW_ICON {
+                    log::warn!("launcher: no image slot left for a glyph");
+                    return;
+                }
+                s.image(image, &rgba, [size, size], Alpha::Straight);
+                self.glyph_images.insert((g, size), image);
+                image
             }
-            s.image(image, rgba, [size, size], Alpha::Straight);
-        }
+        };
         s.quad(
             slot,
             QuadSpec {
