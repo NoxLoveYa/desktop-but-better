@@ -1,7 +1,7 @@
 # GPU pass, phase 1: where the GPU time goes (2026-12-07, branch `gpu-pass`, from 42de0fb)
 
 Goal (owner): less GPU, with every animation, every feature and the exact look. Phase 1 measures and ranks; it changes
-no behaviour. What it adds: the `DBB_TRACE` GPU lines, `Scene::pass_sizes`, one `#[ignore]` bench, this file.
+no behaviour. What it added (tracing, a bench; removed again, section 2): this file's measurements.
 
 ## 1. Short version
 
@@ -22,25 +22,9 @@ no behaviour. What it adds: the `DBB_TRACE` GPU lines, `Scene::pass_sizes`, one 
 - DWM (5.4 to 6.8 % of the 3D engine for everything on the PC) cannot be split by owner from this session's data:
   nothing could be toggled on the owner's live desktop (section 4).
 
-## 2. What was added (all behind `DBB_TRACE`; an untraced run has no query set, no poll, one relaxed load per call)
+## 2. Tooling (removed 2026-12-08)
 
-Run the shell with `DBB_TRACE=1` (the log is `%LOCALAPPDATA%\desktop-but-better\logs\dbb-shell.log`). Once a second:
-
-| Line | Meaning |
-|---|---|
-| `trace gpu window 0x.. : canvas WxH, N passes: label size, ...` (when the plan changes) | passes per frame and the render-target size each draws: blur H and V (with `1/d` decimation and the downsample size), `work`, `target` |
-| `gpu window 0x..: canvas WxH presents=N backdrop-copies=C timed=T gpu=U us/frame (worst W) [pass us, ...]` | frames presented a second per glass window, how many carried a backdrop copy, GPU time per frame and per pass from timestamp queries (read one frame late; frames are skipped while a readback is pending, so `timed` can be less than `presents`; a plan over 16 passes is not timed) |
-| `gpu source 0x..: os-frames= published= clean= same-pixels= unchecked= skipped=` | per refraction source: frames the OS delivered, frames handed to the glass, frames dropped (no dirty rect / same pixels after the gate / inside the 100 ms recheck / closed unread) |
-| `gpu thumbs mirror 0x..: registered= shown= source=X Mpx dest=Y Mpx` (on change, and every 10 s) | DWM thumbnails of one mirror: registered, told to show, and the pixels DWM reads (`source`) and writes (`dest`) |
-| `bd-taken`, `bd-stale`, `bd-uploaded` in the per-second counter line | backdrop frames taken from the sources, dropped as stale, uploaded to a glass |
-
-Files: `crates/dbb-shell/src/trace/gpu.rs` (report), `glass_window/gpu/timing.rs` (per-window timer, wraps the existing
-`dbb_glass::PassTimer`), `crates/dbb-win/src/backdrop/thumbs/gauge.rs`, `Scene::pass_sizes`
-(`dbb-glass/src/scene/encode.rs`, text per pass, no GPU change). Test: `a_timed_window_reports_its_presents_and_pass_times`.
-
-Offline bench (real `Items::sync`, real `Scene`, the owner's `settings.json` look; table on stdout):
-
-    cargo test -p dbb-shell --bin dbb-shell gpu_cost -- --ignored --nocapture
+Phase 1 added the `DBB_TRACE` GPU lines (per-window passes and GPU time from timestamp queries, per-source frame counts, DWM thumbnail areas per mirror), `Scene::pass_sizes` and an `#[ignore]` bench. All of it, with the section 8 harness, was removed before the release; the tables below stay as the measured history. What is left of `DBB_TRACE` is the per-second wake-up and cpu line (`bd-taken`, `bd-stale`, `bd-uploaded` among the counters), the start-up marks and the memory trace.
 
 Read-only live counters (no input, nothing activated):
 
@@ -364,14 +348,13 @@ The live trace (dock magnifying, 280 presents a second) showed dbb-shell's 3D en
 time a present, with the timestamp queries putting the passes at about 12 us. Where the rest goes was measured in a real
 window with the real dock scene.
 
-**Harness.** `cargo test -p dbb-shell --bin dbb-shell frame_cost --no-run`, then
-`powershell -File tools\gpu-frame\measure.ps1 -Exe <the exe it prints>`. The `#[ignore]` test
-`frame_cost_of_the_magnifying_dock` (`glass_window/gpu/tests/frame_cost.rs`) opens a `WS_EX_NOACTIVATE` window on the
-secondary monitor (`SW_SHOWNOACTIVATE`; no input, no cursor move), puts a `Render` in refraction on a flat backdrop and
-presents 280 frames a second for 16 s: the dock's glass (590 px wide, bounds fixed), 9 icon quads and 5 indicators, all
-moving every frame as the magnification follows a sweeping cursor, with the owner's look; untraced. The script samples
+**Harness (removed 2026-12-08).** An `#[ignore]` test (`frame_cost_of_the_magnifying_dock`) opened a `WS_EX_NOACTIVATE` window on the
+secondary monitor (`SW_SHOWNOACTIVATE`; no input, no cursor move), put a `Render` in refraction on a flat backdrop and
+presented 280 frames a second for 16 s: the dock's glass (590 px wide, bounds fixed), 9 icon quads and 5 indicators, all
+moving every frame as the magnification follows a sweeping cursor, with the owner's look; untraced. A script sampled
 the process's own `\GPU Engine(pid_*)\Utilization Percentage` (3D engines summed) for 10 s after 3 s of settling, and
-`nvidia-smi` for the clock. RTX 5080, GPU clock 2865 MHz (P0) in every run.
+`nvidia-smi` for the clock. RTX 5080, GPU clock 2865 MHz (P0) in every run. The test, the script and the tooling of
+section 2 are gone; the numbers below are the record.
 
 **What a present costs, by construction** (same window, same 280/s):
 

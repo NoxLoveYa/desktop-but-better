@@ -6,19 +6,6 @@ use super::{
 };
 use crate::{geom::Rect, gpu::Gpu};
 
-/// What the passes of a [`BlurChain`] draw ([`BlurChain::pass_sizes`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BlurPassSizes {
-    /// The downsample pass of a decimated chain.
-    pub downsample: Option<[u32; 2]>,
-    /// The horizontal pass.
-    pub horizontal: [u32; 2],
-    /// The vertical pass.
-    pub vertical: [u32; 2],
-    /// 1, 2, 4 or 8: the blur runs at 1/decimation of the backdrop's resolution.
-    pub decimation: u32,
-}
-
 /// The blur of one glass: an optional downsample pass, then horizontal and vertical passes over
 /// a region of the backdrop, with their textures and bind groups built once.
 ///
@@ -170,18 +157,6 @@ impl BlurChain {
     /// The largest region size the textures hold (width, height in full-resolution px).
     pub fn reserve(&self) -> [u32; 2] {
         self.reserve
-    }
-
-    /// What the passes draw now, in pixels of their own targets: the horizontal and the vertical
-    /// pass, and the downsample pass of a decimated chain. For the traces; nothing is allocated
-    /// or changed.
-    pub fn pass_sizes(&self) -> BlurPassSizes {
-        BlurPassSizes {
-            downsample: self.downsample.as_ref().map(|d| d.viewport),
-            horizontal: self.horizontal.viewport,
-            vertical: self.vertical.viewport,
-            decimation: self.shape.scale,
-        }
     }
 
     /// Textures the chain owns: the two Gaussian targets, and the downsample target of a

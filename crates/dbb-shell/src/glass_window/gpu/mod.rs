@@ -28,14 +28,12 @@ use super::look::Look;
 use device::Shared;
 use items::{Canvas, Items};
 use readback::{begin_read, finish_read, look_at_read, rects_fit, ReadLook, Readback};
-use timing::Timing;
 use warm::acquire;
 
 mod device;
 mod items;
 mod readback;
 mod replace;
-mod timing;
 mod warm;
 
 pub use device::{device_lost, display_changed, release, simulate_removal};
@@ -85,8 +83,6 @@ pub struct Render {
     /// The luma read in flight (one at a time) and the buffer of the last one, kept for the next.
     readback: Option<Readback>,
     read_buffer: Option<wgpu::Buffer>,
-    /// GPU time per pass and the frame counters of `DBB_TRACE`; `None` without it.
-    timing: Option<Timing>,
 }
 
 /// What a render in refraction mode adds to the overlay one.
@@ -117,7 +113,6 @@ impl Render {
         );
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         crate::memtrace::note_window(id, size, 0);
-        let timing = crate::trace::enabled().then(|| Timing::new(gpu));
         Ok(Self {
             shared,
             surface,
@@ -131,15 +126,7 @@ impl Render {
             epoch: 0,
             readback: None,
             read_buffer: None,
-            timing,
         })
-    }
-
-    /// Files this window's trace numbers under `hwnd` (`DBB_TRACE` only).
-    pub fn set_trace_window(&mut self, hwnd: isize) {
-        if let Some(t) = &mut self.timing {
-            t.set_window(hwnd);
-        }
     }
 
     pub fn is_lost(&self) -> bool {
@@ -486,32 +473,15 @@ impl Render {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let timed = match &mut self.timing {
-            Some(t) => {
-                t.collect(gpu);
-                t.encode(&self.scene, &mut encoder, &view)
-            }
-            None => {
-                self.scene.encode_layer(&mut encoder, &view, None);
-                false
-            }
-        };
+        self.scene.encode_layer(&mut encoder, &view, None);
         // The backdrop copy first, in the same submit as the draw that reads it, but in its own command buffer.
         let (copy, held) = match self.record_pending() {
             Some((copy, held)) => (Some(copy), Some(held)),
             None => (None, None),
         };
-        let copied = copy.is_some();
         gpu.queue.submit(copy.into_iter().chain([encoder.finish()]));
         drop(held);
         gpu.queue.present(frame);
-        if let Some(t) = &mut self.timing {
-            if timed {
-                t.started(&self.scene);
-            }
-            let canvas = [self.backdrop.width(), self.backdrop.height()];
-            t.presented(&self.scene, canvas, copied);
-        }
         Ok(Outcome::Drawn)
     }
 }
