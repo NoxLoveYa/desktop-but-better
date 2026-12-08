@@ -63,3 +63,97 @@ fn the_timer_never_fires_before_the_deadline() {
         "a far deadline stays a valid timer"
     );
 }
+
+use dbb_launcher::winkey::Trigger;
+
+fn open_cmd(seq: u32) -> Cmd {
+    Cmd::Open {
+        seq,
+        trigger: Trigger::WinKey,
+    }
+}
+
+#[test]
+fn an_open_toggles_the_panel_and_flushes_the_keys_when_it_closed_it() {
+    assert_eq!(
+        plan_command(open_cmd(4), false, true, false),
+        Step::Toggle {
+            seq: 4,
+            flush: false
+        },
+        "a closed panel opens and takes the keys itself"
+    );
+    assert_eq!(
+        plan_command(open_cmd(4), false, true, true),
+        Step::Toggle {
+            seq: 4,
+            flush: true
+        },
+        "an open panel closes: the keys the hook held still go back"
+    );
+}
+
+#[test]
+fn an_open_with_the_launcher_off_or_the_ui_quitting_only_gives_the_keys_back() {
+    for open in [false, true] {
+        assert_eq!(
+            plan_command(open_cmd(7), false, false, open),
+            Step::Flush(7),
+            "the launcher is off (open: {open})"
+        );
+        assert_eq!(
+            plan_command(open_cmd(7), true, true, open),
+            Step::Flush(7),
+            "the UI is quitting (open: {open})"
+        );
+        assert_eq!(plan_command(open_cmd(7), true, false, open), Step::Flush(7));
+    }
+}
+
+#[test]
+fn a_close_closes_an_open_panel_and_is_nothing_for_a_closed_one() {
+    let close = Cmd::Close { seq: 4 };
+    assert_eq!(plan_command(close, false, true, true), Step::Close);
+    assert_eq!(plan_command(close, false, true, false), Step::Idle);
+    assert_eq!(
+        plan_command(close, false, false, true),
+        Step::Close,
+        "a panel that is open closes, whatever the setting says now"
+    );
+}
+
+#[test]
+fn a_start_click_opens_the_panel_falls_back_when_off_and_is_dropped_when_quitting() {
+    assert_eq!(plan_click(false, true), Click::Panel);
+    assert_eq!(plan_click(false, false), Click::WindowsStart);
+    assert_eq!(plan_click(true, true), Click::Ignore);
+    assert_eq!(plan_click(true, false), Click::Ignore);
+}
+
+fn refused() -> AppRequest {
+    use crate::launcher::power::{Refusal, RefusalKind};
+    AppRequest::PowerRefused(Refusal {
+        action: dbb_launcher::intent::Power::Restart,
+        kind: RefusalKind::OthersSignedIn,
+        text: "Someone else is still signed in to this PC.".into(),
+    })
+}
+
+#[test]
+fn a_refused_power_action_reopens_the_panel_only_while_the_launcher_is_on() {
+    assert_eq!(plan_request(&refused(), false, true), Reaction::Reopen);
+    assert_eq!(plan_request(&refused(), false, false), Reaction::Ignore);
+    assert_eq!(
+        plan_request(&refused(), true, true),
+        Reaction::Ignore,
+        "the UI is quitting"
+    );
+}
+
+#[test]
+fn windows_start_is_asked_for_unless_the_ui_is_quitting() {
+    let start = AppRequest::WindowsStart;
+    assert_eq!(plan_request(&start, false, true), Reaction::WindowsStart);
+    assert_eq!(plan_request(&start, false, false), Reaction::WindowsStart);
+    assert_eq!(plan_request(&start, true, true), Reaction::Ignore);
+}

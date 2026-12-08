@@ -61,7 +61,7 @@ pub mod pin;
 pub mod place;
 pub mod pool;
 pub mod screen;
-mod text;
+pub(crate) mod text;
 mod window;
 
 pub use keys::shift_down;

@@ -200,6 +200,8 @@ struct App {
     launcher: crate::launcher::Launcher,
     /// The monitor the panel opened on, for the footer's "Windows Start" (`AppRequest::WindowsStart`).
     launcher_monitor: Option<crate::bar::Rect>,
+    /// `quit` ran: the UI is ending, so a launcher message still in the queue opens nothing (`launch`).
+    quitting: bool,
 }
 
 /// The device of the monitor that holds the screen point (`x`, `y`) (an anchor's point), if any does.

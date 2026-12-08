@@ -34,7 +34,9 @@ use super::{
 impl App {
     pub(super) fn quit(&mut self, how: Quit) {
         // First: the panel closes and the keyboard hook gives the keys back, before the guard is told to restore the
-        // taskbar (`Quit::All`) or this process is gone.
+        // taskbar (`Quit::All`) or this process is gone. The flag stops a launcher message that is still queued from
+        // opening the panel again.
+        self.quitting = true;
         self.release_keyboard();
         match how {
             Quit::All => {
@@ -331,6 +333,7 @@ fn new_app(
     App {
         launcher: crate::launcher::Launcher::new(&settings, hwnd.0 as isize),
         launcher_monitor: None,
+        quitting: false,
         hwnd,
         host,
         guard,

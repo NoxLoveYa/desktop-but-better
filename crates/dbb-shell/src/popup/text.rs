@@ -31,7 +31,7 @@ thread_local! {
 /// The active popup's first input window `window` asks (`wants`) or stops asking for text. A window that never asked
 /// leaves the cell alone when it says no; one that had it also drops the half surrogate pair typed meanwhile (the
 /// pending half is the thread's, so another popup's is never touched).
-pub(super) fn set_wanting(window: isize, wants: bool) {
+pub(crate) fn set_wanting(window: isize, wants: bool) {
     if wants {
         TEXT_WINDOW.set(window);
     } else if TEXT_WINDOW.get() == window {

@@ -47,7 +47,7 @@ pub(super) unsafe extern "system" fn app_proc(
     if let Some(result) = routed_message(msg, wp, lp, tag) {
         return result;
     }
-    if let Some(result) = session_message(msg, wp) {
+    if let Some(result) = session_message(msg, wp, tag) {
         return result;
     }
     // SAFETY: forwarding the message this procedure was called with.
@@ -340,13 +340,16 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
 }
 
 /// Logoff and `TaskbarCreated`.
-fn session_message(msg: u32, wp: WPARAM) -> Option<LRESULT> {
+fn session_message(msg: u32, wp: WPARAM, tag: Tag) -> Option<LRESULT> {
     let result = match msg {
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wp.0 != 0 {
                 let bars = REGISTERED.lock().map(|r| r.clone()).unwrap_or_default();
                 appbar::remove_all_bounded(bars, END_SESSION_WAIT_MS);
+                // After the taskbar's restore: the launcher's pick that still waits for its delayed write (one atomic
+                // file write; the process may be gone right after this message).
+                with_app(tag, |a| a.flush_launcher_history());
             }
             LRESULT(0)
         }

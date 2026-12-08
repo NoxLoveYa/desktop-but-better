@@ -224,7 +224,10 @@ installed when `switcher.in_fullscreen` is on, as today). In a **windowed or bor
 monitor** the Win machine is active: the hook is there and each Win press injects one `0xE8` down/up with
 `LLKHF_INJECTED` into the game's input stream; a clean Win release also moves the foreground to our panel. Tools such as
 Discord, OBS and AutoHotkey use the same mechanisms and we know of no anti-cheat that bans them, but we cannot promise
-what a kernel anti-cheat flags. The settings text says so; the user's way out is `launcher.win_key` off.
+what a kernel anti-cheat flags. The settings text says so; the user's way out is `launcher.win_key` off. When dbb quits
+while the hook holds type-ahead keys (the Win key is up, the panel is not yet foreground), those keys are dropped, never
+stuck: the hook's flags go off at once with `SwitchState::stop`, and an open that is still queued for the UI only gives
+its keys back (`flush_typeahead`) without opening the panel.
 
 ### 2.8 One hook for the switcher and the launcher
 
@@ -1538,7 +1541,15 @@ pub struct View {
   with every settings apply, `top_bar::set_launcher_start`); the app toggles the panel on that monitor. `WM_APP_STICKY_KEYS`
   carries `SPI_SETSTICKYKEYS` out of the sent `WM_SETTINGCHANGE`. The launcher's one deadline is `TIMER_LAUNCHER` (a one-shot,
   re-armed after every call that may move it). `App::quit` and `shutdown` close the panel and call `SwitchState::stop` (the
-  hook's flags go off at once) before the guard is told to restore the taskbar. The loop's `TranslateMessage` is
+  hook's flags go off at once) before the guard is told to restore the taskbar. `quit` also sets `App::quitting`: a launcher
+  message still in the queue then opens nothing (`on_launcher` acks an `Open` and flushes its type-ahead, `on_launcher_start`
+  and the launcher's requests return at once). Type-ahead keys held at quit are dropped, never stuck (§2.7). The decisions
+  are pure (`plan_command`, `plan_click`, `plan_request`) and tested. After a settings apply or a resume an open panel is
+  handed the new data (`sync_panel` and the requests, as for `WM_APP_LAUNCHER_DATA`); with the launcher turned off the panel
+  closes before the hook's gate goes off, so the keys it held go back. A refused power action reopens the panel only while
+  `launcher.enabled`. `WM_ENDSESSION` (logoff or shutdown) writes the pending history pick after the taskbar restore was
+  requested (one atomic file write). The trace ends an open whose panel did not open, and counts capture sessions and the
+  liquid hand-over only for the panel's window (named by its first paint). The loop's `TranslateMessage` is
   `run::translates` = `popup::wants_text`. **Trace lines** (all `DBB_TRACE`, `trace::launcher`, one atomic load without it):
   `launcher open +N ms (M ms after Win up): <the UI took the open | the popup was opened | foreground taken | first paint
   (option B glass) | capture session K started | liquid glass presented (window: S sessions made, R source reuses)>` (a
