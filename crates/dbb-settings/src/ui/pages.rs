@@ -1,4 +1,4 @@
-//! The content of each page. General, Appearance, Top bar and Dock come from the row table; Presets, Pinned apps, Advanced
+//! The content of each page. General, Appearance, Top bar, Dock and Launcher come from the row table; Presets, Pinned apps, Advanced
 //! and About are drawn by hand.
 
 use crate::{

@@ -256,13 +256,14 @@ impl<'a> Reader<'a> {
     }
 
     pub(super) fn pins(&mut self, key: &str) -> Vec<Pin> {
-        let list = match self.get(key) {
-            None => return Vec::new(),
-            Some(Value::Array(list)) => list,
-            Some(_) => {
-                self.bad(key, "a list");
-                return Vec::new();
-            }
+        self.pins_opt(key).unwrap_or_default()
+    }
+
+    /// Like [`pins`](Self::pins), but a key that is missing (or not a list) is `None`, apart from an empty list.
+    pub(super) fn pins_opt(&mut self, key: &str) -> Option<Vec<Pin>> {
+        let Value::Array(list) = self.get(key)? else {
+            self.bad(key, "a list");
+            return None;
         };
         let mut out = Vec::new();
         for (i, item) in list.iter().enumerate() {
@@ -285,7 +286,7 @@ impl<'a> Reader<'a> {
                 out.push(pin);
             }
         }
-        out
+        Some(out)
     }
 
     /// A list of non-empty strings; other items are dropped.

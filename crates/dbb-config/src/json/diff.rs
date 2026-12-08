@@ -16,6 +16,10 @@ pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings, forc
     flatten("", &to_value(old), &mut a);
     flatten("", &to_value(new), &mut b);
     let wanted = |k: &String, v: &Value| a.get(k) != Some(v) || forced.contains(&k.as_str());
+    // A key `old` had and `new` lacks (`launcher.pinned` back to absent) leaves the file.
+    for key in a.keys().filter(|k| !b.contains_key(*k)) {
+        remove_key(root, key);
+    }
     for (key, value) in b.into_iter().filter(|(k, v)| wanted(k, v)) {
         let mut parts: Vec<&str> = key.split('.').collect();
         let leaf = parts.pop().unwrap_or_default();
@@ -34,6 +38,20 @@ pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings, forc
         }
         at.insert(leaf.to_string(), value);
     }
+}
+
+/// Removes the dotted `key` from `root`; a missing section or key is nothing to do.
+fn remove_key(root: &mut Obj, key: &str) {
+    let mut parts: Vec<&str> = key.split('.').collect();
+    let leaf = parts.pop().unwrap_or_default();
+    let mut at = root;
+    for part in parts {
+        match at.get_mut(part) {
+            Some(Value::Object(next)) => at = next,
+            _ => return,
+        }
+    }
+    at.remove(leaf);
 }
 
 fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Value>) {
@@ -55,13 +73,19 @@ fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Value>) {
 }
 
 /// The dotted keys (`"dock.icon_px"`, `"dock.pinned"`) whose value differs between two settings, sorted. This is
-/// "apply the difference" of 7.1: the shell re-reads the file on a notification and acts on these keys only.
+/// "apply the difference" of 7.1: the shell re-reads the file on a notification and acts on these keys only. A key that
+/// only one of them has (`launcher.pinned` while it is absent) counts as changed.
 pub fn changed_keys(old: &Settings, new: &Settings) -> Vec<String> {
     let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
     flatten("", &to_value(old), &mut a);
     flatten("", &to_value(new), &mut b);
-    b.iter()
+    let gone = a.keys().filter(|k| !b.contains_key(*k));
+    let mut keys: Vec<String> = b
+        .iter()
         .filter(|(k, v)| a.get(*k) != Some(*v))
         .map(|(k, _)| k.clone())
-        .collect()
+        .chain(gone.cloned())
+        .collect();
+    keys.sort();
+    keys
 }

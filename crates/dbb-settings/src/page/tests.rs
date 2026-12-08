@@ -36,6 +36,20 @@ fn the_presets_page_follows_appearance_and_has_short_forms() {
 }
 
 #[test]
+fn the_launcher_page_takes_page_launcher() {
+    for form in ["--page=launcher", "--page=Launcher"] {
+        assert_eq!(
+            parse_args(&args(&[form])).unwrap().page,
+            Some(Page::Launcher)
+        );
+    }
+    assert_eq!(
+        parse_args(&args(&["--page", "launcher"])).unwrap().page,
+        Some(Page::Launcher)
+    );
+}
+
+#[test]
 fn page_argument_forms() {
     assert_eq!(parse_args(&[]).unwrap(), Args::default());
     assert_eq!(

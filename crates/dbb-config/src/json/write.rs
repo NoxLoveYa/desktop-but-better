@@ -138,7 +138,26 @@ fn dock_value(s: &Settings) -> Value {
     })
 }
 
-/// The whole settings as a nested JSON object, every key present, in table order.
+/// The `launcher` section of the settings object. `pinned` is there only when the list is: absent and empty differ.
+fn launcher_value(s: &Settings) -> Value {
+    let l = &s.launcher;
+    let mut m = Obj::new();
+    m.insert("enabled".into(), Value::Bool(l.enabled));
+    m.insert("win_key".into(), Value::Bool(l.win_key));
+    m.insert("file_search".into(), Value::Bool(l.file_search));
+    m.insert("recent_files".into(), Value::Bool(l.recent_files));
+    m.insert("history".into(), Value::Bool(l.history));
+    if let Some(pins) = &l.pinned {
+        m.insert(
+            "pinned".into(),
+            Value::Array(pins.iter().map(pin_value).collect()),
+        );
+    }
+    Value::Object(m)
+}
+
+/// The whole settings as a nested JSON object, every key present (but `launcher.pinned` while it is absent), in table
+/// order.
 pub fn to_value(s: &Settings) -> Value {
     json!({
         "version": FILE_VERSION,
@@ -163,6 +182,7 @@ pub fn to_value(s: &Settings) -> Value {
             "enabled": s.switcher.enabled,
             "in_fullscreen": s.switcher.in_fullscreen,
         },
+        "launcher": launcher_value(s),
         "apps": {
             "admin_windows": s.apps.admin_windows,
         },

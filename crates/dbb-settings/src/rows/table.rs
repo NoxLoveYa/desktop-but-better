@@ -331,4 +331,28 @@ pub const ROWS: &[Row] = &[
         px(range::DOCK_LABEL_OFFSET_PX),
     )),
     row(Page::Dock, "Clicks", "dock.multi_window_click", "Clicking an app with several windows", "", Control::Choice(MULTI_WINDOW_CLICKS)),
+    // Launcher (docs/start-launcher.md 9)
+    row(
+        Page::Launcher,
+        "Start",
+        "launcher.enabled",
+        "Use the dbb launcher instead of Start",
+        "A glass search panel for apps, files, settings and power. Windows' Start stays one click away in its footer.",
+        Control::Toggle,
+    ),
+    when(
+        "launcher.enabled",
+        "true",
+        row(
+            Page::Launcher,
+            "Start",
+            "launcher.win_key",
+            "Open it with the Windows key",
+            "Windows key shortcuts such as Win+E keep working. Windows' own Start still opens over full-screen games, administrator windows and the lock screen. This uses a keyboard hook and, on each Windows key press, sends one unassigned key (0xE8); anti-cheat software in a windowed game can see both.",
+            Control::Toggle,
+        ),
+    ),
+    row(Page::Launcher, "Search", "launcher.file_search", "Search files", "Uses the Windows Search index on this PC; nothing leaves it.", Control::Toggle),
+    row(Page::Launcher, "Search", "launcher.recent_files", "Show recent files", "Also hidden when Windows does not keep recent items.", Control::Toggle),
+    row(Page::Launcher, "Search", "launcher.history", "Learn from what I open", "Kept on this PC. Switching it off deletes what was learned.", Control::Toggle),
 ];

@@ -66,5 +66,12 @@
   "switcher": {
     "enabled": true,
     "in_fullscreen": true
+  },
+  "launcher": {
+    "enabled": true,
+    "win_key": true,
+    "file_search": true,
+    "recent_files": true,
+    "history": true
   }
 }

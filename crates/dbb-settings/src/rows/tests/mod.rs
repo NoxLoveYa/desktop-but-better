@@ -6,6 +6,7 @@ use dbb_config::{
 
 mod fps;
 mod keys;
+mod launcher;
 
 /// True when the dotted key (`dock.icon_px`) is in the settings JSON.
 fn in_json(v: &serde_json::Value, key: &str) -> bool {
@@ -51,7 +52,13 @@ fn keys_are_unique_and_every_key_is_in_the_settings_file() {
 
 #[test]
 fn pages_with_rows_and_pages_drawn_by_hand() {
-    for p in [Page::General, Page::Appearance, Page::TopBar, Page::Dock] {
+    for p in [
+        Page::General,
+        Page::Appearance,
+        Page::TopBar,
+        Page::Dock,
+        Page::Launcher,
+    ] {
         assert!(rows_of(p).next().is_some(), "{p:?}");
     }
     for p in [Page::Presets, Page::Pinned, Page::Advanced, Page::About] {

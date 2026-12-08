@@ -29,6 +29,10 @@ fn busy() -> Settings {
         path: Some("C:\\a.exe".into()),
         ..Pin::default()
     });
+    s.launcher.pinned = Some(vec![Pin {
+        path: Some("C:\\b.exe".into()),
+        ..Pin::default()
+    }]);
     s.dock.windows_pins.push("x".into());
     s.dock.unpinned.push("y".into());
     s.dock.hover_effect = HoverEffect::Lift;
@@ -53,7 +57,8 @@ fn every_leaf_is_in_exactly_one_list() {
 
 #[test]
 fn every_listed_key_exists_or_waits_for_part_1() {
-    let leaves = leaf_keys(&Settings::default());
+    // `launcher.pinned` is a leaf only while the list exists, so the busy settings count too.
+    let leaves = [leaf_keys(&Settings::default()), leaf_keys(&busy())].concat();
     for key in PRESET_KEYS.iter().chain(LOCAL_KEYS) {
         assert!(
             leaves.iter().any(|l| l == key) || PART_1.contains(key),
@@ -93,6 +98,13 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         // docs/window-switching.md: the switcher keys are never part of a shared preset.
         "switcher.enabled",
         "switcher.in_fullscreen",
+        // docs/start-launcher.md 9: a preset never installs the launcher's keyboard hook or carries someone's pins.
+        "launcher.enabled",
+        "launcher.win_key",
+        "launcher.file_search",
+        "launcher.recent_files",
+        "launcher.history",
+        "launcher.pinned",
         // docs/window-switching.md 2.8: a preset never turns the administrator helper on.
         "apps.admin_windows",
     ];
@@ -111,4 +123,17 @@ fn the_part_1_keys_and_the_item_backgrounds_are_preset_keys() {
         assert!(is_preset_key(&format!("top_bar.item_background.{part}")));
     }
     assert!(is_local_key("dock.pinned") && !is_local_key("dock.icon_px"));
+}
+
+#[test]
+fn every_launcher_key_is_local_and_no_preset_key_is_a_launcher_key() {
+    let launcher: Vec<String> = leaf_keys(&busy())
+        .into_iter()
+        .filter(|k| k.starts_with("launcher."))
+        .collect();
+    assert_eq!(launcher.len(), 6, "{launcher:?}");
+    for key in &launcher {
+        assert!(is_local_key(key) && !is_preset_key(key), "{key}");
+    }
+    assert!(!PRESET_KEYS.iter().any(|k| k.starts_with("launcher.")));
 }
