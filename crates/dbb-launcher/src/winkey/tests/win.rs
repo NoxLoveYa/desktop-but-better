@@ -1,0 +1,310 @@
+use super::*;
+
+#[test]
+fn idle_win_down_passes_masks_and_arms_the_mouse() {
+    for vk in [VK_LWIN, VK_RWIN] {
+        let mut m = Machine::new();
+        let v = m.key(dn(vk, 0), IDLE);
+        assert_eq!(
+            v,
+            Verdict {
+                mask: true,
+                mouse: MouseHook::Arm,
+                ..Verdict::PASS
+            }
+        );
+    }
+}
+
+#[test]
+fn idle_win_down_otherwise_passes_without_mask() {
+    let held = [
+        KeyIn {
+            ctrl: true,
+            ..dn(VK_LWIN, 0)
+        },
+        KeyIn {
+            alt: true,
+            ..dn(VK_LWIN, 0)
+        },
+        KeyIn {
+            shift: true,
+            ..dn(VK_LWIN, 0)
+        },
+    ];
+    for k in held {
+        let mut m = Machine::new();
+        assert_eq!(m.key(k, IDLE), Verdict::PASS);
+        assert_eq!(
+            m.key(up(VK_LWIN, 50), IDLE),
+            Verdict::PASS,
+            "no Open after a passed down"
+        );
+    }
+    let mut m = Machine::new();
+    assert_eq!(
+        m.key(
+            dn(VK_LWIN, 0),
+            Facts {
+                active: false,
+                ..IDLE
+            }
+        ),
+        Verdict::PASS
+    );
+    assert_eq!(m.key(up(VK_LWIN, 50), IDLE), Verdict::PASS);
+}
+
+#[test]
+fn a_second_win_while_one_is_down_unprotected_is_not_armed() {
+    let mut m = Machine::new();
+    // Ctrl+Win passes; Ctrl is released; the right Win follows while the left one is still down.
+    m.key(
+        KeyIn {
+            ctrl: true,
+            ..dn(VK_LWIN, 0)
+        },
+        IDLE,
+    );
+    assert_eq!(m.key(dn(VK_RWIN, 20), IDLE), Verdict::PASS);
+}
+
+#[test]
+fn win_repeat_down_passes_and_keeps_the_hold_clean() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    for t in [500, 530, 560] {
+        assert_eq!(m.key(rep(VK_LWIN, t), IDLE), Verdict::PASS);
+    }
+    assert_eq!(
+        m.key(up(VK_LWIN, 600), IDLE).post,
+        open_cmd(1, Trigger::WinKey)
+    );
+}
+
+#[test]
+fn a_repeat_win_down_in_idle_passes() {
+    let mut m = Machine::new();
+    assert_eq!(m.key(rep(VK_LWIN, 0), IDLE), Verdict::PASS);
+}
+
+#[test]
+fn any_other_key_makes_the_hold_unclean_and_passes() {
+    let others = [
+        dn(E, 10),
+        dn(L, 10),
+        dn(LEFT, 10),
+        dn(SHIFT, 10),
+        dn(VK_RWIN, 10),
+        up(A, 10),
+        dn(TAB, 10),
+    ];
+    for other in others {
+        let mut m = Machine::new();
+        m.key(dn(VK_LWIN, 0), IDLE);
+        let v = m.key(other, IDLE);
+        assert_eq!(v, Verdict::PASS, "{other:?} passes with no effect");
+        let v = m.key(up(VK_LWIN, 100), IDLE);
+        assert_eq!(v.post, None, "{other:?} spoils the hold");
+        assert_eq!(v.mouse, MouseHook::Disarm);
+        assert!(!v.swallow);
+    }
+}
+
+#[test]
+fn shortcuts_with_win_open_nothing() {
+    // Win+E, Win+L, Win+Shift+S, Win+Left, Copilot (Win+Shift+F23), both Win keys.
+    let sequences: [&[KeyIn]; 6] = [
+        &[dn(VK_LWIN, 0), dn(E, 10), up(E, 20), up(VK_LWIN, 30)],
+        &[dn(VK_LWIN, 0), dn(L, 10), up(VK_LWIN, 20), up(L, 30)],
+        &[
+            dn(VK_LWIN, 0),
+            dn(SHIFT, 10),
+            dn(S, 20),
+            up(S, 30),
+            up(SHIFT, 40),
+            up(VK_LWIN, 50),
+        ],
+        &[
+            dn(VK_LWIN, 0),
+            dn(LEFT, 10),
+            rep(LEFT, 20),
+            up(LEFT, 30),
+            up(VK_LWIN, 40),
+        ],
+        &[
+            dn(VK_LWIN, 0),
+            dn(SHIFT, 10),
+            dn(F23, 20),
+            up(F23, 30),
+            up(SHIFT, 40),
+            up(VK_LWIN, 50),
+        ],
+        &[
+            dn(VK_LWIN, 0),
+            dn(VK_RWIN, 10),
+            up(VK_RWIN, 20),
+            up(VK_LWIN, 30),
+        ],
+    ];
+    for seq in sequences {
+        let mut m = Machine::new();
+        for k in seq {
+            let v = m.key(*k, IDLE);
+            assert_eq!(v.post, None, "{seq:?}");
+            assert!(!v.swallow);
+        }
+        assert!(!m.is_opening());
+    }
+}
+
+#[test]
+fn win_click_and_win_wheel_are_shortcuts() {
+    for ev in [Mouse::Button, Mouse::Wheel] {
+        let mut m = Machine::new();
+        m.key(dn(VK_RWIN, 0), IDLE);
+        assert_eq!(m.mouse(ev, 100, true), MouseHook::Keep);
+        let v = m.key(up(VK_RWIN, 200), IDLE);
+        assert_eq!((v.post, v.mouse), (None, MouseHook::Disarm));
+    }
+}
+
+#[test]
+fn a_mouse_event_without_win_down_resets_the_machine() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    assert_eq!(m.mouse(Mouse::Button, 100, false), MouseHook::Disarm);
+    // Idle again: the next Win press is armed afresh, the lost up is not needed.
+    let v = m.key(dn(VK_LWIN, 5000), IDLE);
+    assert_eq!((v.mask, v.mouse), (true, MouseHook::Arm));
+    // Outside a hold a mouse event changes nothing.
+    let mut m = Machine::new();
+    assert_eq!(m.mouse(Mouse::Wheel, 0, false), MouseHook::Keep);
+}
+
+#[test]
+fn win_up_clean_with_the_panel_closed_posts_open_and_waits_for_the_post() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    let v = m.key(up(VK_LWIN, 80), IDLE);
+    assert_eq!(
+        v,
+        Verdict {
+            mouse: MouseHook::Disarm,
+            post: open_cmd(1, Trigger::WinKey),
+            ..Verdict::PASS
+        }
+    );
+    assert!(!m.is_opening(), "Opening only after the post is reported");
+    m.posted(true);
+    assert!(m.is_opening());
+}
+
+#[test]
+fn a_failed_post_goes_back_to_idle() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    m.key(up(VK_LWIN, 80), IDLE);
+    m.posted(false);
+    assert!(!m.is_opening());
+    assert_eq!(m.key(dn(A, 90), IDLE), Verdict::PASS);
+}
+
+#[test]
+fn win_up_clean_with_the_panel_open_posts_close() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), OPEN);
+    let v = m.key(up(VK_LWIN, 80), OPEN);
+    assert_eq!(
+        v,
+        Verdict {
+            mouse: MouseHook::Disarm,
+            post: Some(Cmd::Close { seq: 0 }),
+            ..Verdict::PASS
+        }
+    );
+    m.posted(true);
+    assert!(!m.is_opening(), "a close holds no type-ahead");
+}
+
+#[test]
+fn a_second_clean_win_with_the_panel_open_closes_what_the_first_opened() {
+    let mut m = Machine::new();
+    let t = tap_win(&mut m, 0);
+    m.timer();
+    let acked = Facts {
+        panel_open: true,
+        acked: 1,
+        ..IDLE
+    };
+    m.key(dn(VK_LWIN, t + 1000), acked);
+    let v = m.key(up(VK_LWIN, t + 1060), acked);
+    assert_eq!(v.post, Some(Cmd::Close { seq: 1 }));
+}
+
+#[test]
+fn seq_counts_up_with_every_open() {
+    let mut m = Machine::new();
+    let t = tap_win(&mut m, 0);
+    m.timer();
+    let f = Facts { acked: 1, ..IDLE };
+    m.key(dn(VK_RWIN, t + 100), f);
+    let v = m.key(up(VK_RWIN, t + 150), f);
+    assert_eq!(v.post, open_cmd(2, Trigger::WinKey));
+}
+
+#[test]
+fn a_hold_longer_than_ten_seconds_is_not_clean_and_the_hook_goes_once() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    // An event right at the limit still counts as clean.
+    assert_eq!(m.key(rep(VK_LWIN, HOLD_MAX_MS), IDLE), Verdict::PASS);
+    let v = m.key(rep(VK_LWIN, HOLD_MAX_MS + 1), IDLE);
+    assert_eq!(
+        v,
+        Verdict {
+            mouse: MouseHook::Disarm,
+            ..Verdict::PASS
+        }
+    );
+    assert_eq!(
+        m.key(rep(VK_LWIN, HOLD_MAX_MS + 100), IDLE).mouse,
+        MouseHook::Keep,
+        "disarmed once"
+    );
+    let v = m.key(up(VK_LWIN, HOLD_MAX_MS + 200), IDLE);
+    assert_eq!(v.post, None);
+}
+
+#[test]
+fn a_mouse_event_after_ten_seconds_disarms() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 100), IDLE);
+    assert_eq!(
+        m.mouse(Mouse::Wheel, 100 + HOLD_MAX_MS + 1, true),
+        MouseHook::Disarm
+    );
+    assert_eq!(
+        m.mouse(Mouse::Wheel, 100 + HOLD_MAX_MS + 2, true),
+        MouseHook::Keep
+    );
+}
+
+#[test]
+fn the_clock_wrapping_keeps_a_short_hold_clean() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, u32::MAX - 20), IDLE);
+    assert_eq!(
+        m.key(up(VK_LWIN, 30), IDLE).post,
+        open_cmd(1, Trigger::WinKey)
+    );
+}
+
+#[test]
+fn a_win_down_after_a_lost_up_starts_a_new_hold() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    let v = m.key(dn(VK_LWIN, 3000), IDLE);
+    assert_eq!((v.mask, v.mouse), (true, MouseHook::Arm));
+    assert!(m.key(up(VK_LWIN, 3050), IDLE).post.is_some());
+}
