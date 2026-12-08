@@ -319,8 +319,13 @@ every setting): `{"version":1,"items":{"app:<id>":[u,day]},"picks":{"<query>":"a
 300 picks (least recent go). Written by the shell with `dbb_config::atomic_write`, 5 s after the last pick or when the
 panel closes, never on a timer of its own (the app's one deadline timer). The shell refuses a file over 256 KB, and a
 file `Usage::from_json` returns `None` for (damaged or not version 1) is left alone, never overwritten with an empty
-history. File paths are never stored (files are not
-ranked by us). `launcher.history` off: nothing recorded, the file deleted at the next apply, memory cleared.
+history: the first pick after that writes a new file and keeps the old one as `launcher-history.json.bad`, and when it
+cannot be kept (the rename fails) nothing is written and the file stays damaged. A file that cannot be opened at the
+moment (not "not found", for example a sharing violation) is not damaged: the history starts empty and no `.bad` is made.
+Only `app:`, `set:` and `cpl:` picks are recorded: `act:` keys (power and update actions) and `file:` keys never are, and
+file paths are never stored (files are not ranked by us). `launcher.history` off: nothing recorded, the file and its
+`.bad` copy deleted at the next apply, memory cleared. Days are counted in UTC (`days since 1970-01-01`): a day ends at
+midnight UTC, which moves a pick's age by hours at most.
 
 **Latency targets.**
 
@@ -446,8 +451,12 @@ In v1 (decision 7). Control Panel items are shell items like the apps folder's, 
   bytes by `dbb_win::recent` (reparse points and directories are not listed; each file is read through a 64 KB + 1 byte
   limit and dropped when longer, so a file that grew since the listing costs 64 KB at most) and parsed in the shell by the existing pure reader `actions::lnk::parse` (it reads target
   path and arguments with no COM and no access to the target; it stays where it is). The name is the link's file name without `.lnk`. Five are shown with the
-  folder only in v1 (no "2 h ago": `Doc` carries the modified time, the row does not show it). Targets are **not** checked for existence (a network path could hang); a click on a gone
-  target shows Windows' own error.
+  folder only in v1 (no "2 h ago": `Doc` carries the modified time, the row does not show it). Whether a target is a folder is the link header's `FileAttributes` (u32 at offset 0x18,
+  `FILE_ATTRIBUTE_DIRECTORY` = 0x10 [V: MS-SHLLINK 2.1]); a link too short to hold it is a file. Targets are **not**
+  checked for existence (a network path could hang). A click on a gone target starts nothing and shows nothing:
+  `apps::launch` calls `ShellExecuteExW` with `SEE_MASK_FLAG_NO_UI`, which also hides Windows' own "cannot find" message.
+  The failure is one `warn` line that never names the path (a user's file path stays out of the log; only an app's own
+  path may be named); whether the launcher shows a message of its own for it is L12's decision.
 - **When:** read on a worker every time the panel opens; the panel shows the last list at once and swaps in the new one
   (cost: one directory listing and 12 small file reads).
 - **Not the jump lists:** the `AutomaticDestinations` files are an undocumented compound format; the custom ones that
@@ -1293,9 +1302,10 @@ pub struct View {
 #### L11 launcher core (L, about 950 lines)
 
 - **Owns:** `crates/dbb-shell/src/launcher/{mod.rs, catalog.rs, catalog/tests.rs, pins.rs, pins/tests.rs, history.rs,
-  history/tests.rs, act.rs, act/tests.rs, updates.rs, updates/tests.rs, sources/**}` (new), the `mod launcher;` line
-  of `crates/dbb-shell/src/main.rs`, and in `crates/dbb-shell/src/actions/mod.rs` only the visibility of `mod lnk`
-  (`pub(crate)`), so `sources/recent.rs` can call `actions::lnk::parse`.
+  history/tests.rs, act.rs, act/**, updates.rs, updates/tests.rs, path.rs, path/tests.rs, power.rs, power/tests.rs,
+  receive.rs, testutil.rs, tests/**, sources/**}` (new), the `mod launcher;` line of `crates/dbb-shell/src/main.rs`,
+  and in `crates/dbb-shell/src/actions/mod.rs` only the visibility of `mod lnk` (`pub(crate)`), so `sources/recent.rs`
+  can call `actions::lnk::parse`. One line outside: `actions/exec.rs` `reveal` no longer logs the user's path.
 - **Inputs:** L0 types; L2 `fold::fold`, `Usage`, `actions::entries`; L5 `settings_index::parse`,
   `settings_fallback::pages`; L6 `apps_folder::start`, `nls::decompose`; L6b `control_panel::{start, canonical_words}`;
   L7a `search_index::Index`; L7b `recent::{tracking_on, read, RecentLink}`, `settings_pages::{files, resolve}`,
@@ -1309,27 +1319,37 @@ pub struct View {
     and name for the row; links that do not parse are skipped), all results through one mailbox and one post of `WM_APP_LAUNCHER_DATA = WM_APP + 0x83`.
   - `catalog.rs`: build the `Arc<Catalog>` from apps (+ uninstaller flag), settings pages, Control Panel items (kind
     `ControlPanel`, detail "Control Panel", keywords from `canonical_words`, launch `Target::Path(id)`), and the action
-    entries; folded once with `nls::decompose` + `fold::fold`; rebuilt only when a source changed.
-  - `pins.rs`: the seed rule of §6 (copy `dock.pinned` once when `launcher.pinned` is absent), pin/unpin for both lists,
-    reorder; all writes through `dbb_config::update`.
+    entries; folded once with `nls::decompose` + `fold::fold` (the Settings index's words on the Settings worker, so a
+    rebuild on the UI thread does not fold them again); rebuilt only when a source changed.
+  - `pins.rs`: the seed rule of §6 (copy `dock.pinned` once when `launcher.pinned` is absent), pin/unpin for both lists
+    (`app:` tiles only; two pins are the same app by AUMID when both have one, else by path, so two PWAs sharing a
+    browser's proxy executable stay two pins), reorder by tile place; all writes through `dbb_config::update`. A pin with
+    arguments starts by its path with them, never by its AUMID.
   - `history.rs`: load and save the usage file (§4.1), save 5 s after the last pick or at close through the app's
     deadline, delete when `launcher.history` goes off.
   - `updates.rs`: the §7.1 cache (answer and time; ask at open when older than 10 minutes or absent; drop on resume),
-    the worker thread `dbb-launcher-wu`, the result through the mailbox.
+    the worker thread `dbb-launcher-wu`, the result through the mailbox. A worker that cannot start clears the "in
+    flight" mark (`Os::ask_updates` returns whether it started); one that panics or leaves early still posts an `Err`.
+    A `reboot_required` slower than 1 s logs one `info` line.
   - `act.rs`: run every `Intent` except `WindowsStart` (returned to the app as `AppRequest::WindowsStart`): open through
     `apps::launch` (`AppsFolder` → `Target::from_aumid`, `Path` → `Target::from_path`, `Uri` → `Target::from_path` of
     the URI), locate through "Show in Explorer", run as admin through `launch_elevated` (paths only), copy through
     `clipboard` on a worker, power through `session::perform` on a worker after the panel closed (`Power` →
-    `PowerAction`), account settings through `ms-settings:yourinfo`.
+    `PowerAction`), account settings through `ms-settings:yourinfo`. An `app:` item launches as the dock's click does
+    (its first window is brought forward, by AUMID and by path); a failure of anything else is logged without its path.
   - API for L15 and L12:
     ```rust
     pub(crate) struct Launcher { .. }
-    pub(crate) enum AppRequest { WindowsStart }
+    pub(crate) enum AppRequest {
+        WindowsStart,
+        PowerRefused(power::Refusal),   // open the launcher on the cursor's monitor; the panel reads `refusal()`
+    }
     impl Launcher {
         pub(crate) fn new(settings: &dbb_config::Settings, notify_hwnd: isize) -> Self;
         pub(crate) fn apply_settings(&mut self, settings: &dbb_config::Settings);
         pub(crate) fn ui_ready(&mut self);                         // start the apps thread
         pub(crate) fn on_data(&mut self) -> bool;                  // drain the mailbox; true: something changed
+        pub(crate) fn take_requests(&mut self) -> Vec<AppRequest>; // after on_data and execute, oldest first
         pub(crate) fn catalog(&self) -> std::sync::Arc<dbb_launcher::catalog::Catalog>;
         pub(crate) fn pins(&self) -> Vec<dbb_launcher::catalog::Tile>;
         pub(crate) fn recent(&self) -> Vec<dbb_launcher::catalog::Doc>;
@@ -1340,6 +1360,8 @@ pub struct View {
         pub(crate) fn panel_opened(&mut self);                     // recent, updates, Control Panel start, seed pins
         pub(crate) fn panel_closed(&mut self);                     // release the index session, schedule the history write
         pub(crate) fn execute(&mut self, intent: dbb_launcher::intent::Intent) -> Option<AppRequest>;
+        pub(crate) fn refusal(&self) -> Option<power::Refusal>;    // the held refusal of a power action, for this open
+        pub(crate) fn execute_anyway(&mut self, action: dbb_launcher::intent::Power) -> bool; // the armed "... anyway" row
         pub(crate) fn on_resume(&mut self);                        // drop the updates cache
         pub(crate) fn deadline(&self) -> Option<std::time::Instant>;
         pub(crate) fn on_deadline(&mut self, now: std::time::Instant);

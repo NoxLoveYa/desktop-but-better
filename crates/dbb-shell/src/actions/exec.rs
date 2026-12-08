@@ -252,7 +252,8 @@ fn new_window(aumid: Option<&str>, image: Option<&str>, fallback: &Launch) {
 fn reveal(path: &str) {
     let _com = Apartment::enter();
     if !shell_execute("explorer.exe", Some(&format!("/select,\"{path}\"")), None) {
-        log::warn!("Show in Explorer: cannot open {path}");
+        // The path is the user's: the log never names it.
+        log::warn!("Show in Explorer: cannot open the folder");
     }
 }
 

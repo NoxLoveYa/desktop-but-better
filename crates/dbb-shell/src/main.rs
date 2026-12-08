@@ -19,6 +19,7 @@ mod dock;
 mod fullscreen;
 mod glass_window;
 mod guard;
+mod launcher;
 mod logger;
 mod media;
 mod memtrace;
