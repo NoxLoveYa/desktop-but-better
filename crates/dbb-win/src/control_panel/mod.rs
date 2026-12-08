@@ -1,25 +1,29 @@
-//! Control Panel items: enumerate, watch, canonical names (start-launcher.md A4.5).
+//! Control Panel items: enumerate, watch, canonical names (start-launcher.md §4.5).
 //!
 //! The shell's Control Panel folder is enumerated once on a parked worker thread (`dbb-launcher-cpl`, COM STA, background
 //! mode while it reads), then again two seconds after the last change of the registry keys where items are registered.
 //! The keys are watched with `RegNotifyChangeKeyValue`: no polling, the thread sleeps between changes.
 
 mod enumerate;
+mod modules;
 mod watch;
 
 #[cfg(test)]
 mod tests;
 
+use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
 /// One Control Panel item as the shell lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CplItem {
-    /// `SIGDN_DESKTOPABSOLUTEPARSING`: a parsing name `ShellExecuteExW` and `SHCreateItemFromParsingName` take.
+    /// `SIGDN_DESKTOPABSOLUTEPARSING`: a parsing name `ShellExecuteExW` and `SHCreateItemFromParsingName` take. Items whose
+    /// id `SHCreateItemFromParsingName` rejects are not listed.
     pub id: String,
     /// `SIGDN_NORMALDISPLAY`, in the user's display language.
     pub name: String,
@@ -36,7 +40,8 @@ pub enum CplEvent {
     Failed(String),
 }
 
-/// The worker thread. Dropping it ends the thread and joins it.
+/// The worker thread. Dropping it ends the thread and joins it, waiting at most 2 s: a worker that hangs inside a vendor
+/// module is leaked with its quit event.
 pub struct Watcher {
     /// The quit event, as an integer so the struct is `Send`.
     quit: isize,
@@ -89,14 +94,37 @@ impl Drop for Watcher {
         unsafe {
             let _ = SetEvent(quit);
         }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if self
+            .thread
+            .take()
+            .is_some_and(|t| !join_within(t, STOP_WAIT))
+        {
+            // The worker may still wait on the event: leaking the handle is safe, closing it is not.
+            log::warn!("control panel: the worker did not stop within {STOP_WAIT:?}; left running");
+            return;
         }
         // SAFETY: the thread is joined, so nothing waits on the handle any more.
         unsafe {
             let _ = CloseHandle(quit);
         }
     }
+}
+
+/// How long `Watcher::drop` waits for the worker: a vendor module inside a read may hang it, and the shell's exit and
+/// taskbar restore must not wait for that.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// Joins `thread` when it ends within `limit`; otherwise leaks it (`mem::forget`) and returns false.
+fn join_within(thread: JoinHandle<()>, limit: Duration) -> bool {
+    let ms = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX - 1);
+    // SAFETY: the handle belongs to `thread`, which is alive for the call.
+    let ended = unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), ms) } == WAIT_OBJECT_0;
+    if ended {
+        let _ = thread.join();
+    } else {
+        std::mem::forget(thread);
+    }
+    ended
 }
 
 /// The words of a canonical name without its company: "Microsoft.DeviceManager" gives `["device", "manager"]`.

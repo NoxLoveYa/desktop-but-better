@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
-use super::watch::{wait_ms, Debounce, DEBOUNCE};
-use super::{canonical_words, clsid_of, enumerate, CplItem};
+use super::modules::is_outside;
+use super::watch::{report, wait_ms, Debounce, DEBOUNCE};
+use super::{canonical_words, clsid_of, enumerate, join_within, CplItem};
 
 fn words(s: &str) -> Vec<String> {
     canonical_words(s)
@@ -164,6 +165,66 @@ fn all_items_child_is_told_by_its_trailing_zero_segment() {
     ));
 }
 
+#[test]
+fn report_sends_changes_and_resends_after_a_failure() {
+    use std::cell::RefCell;
+
+    use super::CplEvent;
+
+    let sent = RefCell::new(Vec::new());
+    let notify = |e: CplEvent| {
+        sent.borrow_mut().push(match e {
+            CplEvent::List(l) => format!("list {}", l.len()),
+            CplEvent::Failed(e) => format!("failed {e}"),
+        });
+    };
+    let mut last = None;
+    let list = || Ok(vec![item("a"), item("b")]);
+    report(list(), &notify, &mut last);
+    report(list(), &notify, &mut last);
+    assert_eq!(
+        *sent.borrow(),
+        ["list 2"],
+        "an equal list is not sent twice"
+    );
+    report(Err("boom".into()), &notify, &mut last);
+    assert!(last.is_none(), "a failure forgets the last list");
+    report(list(), &notify, &mut last);
+    assert_eq!(*sent.borrow(), ["list 2", "failed boom", "list 2"]);
+}
+
+#[test]
+fn modules_outside_the_windows_directory_are_told_apart() {
+    let win = r"C:\WINDOWS";
+    assert!(!is_outside(r"C:\Windows\System32\shell32.dll", win));
+    assert!(!is_outside(r"\\?\c:\windows\winsxs\x\comctl32.dll", win));
+    assert!(is_outside(r"C:\Program Files\Vendor\ext.dll", win));
+    assert!(
+        is_outside(r"C:\Windows.old\x.dll", win),
+        "a sibling folder that starts with the same letters is outside"
+    );
+    assert!(is_outside(r"D:\Windows\x.dll", win));
+    assert!(
+        !is_outside(r"C:\Windows\x.dll", r"C:\Windows\"),
+        "trailing slash"
+    );
+}
+
+#[test]
+fn join_within_joins_a_finished_thread_and_leaks_a_hung_one() {
+    let done = std::thread::spawn(|| {});
+    assert!(join_within(done, Duration::from_secs(5)));
+
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let hung = std::thread::spawn(move || {
+        let _ = hold.recv();
+    });
+    let t = Instant::now();
+    assert!(!join_within(hung, Duration::from_millis(100)));
+    assert!(t.elapsed() < Duration::from_secs(2), "the wait is bounded");
+    let _ = release.send(());
+}
+
 /// Live (reads the shell and the registry; opens nothing): `cargo test -p dbb-win control_panel -- --ignored --nocapture`.
 #[test]
 #[ignore = "reads the live Control Panel folder; prints numbers"]
@@ -291,10 +352,11 @@ mod live {
             .map(|i| i.id.as_str())
             .collect();
         println!(
-            "SHParseDisplayName: {} of {} ids parsed; failed: {failed:?}",
+            "SHCreateItemFromParsingName: {} of {} ids parsed; failed: {failed:?}",
             items.len() - failed.len(),
             items.len()
         );
+        assert!(failed.is_empty(), "the list keeps only ids that parse");
     }
 
     fn report_modules(before: &[String], after: &[String]) {

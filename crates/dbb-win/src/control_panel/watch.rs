@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, QS_ALLINPUT,
 };
 
+use super::modules::Snapshot;
 use super::{enumerate, CplEvent, CplItem};
 
 /// A change is read again this long after the **last** change (a registration writes several values in a row).
@@ -194,8 +195,21 @@ impl Drop for BackgroundMode {
 fn publish(notify: &dyn Fn(CplEvent), last: &mut Option<Arc<Vec<CplItem>>>) {
     let result = {
         let _background = BackgroundMode::enter();
-        enumerate::list()
+        let modules = Snapshot::take();
+        let result = enumerate::list();
+        modules.warn_new_outside_windows();
+        result
     };
+    report(result, notify, last);
+}
+
+/// Sends a read's outcome: a list only when it differs from the last one sent, a failure always (and it forgets the last
+/// list, so the next good read is sent even if it equals the one before the failure).
+pub(super) fn report(
+    result: Result<Vec<CplItem>, String>,
+    notify: &dyn Fn(CplEvent),
+    last: &mut Option<Arc<Vec<CplItem>>>,
+) {
     match result {
         Ok(items) if last.as_deref() == Some(&items) => {
             log::debug!("control panel: list unchanged")
@@ -207,6 +221,7 @@ fn publish(notify: &dyn Fn(CplEvent), last: &mut Option<Arc<Vec<CplItem>>>) {
             notify(CplEvent::List(list));
         }
         Err(e) => {
+            *last = None;
             log::warn!("control panel: {e}");
             notify(CplEvent::Failed(e));
         }

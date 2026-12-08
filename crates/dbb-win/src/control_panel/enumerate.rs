@@ -2,14 +2,13 @@
 
 use std::collections::HashSet;
 
-#[cfg(test)]
-use windows::core::PCWSTR;
 use windows::core::{w, HSTRING};
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_ControlPanelFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem,
-    KF_FLAG_DEFAULT, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
+    BHID_EnumItems, FOLDERID_ControlPanelFolder, IEnumShellItems, IShellItem,
+    SHCreateItemFromParsingName, SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
 };
 
 use super::{clsid_of, CplItem};
@@ -68,6 +67,11 @@ pub(super) fn read_item(item: &IShellItem) -> Option<CplItem> {
     let name = display(item, SIGDN_NORMALDISPLAY)?;
     let id = display(item, SIGDN_DESKTOPABSOLUTEPARSING)?;
     if is_placeholder_name(&name) || id.is_empty() {
+        return None;
+    }
+    // An id `ShellExecuteExW` and the icon worker could not resolve would be a dead row.
+    if !parses(&id) {
+        log::debug!("control panel: dropped {name:?}: its id does not parse: {id:?}");
         return None;
     }
     let canonical = clsid_of(&id).and_then(canonical_name);
@@ -144,41 +148,8 @@ fn canonical_name(clsid: &str) -> Option<String> {
     (!name.trim().is_empty()).then_some(name)
 }
 
-/// Whether the shell can turn a parsing name into an item id, without opening anything (live test).
-#[cfg(test)]
+/// Whether the shell can turn a parsing name into an item, without opening anything.
 pub(super) fn parses(id: &str) -> bool {
-    use std::ffi::c_void;
-    use windows::core::HRESULT;
-
-    // Declared here: the workspace's `windows` features do not include `Win32_UI_Shell_Common`, which gates the crate's
-    // own bindings of these two (the root `Cargo.toml` is not this package's file).
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHParseDisplayName(
-            name: PCWSTR,
-            bind_ctx: *mut c_void,
-            pidl: *mut *mut c_void,
-            attrs_in: u32,
-            attrs_out: *mut u32,
-        ) -> HRESULT;
-        fn ILFree(pidl: *const c_void);
-    }
-
-    let name = HSTRING::from(id);
-    let mut pidl: *mut c_void = std::ptr::null_mut();
-    // SAFETY: `pidl` is written only on success and freed with `ILFree`; the other pointers are null as documented.
-    unsafe {
-        let ok = SHParseDisplayName(
-            PCWSTR(name.as_ptr()),
-            std::ptr::null_mut(),
-            &mut pidl,
-            0,
-            std::ptr::null_mut(),
-        )
-        .is_ok();
-        if ok {
-            ILFree(pidl);
-        }
-        ok
-    }
+    // SAFETY: a plain call; the returned item (if any) is released when dropped.
+    unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(id), None) }.is_ok()
 }
