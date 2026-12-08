@@ -1319,7 +1319,7 @@ pub struct View {
 | The WUA call starts the update service or is slow [U] | At most once per 10 minutes and only at an open, on a worker; the L7c live test measures it and the service state; a late answer only updates the next open |
 | Enumerating the Control Panel loads third-party `.cpl` modules into dbb-shell [U] | The L6b live test lists them. If any appear, the follow-up runs the enumeration in a short child process (`dbb-shell --list-control-panel`, JSON on stdout), so a faulty module cannot crash the shell |
 | `ShellExecuteExW` refuses a Control Panel parsing name [U] | L6b proves `SHParseDisplayName` on every id; D14 opens five; the fallback is `SEE_MASK_INVOKEIDLIST` with that PIDL in `apps::launch` (a follow-up package) |
-| Settings index format changes (undocumented) | Unknown shapes skipped; fallback table under 20 parsed entries |
+| Settings index format changes (undocumented) | Unknown shapes skipped; the fallback table is the v1 source of Settings rows anyway (§4.3), the XML only adds keywords |
 | OLE DB code size and unsafe | Kept in `search_index` behind a 3-function API; the live test measures it once; failure hides the Files section |
 | A slow shell call stalls icons | File icons by extension only; apps and Control Panel icons as the dock's (shared worker) |
 | Open latency above 100 ms | Option B is always first, so refraction cannot delay it; measure in L12; if above, a follow-up keeps one hidden panel window parked for a minute after close |
