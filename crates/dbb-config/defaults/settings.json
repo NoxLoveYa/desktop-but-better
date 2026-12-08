@@ -70,6 +70,7 @@
   "launcher": {
     "enabled": true,
     "win_key": true,
+    "in_fullscreen": false,
     "file_search": true,
     "recent_files": true,
     "history": true

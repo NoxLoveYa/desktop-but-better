@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use dbb_launcher::winkey::Cmd;
+use dbb_launcher::winkey::{Cmd, Trigger};
 use dbb_win::backdrop::Rect;
 
 use super::switch::now_tick;
@@ -107,8 +107,12 @@ impl App {
     /// up on one the UI does not take) and toggles the panel on the cursor's monitor; a `Close` closes it.
     pub(super) fn on_launcher(&mut self, wparam: usize, lparam: isize) {
         let (cmd, tick) = hook::decode_launcher(wparam, lparam);
-        if let Cmd::Open { seq, .. } = cmd {
+        if let Cmd::Open { seq, trigger } = cmd {
             hook::ack_launcher(seq);
+            if trigger == Trigger::WinKey {
+                // The A/B diagnostic of the Win mask strategy (`docs/start-launcher.md` 2.1).
+                log::info!("{}", hook::win_open_line(seq));
+            }
         }
         let open = self.launcher.is_open();
         match plan_command(cmd, self.quitting, self.launcher_keys_wanted(), open) {
@@ -218,9 +222,9 @@ impl App {
     /// machine and the Start click are switched, a panel that is open while the launcher is off closes, and one that stays
     /// open is handed the new data.
     pub(super) fn sync_launcher(&mut self) {
-        let (enabled, win_key) = {
+        let (enabled, win_key, in_fullscreen) = {
             let l = &self.settings.launcher;
-            (l.enabled, l.win_key)
+            (l.enabled, l.win_key, l.in_fullscreen)
         };
         self.launcher.apply_settings(&self.settings);
         let open = self.launcher.is_open();
@@ -228,6 +232,8 @@ impl App {
             // Before the hook's gate goes off: the close gives back the keys the hook still holds for this panel.
             self.launcher.close();
         }
+        // The setting first: the gate reads it when the launcher is switched on.
+        self.switch.set_launcher_in_fullscreen(in_fullscreen);
         self.switch.set_launcher(enabled && win_key);
         crate::top_bar::set_launcher_start(enabled);
         if enabled && open {

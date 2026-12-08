@@ -91,6 +91,7 @@ pub const LOCAL_KEYS: &[&str] = &[
     // A pasted preset must never install a keyboard hook or carry someone's pins (`docs/start-launcher.md` 9).
     "launcher.enabled",
     "launcher.win_key",
+    "launcher.in_fullscreen",
     "launcher.file_search",
     "launcher.recent_files",
     "launcher.history",

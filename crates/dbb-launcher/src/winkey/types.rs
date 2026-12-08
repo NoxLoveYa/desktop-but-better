@@ -84,12 +84,30 @@ pub enum Ahead {
     Drop,
 }
 
+/// Where the mask key of a held Win key may be sent (`docs/start-launcher.md` 2.1, "Strategies"). The machine never
+/// swallows a Win event; the caller may, for the `Up` of a hold, replace the real up by its own injected one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    /// Not the start or the end of a Win hold.
+    No,
+    /// This Win down starts a hold (the machine is in `WinHeld`): the mask of `mask` may wait for the matching up. Also
+    /// Ctrl+Win and Shift+Win, which start a hold that never opens a panel (and arms no mouse hook).
+    Down,
+    /// This is the up of the held Win key, whether the hold was clean or not (a mouse click or a hold past
+    /// `HOLD_MAX_MS` spoil it, but it still ends here), as long as no other key went down during the hold: if the
+    /// caller put the mask off, it is owed now, and the caller may replace this up by `mask key, same up` (never lose
+    /// it: when its own `SendInput` fails the real up passes). A hold with another key down (Win+E, Win+Shift+S) ends
+    /// with `No`: Windows runs a shortcut, so its real up passes untouched. A `Down` is closed by at most one `Up`.
+    Up,
+}
+
 /// The machine's answer to one event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub swallow: bool,
     /// Inject `0xE8` down and up (tag [`MASK_TAG`]) after this event.
     pub mask: bool,
+    pub tap: Tap,
     pub mouse: MouseHook,
     pub post: Option<Cmd>,
     pub ahead: Ahead,
@@ -100,6 +118,7 @@ impl Verdict {
     pub const PASS: Verdict = Verdict {
         swallow: false,
         mask: false,
+        tap: Tap::No,
         mouse: MouseHook::Keep,
         post: None,
         ahead: Ahead::Keep,

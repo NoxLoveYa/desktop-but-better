@@ -154,7 +154,7 @@ fn the_mouse_answers_disarm_in_every_state_but_an_armed_hold() {
 fn a_lost_win_up_while_idle_costs_no_press() {
     for vk in [VK_LWIN, VK_RWIN] {
         let mut m = Machine::new();
-        // Ctrl+Win is masked without a hold; its up is lost.
+        // Ctrl+Win is an unarmed hold; its up is lost.
         let v = m.key(
             KeyIn {
                 ctrl: true,
@@ -179,8 +179,32 @@ fn a_lost_win_up_while_idle_costs_no_press() {
 }
 
 #[test]
+fn a_lost_up_of_an_armed_plain_tap_does_not_block_ctrl_esc() {
+    let mut m = Machine::new();
+    assert_eq!(m.key(dn(VK_LWIN, 0), IDLE).mouse, MouseHook::Arm);
+    // The Win up was lost: the physical state says no Win key is down. Ctrl (wins_down 0) starts over and disarms.
+    let v = m.key(
+        KeyIn {
+            ctrl: true,
+            ..dn(VK_LCONTROL, 9000)
+        },
+        IDLE,
+    );
+    assert_eq!((v.swallow, v.mouse), (false, MouseHook::Disarm));
+    let v = m.key(ctrl_esc(9100), IDLE);
+    assert!(v.swallow);
+    assert_eq!(v.post, open_cmd(1, Trigger::CtrlEsc));
+    // The hook was also disarmed when Esc itself is the first key after the lost up.
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    let v = m.key(ctrl_esc(9000), IDLE);
+    assert_eq!((v.swallow, v.mouse), (true, MouseHook::Disarm));
+    assert_eq!(v.post, open_cmd(1, Trigger::CtrlEsc));
+}
+
+#[test]
 fn a_lost_up_of_one_win_key_does_not_block_the_other_or_ctrl_esc() {
-    // Ctrl+RWin is masked without a hold; its up is lost. The caller reads the physical state: no Win key is down.
+    // Ctrl+RWin is an unarmed hold; its up is lost. The caller reads the physical state: no Win key is down.
     let ctrl_rwin = KeyIn {
         ctrl: true,
         ..dn(VK_RWIN, 0)

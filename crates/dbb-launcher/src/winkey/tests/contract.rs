@@ -26,7 +26,7 @@ fn held(v: Verdict) -> bool {
 }
 
 #[test]
-fn ctrl_win_and_shift_win_are_masked_without_a_panel() {
+fn ctrl_win_and_shift_win_are_masked_without_a_panel_or_a_mouse_hook() {
     for k in [
         KeyIn {
             ctrl: true,
@@ -42,11 +42,19 @@ fn ctrl_win_and_shift_win_are_masked_without_a_panel() {
             m.key(k, IDLE),
             Verdict {
                 mask: true,
+                tap: Tap::Down,
                 ..Verdict::PASS
             },
             "{k:?}: no mask-less Start, no armed mouse hook"
         );
-        assert_eq!(m.key(up(VK_LWIN, 50), IDLE), Verdict::PASS);
+        assert_eq!(
+            m.key(up(VK_LWIN, 50), IDLE),
+            Verdict {
+                tap: Tap::Up,
+                mouse: MouseHook::Disarm,
+                ..Verdict::PASS
+            }
+        );
         assert!(!m.is_opening());
     }
 }
@@ -73,6 +81,7 @@ fn a_win_up_after_active_went_false_opens_nothing() {
     assert_eq!(
         v,
         Verdict {
+            tap: Tap::Up, // the mask that waited for this up is still owed
             mouse: MouseHook::Disarm,
             ..Verdict::PASS
         }

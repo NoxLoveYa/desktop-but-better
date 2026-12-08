@@ -147,9 +147,15 @@ fn a_thread_that_could_not_be_started_leaves_the_state_stopped() {
 // --- the launcher's gate (`docs/start-launcher.md` 2.4) --------------------------------------------------------------
 
 fn launcher(on: bool, fullscreen: bool, sticky: bool) -> LauncherGate {
+    launcher_in(on, fullscreen, sticky, false)
+}
+
+/// As [`launcher`] with `launcher.in_fullscreen` as given.
+fn launcher_in(on: bool, fullscreen: bool, sticky: bool, in_fullscreen: bool) -> LauncherGate {
     LauncherGate {
         on,
         fullscreen,
+        in_fullscreen,
         sticky,
     }
 }
@@ -164,6 +170,35 @@ fn the_launcher_is_active_only_when_on_without_a_fullscreen_front_and_without_st
             "on {on}, fullscreen {fullscreen}, sticky {sticky}"
         );
     }
+}
+
+#[test]
+fn launcher_in_fullscreen_lets_the_launcher_stay_active_over_a_fullscreen_app_and_nothing_else() {
+    for bits in 0..16u32 {
+        let (on, fullscreen, sticky, in_fullscreen) =
+            (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+        let l = launcher_in(on, fullscreen, sticky, in_fullscreen);
+        assert_eq!(
+            l.active(),
+            on && (in_fullscreen || !fullscreen) && !sticky,
+            "on {on}, fullscreen {fullscreen}, sticky {sticky}, in_fullscreen {in_fullscreen}"
+        );
+        // The flags the procedure reads, and the hook, follow it; the switcher (off here) is not moved.
+        let none = gate(false, fullscreen, false);
+        assert_eq!(active_flags(&none, &l).launcher, l.active());
+        assert_eq!(hook_wanted(&none, &l), l.active());
+        assert_eq!(thread_wanted(&none, &l), on);
+    }
+    // Over a game with the setting on, the Win machine and the hook stay, whether the switcher is on or off.
+    let l = launcher_in(true, true, false, true);
+    assert!(l.active() && hook_wanted(&gate(false, true, false), &l));
+    assert_eq!(
+        active_flags(&gate(false, true, false), &l),
+        Active {
+            switcher: false,
+            launcher: true
+        }
+    );
 }
 
 #[test]

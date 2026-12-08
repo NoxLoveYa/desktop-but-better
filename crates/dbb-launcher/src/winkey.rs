@@ -11,6 +11,10 @@
 //! - The hook thread keeps one `Machine` for its whole life across hook restarts and builds it with
 //!   [`Machine::with_seq`] from the last sequence number it produced, so a restarted thread never counts below the
 //!   UI's last acknowledgement.
+//! - `Verdict::tap` lets the caller move the mask of a held Win key from its down to its up (`Tap::Down`, `Tap::Up`).
+//!   The machine's own verdict never changes: it still never swallows a Win event, and `mask` is still set on the down.
+//!   `Tap::Up` marks the up of a hold in which no other key went down (a shortcut such as Win+E keeps its real up). A
+//!   caller that replaces the up by its own injected one must pass the real up when that injection fails.
 //! - [`MASK_TAG`] and [`LADDER_TAG`] must equal `switcher::rules`'s mask tag and `dbb_activate::LADDER_TAG`
 //!   (L10 asserts it in a test).
 
@@ -18,7 +22,7 @@ use crate::typeahead::{KeySet, CAP};
 
 mod types;
 
-pub use types::{Ahead, Cmd, Facts, KeyIn, Mouse, MouseHook, Trigger, Verdict};
+pub use types::{Ahead, Cmd, Facts, KeyIn, Mouse, MouseHook, Tap, Trigger, Verdict};
 
 /// `dwExtraInfo` of the mask key (`VK 0xE8`, "DBMK") the takeover injects after a Win down.
 pub const MASK_TAG: usize = 0x4442_4D4B;
@@ -37,6 +41,9 @@ pub const STALE_MS: u32 = 300;
 pub const TYPEAHEAD_MS: u32 = 600;
 
 const VK_ESCAPE: u32 = 0x1B;
+const VK_SHIFT: u32 = 0x10;
+const VK_LSHIFT: u32 = 0xA0;
+const VK_RSHIFT: u32 = 0xA1;
 const VK_CONTROL: u32 = 0x11;
 const VK_MENU: u32 = 0x12;
 const VK_LWIN: u32 = 0x5B;
@@ -51,10 +58,13 @@ const FAKE_LCTRL_SCAN: u32 = 0x21D;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Idle,
-    /// A Win key is down. `armed`: the scoped mouse hook was asked for and not yet disarmed.
+    /// A Win key is down. `armed`: the scoped mouse hook was asked for and not yet disarmed (a Ctrl+Win or Shift+Win
+    /// hold never is). `clean`: nothing spoiled the hold for the panel (it is the only one that may post). `chord`:
+    /// another key went down during the hold, so Windows has a shortcut to run and the up is left alone.
     WinHeld {
         vk: u32,
         clean: bool,
+        chord: bool,
         since: u32,
         armed: bool,
     },
@@ -114,6 +124,11 @@ const fn is_modifier_vk(vk: u32) -> bool {
     )
 }
 
+/// Shift is not in [`is_modifier_vk`]: typing holds it like any key, it is no shortcut of its own (§2.2).
+const fn is_shift_vk(vk: u32) -> bool {
+    matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT)
+}
+
 impl Machine {
     pub const fn new() -> Self {
         Self::with_seq(0)
@@ -160,6 +175,7 @@ impl Machine {
     pub fn mouse(&mut self, _m: Mouse, now: u32, win_down: bool) -> MouseHook {
         let State::WinHeld {
             vk,
+            chord,
             since,
             armed: true,
             ..
@@ -175,6 +191,7 @@ impl Machine {
         self.state = State::WinHeld {
             vk,
             clean: false,
+            chord,
             since,
             armed: !expired,
         };
@@ -263,30 +280,44 @@ impl Machine {
         if std::mem::take(&mut self.skip_win) {
             return Verdict::PASS;
         }
-        if k.ctrl || k.shift {
-            // Ctrl+Win, Shift+Win: masked so Windows' Start stays shut, and no panel (§2.2, §2.10).
-            return Verdict {
-                mask: true,
-                ..Verdict::PASS
-            };
-        }
+        // Ctrl+Win, Shift+Win: a hold like any other (masked, the mask may wait for the up), but never a panel (§2.2,
+        // §2.10) and no scoped mouse hook.
+        let plain = !(k.ctrl || k.shift);
         self.state = State::WinHeld {
             vk: k.vk,
-            clean: true,
+            clean: plain,
+            chord: false,
             since: k.time,
-            armed: true,
+            armed: plain,
         };
         Verdict {
             mask: true,
-            mouse: MouseHook::Arm,
+            tap: Tap::Down,
+            mouse: if plain {
+                MouseHook::Arm
+            } else {
+                MouseHook::Keep
+            },
             ..Verdict::PASS
         }
+    }
+
+    /// The up of the held Win key was never seen: handle `k` as in `Idle`. The hook that was armed for the lost hold
+    /// goes unless `k` arms it again.
+    fn start_over(&mut self, k: KeyIn, f: Facts, armed: bool) -> Verdict {
+        self.state = State::Idle;
+        let mut v = self.idle(k, f);
+        if armed && v.mouse != MouseHook::Arm {
+            v.mouse = MouseHook::Disarm;
+        }
+        v
     }
 
     fn in_win_held(&mut self, k: KeyIn, f: Facts) -> Verdict {
         let State::WinHeld {
             vk,
             mut clean,
+            mut chord,
             since,
             mut armed,
         } = self.state
@@ -298,12 +329,12 @@ impl Machine {
             // A new press of the same key, or of the other Win key while the held one is physically up: the up of
             // the held key was never seen. Start over; the hook that was armed for the lost hold goes unless the new
             // press arms it again.
-            self.state = State::Idle;
-            let mut v = self.idle(k, f);
-            if armed && v.mouse != MouseHook::Arm {
-                v.mouse = MouseHook::Disarm;
-            }
-            return v;
+            return self.start_over(k, f, armed);
+        }
+        if !k.up && !k.repeat && k.wins_down & win_bit(vk) == 0 {
+            // Another key goes down while the held Win key is physically up: its up was never seen (an armed hold
+            // too, when the mouse hook has not met it yet). Start over.
+            return self.start_over(k, f, armed);
         }
         let mut v = Verdict::PASS;
         if k.time.wrapping_sub(since) > HOLD_MAX_MS {
@@ -315,9 +346,16 @@ impl Machine {
         }
         if k.vk != vk {
             clean = false;
+            // A modifier is no shortcut by itself (a bare Win+Shift tap has no Windows action): only a key that is
+            // not a modifier makes the hold a chord.
+            chord |= !k.up && !k.repeat && !is_modifier_vk(k.vk) && !is_shift_vk(k.vk);
         } else if k.up {
             self.state = State::Idle;
             v.mouse = MouseHook::Disarm;
+            // A hold with a shortcut keeps its real up: Windows has no Start to open for it.
+            if !chord {
+                v.tap = Tap::Up;
+            }
             if clean && f.active {
                 v.post = Some(self.open_or_close(f, k.time, Trigger::WinKey));
             }
@@ -326,6 +364,7 @@ impl Machine {
         self.state = State::WinHeld {
             vk,
             clean,
+            chord,
             since,
             armed,
         };
@@ -368,7 +407,10 @@ impl Machine {
             self.leave_opening();
             let mut v = self.idle(k, f);
             v.ahead = Ahead::Drop;
-            if let State::WinHeld { clean, .. } = &mut self.state {
+            if let State::WinHeld {
+                clean, armed: true, ..
+            } = &mut self.state
+            {
                 // A Win tap while the panel is not open yet must not post a second `Open`; with the panel open it
                 // is a plain tap and closes it.
                 *clean = f.panel_open;

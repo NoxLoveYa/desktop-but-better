@@ -18,6 +18,7 @@ fn the_code_defaults_keep_the_launcher_off_and_its_options_on() {
         Launcher {
             enabled: false,
             win_key: true,
+            in_fullscreen: false,
             file_search: true,
             recent_files: true,
             history: true,
@@ -37,6 +38,7 @@ fn the_written_defaults_name_every_key_but_the_absent_pins() {
     for (key, want) in [
         ("launcher.enabled", false),
         ("launcher.win_key", true),
+        ("launcher.in_fullscreen", false),
         ("launcher.file_search", true),
         ("launcher.recent_files", true),
         ("launcher.history", true),
@@ -65,6 +67,7 @@ fn every_launcher_key_survives_a_round_trip() {
             launcher: Launcher {
                 enabled: true,
                 win_key: false,
+                in_fullscreen: true,
                 file_search: false,
                 recent_files: false,
                 history: false,
@@ -106,15 +109,16 @@ fn absent_pins_and_an_empty_list_stay_apart() {
 #[test]
 fn bad_values_fall_back_with_a_warning_each() {
     let p = parse(
-        r#"{"launcher": {"enabled": "yes", "win_key": 0, "file_search": null,
-            "recent_files": [], "history": {}, "pinned": "none"}}"#,
+        r#"{"launcher": {"enabled": "yes", "win_key": 0, "in_fullscreen": "on",
+            "file_search": null, "recent_files": [], "history": {}, "pinned": "none"}}"#,
     )
     .unwrap();
     assert_eq!(p.settings.launcher, Launcher::default());
-    assert_eq!(p.warnings.len(), 6, "{:?}", p.warnings);
+    assert_eq!(p.warnings.len(), 7, "{:?}", p.warnings);
     for key in [
         "enabled",
         "win_key",
+        "in_fullscreen",
         "file_search",
         "recent_files",
         "history",
@@ -157,6 +161,10 @@ fn the_diff_names_each_launcher_key() {
     };
     assert_eq!(change(|s| s.launcher.enabled = true), ["launcher.enabled"]);
     assert_eq!(change(|s| s.launcher.win_key = false), ["launcher.win_key"]);
+    assert_eq!(
+        change(|s| s.launcher.in_fullscreen = true),
+        ["launcher.in_fullscreen"]
+    );
     assert_eq!(
         change(|s| s.launcher.file_search = false),
         ["launcher.file_search"]

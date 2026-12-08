@@ -100,7 +100,8 @@ impl Switcher {
     }
 
     /// `launcher.enabled` and `launcher.win_key` and not locked. On: the thread runs and the hook is installed unless a
-    /// fullscreen app is in front or Sticky Keys is on (the Win machine is then inactive and Windows' Start stays).
+    /// fullscreen app is in front (and [`set_launcher_in_fullscreen`](Self::set_launcher_in_fullscreen) is off) or Sticky
+    /// Keys is on (the Win machine is then inactive and Windows' Start stays).
     pub fn set_launcher(&mut self, on: bool) {
         if self.launcher.on != on {
             let before = self.hook_now();
@@ -110,7 +111,8 @@ impl Switcher {
     }
 
     /// A fullscreen app is (no longer) in front. Over one, the hook is removed unless
-    /// [`set_in_fullscreen`](Self::set_in_fullscreen) is on.
+    /// [`set_in_fullscreen`](Self::set_in_fullscreen) is on (for the switcher) or the launcher's
+    /// [`set_launcher_in_fullscreen`](Self::set_launcher_in_fullscreen) is on.
     ///
     /// The hook also reads the fact, to send no key (the menu mask key) while a fullscreen app is in front, hook or not,
     /// unless [`set_in_fullscreen`](Self::set_in_fullscreen) is on.
@@ -124,8 +126,20 @@ impl Switcher {
         }
     }
 
+    /// `launcher.in_fullscreen` (with the launcher and its Win key on): the Win machine stays active over a fullscreen
+    /// app, which also keeps the hook installed there, and its Win mask key and type-ahead replay go to the game's
+    /// foreground too. Off: the machine is inactive over one and Windows' Start answers.
+    pub fn set_launcher_in_fullscreen(&mut self, in_fullscreen: bool) {
+        hook::set_launcher_in_fullscreen(in_fullscreen);
+        if self.launcher.in_fullscreen != in_fullscreen {
+            let before = self.hook_now();
+            self.launcher.in_fullscreen = in_fullscreen;
+            self.update(before);
+        }
+    }
+
     /// `switcher.in_fullscreen` as [`keys_allowed`] decided: the hook stays over a fullscreen app, and sends its unassigned
-    /// menu mask key there. It never keeps the launcher's Win machine active over one.
+    /// menu mask key there. It never keeps the launcher's Win machine active over one (`launcher.in_fullscreen` does).
     pub fn set_in_fullscreen(&mut self, in_fullscreen: bool) {
         hook::set_keys_in_fullscreen(in_fullscreen);
         if self.gate.in_fullscreen != in_fullscreen {

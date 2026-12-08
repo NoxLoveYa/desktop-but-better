@@ -2,8 +2,9 @@
 //! the switcher's procedure reads, the posts to the app, the one-shot type-ahead timer and the replay of held keys.
 //! Everything that is not a Windows call is in [`WinState`] and the pure helpers; this file is the glue.
 //!
-//! In the procedure nothing allocates, locks, logs or waits: a key costs the machine, at most one `PostMessageW`, at most
-//! one `SendInput` (the replay) and thread messages to itself. Whatever needs a log line or a hook (the scoped mouse
+//! In the procedure nothing allocates, locks, logs or waits: a key costs the machine, at most one `PostMessageW`, the
+//! `SendInput` call of the mask or of the replaced Win up (plus one that releases a lone key down, when the system took
+//! only that), the one of the replay, and thread messages to itself. Whatever needs a log line or a hook (the scoped mouse
 //! hook, the timer, the count of lost keys) goes through thread messages the loop handles.
 
 use std::cell::{Cell, RefCell};
@@ -11,16 +12,20 @@ use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use dbb_launcher::winkey::{Cmd, MouseHook, TYPEAHEAD_MS};
+use dbb_launcher::winkey::{Cmd, MouseHook, Verdict, TYPEAHEAD_MS};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
 
 use super::cmd::encode;
 use super::decide::Part;
-use super::keyio::{read_physical, send_inputs};
+use super::keyio::{read_physical, send_counted, send_inputs};
 use super::replay::{Batch, Held};
-use super::ui::{front_fullscreen, launcher_active, launcher_facts, COUNTERS, LAST_OPEN};
+use super::ui::{
+    front_fullscreen, launcher_active, launcher_facts, launcher_in_fullscreen, press_masked,
+    set_press_masked, COUNTERS, LAST_OPEN,
+};
+use super::winmask::{self, WinKey};
 use super::winstate::{Stepped, TimerAct, WinState};
 use super::{mouse, post_thread, MSG_ARM_MOUSE, MSG_DISARM_MOUSE, MSG_LOST};
 use crate::switcher::rules::{needs_physical, win_key_in, Physical};
@@ -45,6 +50,8 @@ pub(super) fn with_state<R>(f: impl FnOnce(&mut WinState) -> R) -> Option<R> {
 /// A fresh machine for a thread that starts: its numbers continue above the last open any earlier thread produced.
 pub(super) fn reset() {
     with_state(|s| *s = WinState::new(LAST_OPEN.load(Ordering::Acquire)));
+    // Reads `DBB_WIN_MASK` and logs the strategy now, so the procedure never reads the environment.
+    winmask::strategy();
 }
 
 /// Runs the Win machine for one raw event and does what its verdict says (post, mask request, timer, mouse hook, replay).
@@ -67,13 +74,38 @@ pub(super) fn key_part(app: isize, vk: u32, scan: u32, flags: u32, time: u32) ->
         ))
     })
     .flatten();
-    stepped.map_or_else(Part::default, |st| carry_out(app, time, st))
+    stepped.map_or_else(Part::default, |st| {
+        carry_out(app, WinKey { vk, scan, flags }, time, st)
+    })
 }
 
-/// What the verdict asks of the thread, in the order the spec gives: the post and its result, the timer, the mouse hook,
-/// the type-ahead. The Win key itself is never swallowed (the machine only asks for Ctrl+Esc and the held keys).
-fn carry_out(app: isize, tick: u32, st: Stepped) -> Part {
+/// Sends what the strategy (`winmask`) wants for this Win event (`winmask::send_win_mask`). `true`: the real up was
+/// replaced (all three injected events were taken) and the caller swallows it. When the system takes less, or the
+/// launcher is not in charge any more at the up, nothing is swallowed and the real up passes: no Win key is left down.
+fn send_win_mask(key: WinKey, v: Verdict) -> bool {
+    let sent = winmask::send_win_mask(
+        winmask::strategy(),
+        key,
+        v,
+        press_masked(),
+        up_allowed,
+        send_counted,
+    );
+    set_press_masked(sent.press_masked);
+    sent.swallow
+}
+
+/// The launcher may replace a Win up: it is still active (the machine saw the down, but the launcher may have been
+/// turned off or a fullscreen app may have come up since), and over a fullscreen app only with `launcher.in_fullscreen`.
+fn up_allowed() -> bool {
+    launcher_active() && (!front_fullscreen() || launcher_in_fullscreen())
+}
+/// What the verdict asks of the thread, in the order the spec gives: the mask key (before the post, so the UI's line of
+/// an open reads the final state), the post and its result, the timer, the mouse hook, the type-ahead. `event` is the
+/// raw key and `tick` its time. The machine never swallows a Win key; only a replaced Win up is swallowed, here.
+fn carry_out(app: isize, key: WinKey, tick: u32, st: Stepped) -> Part {
     let v = st.verdict;
+    let replaced = send_win_mask(key, v);
     if let Some(cmd) = v.post {
         if let Cmd::Open { seq, .. } = cmd {
             LAST_OPEN.store(seq, Ordering::Release);
@@ -89,10 +121,10 @@ fn carry_out(app: isize, tick: u32, st: Stepped) -> Part {
         MouseHook::Disarm => post_self(MSG_DISARM_MOUSE, 0),
         MouseHook::Keep => {}
     }
-    send_held(st.held);
+    send_held(st.held, false);
     Part {
-        swallow: v.swallow,
-        mask: v.mask,
+        swallow: v.swallow || replaced,
+        mask: false, // sent above, with the strategy's key
     }
 }
 
@@ -123,18 +155,28 @@ pub(super) fn post_self(msg: u32, wparam: usize) {
     post_thread(unsafe { GetCurrentThreadId() }, msg, wparam);
 }
 
-/// What a replay is, with a fullscreen app (not) in front: the batch to send, and the events lost already. Over a
-/// fullscreen app nothing is injected (`docs/start-launcher.md` 2.7): the batch is dropped and its events are lost.
-fn plan_replay(held: Held, fullscreen: bool) -> (Option<Batch>, usize) {
+/// Whether a replay is dropped (`docs/start-launcher.md` 2.4, 2.7). `fullscreen`: a fullscreen app is in front.
+/// `after_flush`: the UI's `FLUSH` asked for it, which it sends once its panel took the foreground, so the keys go to
+/// the panel. Every other replay (the type-ahead timer, a full buffer, the launcher giving the keyboard back) may reach
+/// whoever is in front, so over a fullscreen app it is dropped; only a `FLUSH` with `launcher_in_fullscreen` on replays.
+fn replay_drops(fullscreen: bool, after_flush: bool, launcher_in_fullscreen: bool) -> bool {
+    fullscreen && !(after_flush && launcher_in_fullscreen)
+}
+
+/// What a replay is when it is `drop`ped or not: the batch to send, and the events lost already. A dropped batch's
+/// events are lost.
+fn plan_replay(held: Held, drop: bool) -> (Option<Batch>, usize) {
     match held.replay {
-        Some(batch) if fullscreen => (None, held.lost + batch.inputs().len()),
+        Some(batch) if drop => (None, held.lost + batch.inputs().len()),
         replay => (replay, held.lost),
     }
 }
 
-/// Replays the held keys with one `SendInput` (not over a fullscreen app) and counts what was lost (the loop logs it).
-fn send_held(held: Held) {
-    let (replay, mut lost) = plan_replay(held, front_fullscreen());
+/// Replays the held keys with one `SendInput` (unless [`replay_drops`]) and counts what was lost (the loop logs it).
+/// `after_flush`: see [`replay_drops`].
+fn send_held(held: Held, after_flush: bool) {
+    let drop = replay_drops(front_fullscreen(), after_flush, launcher_in_fullscreen());
+    let (replay, mut lost) = plan_replay(held, drop);
     if let Some(batch) = replay {
         let sent = send_inputs(batch.inputs()) as usize;
         COUNTERS.replayed.fetch_add(sent as u32, Ordering::Relaxed);
@@ -180,15 +222,15 @@ pub(super) fn on_timer(id: usize) {
     }
     let held = with_state(|s| s.on_timer()).unwrap_or_default();
     sync_timer();
-    send_held(held);
+    send_held(held, false);
 }
 
-/// The UI's `FLUSH` for open number `seq`.
+/// The UI's `FLUSH` for open number `seq`: its panel has the foreground.
 pub(super) fn on_flush(seq: u32) {
     COUNTERS.flushes.fetch_add(1, Ordering::Relaxed);
     let held = with_state(|s| s.on_flush(seq)).unwrap_or_default();
     sync_timer();
-    send_held(held);
+    send_held(held, true);
 }
 
 /// The launcher's `active` changed: one that went inactive gives back what it holds.
@@ -199,13 +241,14 @@ pub(super) fn on_sync() {
 }
 
 /// The launcher gives the keyboard back (inactive, or the hook goes): the held keys are replayed, the timer and the
-/// scoped mouse hook go, the machine starts over. Over a fullscreen app [`send_held`] drops the held keys: nothing is
-/// injected into a game (`docs/start-launcher.md` 2.7).
+/// scoped mouse hook go, the machine starts over. Over a fullscreen app [`send_held`] drops the held keys, with
+/// `launcher.in_fullscreen` too: nothing is injected into a game by a launcher that stands down, and no replay but the
+/// `FLUSH`'s reaches one (`docs/start-launcher.md` 2.4, 2.7).
 pub(super) fn give_back() {
     let held = with_state(|s| s.give_back(LAST_OPEN.load(Ordering::Acquire))).unwrap_or_default();
     kill_timer();
     mouse::remove();
-    send_held(held);
+    send_held(held, false);
 }
 
 /// Keys the machine had held and could not replay (a refused `SendInput`, a full buffer, a fullscreen app in front): at

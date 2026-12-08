@@ -87,6 +87,7 @@ fn a_win_down_that_drops_the_buffer_is_then_handled_as_idle() {
         v,
         Verdict {
             mask: true,
+            tap: Tap::Down,
             mouse: MouseHook::Arm,
             ahead: Ahead::Drop,
             ..Verdict::PASS
