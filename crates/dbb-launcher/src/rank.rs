@@ -19,7 +19,7 @@ pub const TOP_HIT_MIN: i32 = 500;
 const fn kind_bonus(kind: Kind) -> i32 {
     match kind {
         Kind::App => 30,
-        Kind::ControlPanel => -20,
+        Kind::ControlPanel | Kind::Place => -20,
         Kind::Action => -50,
         Kind::Setting | Kind::Recent | Kind::File | Kind::Calc => 0,
     }

@@ -367,7 +367,7 @@ producer: the pure crate gets the decomposed text), then drop the combining mark
 | Fuzzy | query of 3+ chars is a subsequence, span ≤ 3 × query length | 300 − 15 × gaps, floor 150 |
 
 Each item has a name and keywords (settings: the index's keywords; apps: the target's file stem; Control Panel items:
-the words of the canonical name, §4.5; actions: synonyms such as "reboot", "power off", "log off", "install updates"). A
+the words of the canonical name, §4.5; places: the English name and words, §4.6; actions: synonyms such as "reboot", "power off", "log off", "install updates"). A
 keyword match scores its tier − 150. The best of name and keywords counts.
 
 **Score** = tier + bonuses:
@@ -376,12 +376,12 @@ keyword match scores its tier − 150. The best of name and keywords counts.
 |---|---|
 | Frequency and recency | `min(250, 80 × ln(1 + u))`, `u` = Σ over the item's picks of 0.5^(age in days / 14), stored as one decayed value and its day (`usage.rs`) |
 | Learned pick | +300 when this exact folded query (1 to 12 chars) last led to this item |
-| Kind | app +30, setting 0, Control Panel item −20 (the Settings page wins a tie of equal names), action −50; power and update actions only at tier ≥ 800, never fuzzy, and only for a query of 2 or more folded characters that are neither separators nor whitespace ("a" and "a " must not find "Update and restart" through "and", " l" must not find Lock); update actions only while updates are pending (§7.1) |
+| Kind | app +30, setting 0, Control Panel item −20 (the Settings page wins a tie of equal names), place −20, action −50; power and update actions only at tier ≥ 800, never fuzzy, and only for a query of 2 or more folded characters that are neither separators nor whitespace ("a" and "a " must not find "Update and restart" through "and", " l" must not find Lock); update actions only while updates are pending (§7.1) |
 | Uninstaller | −200 for names starting "Uninstall" (folded, in the user's language list of one word: English only, [U] others) |
 
 Ties: higher `u`, shorter name, then alphabetical. **Top hit** = the best instant item when its score ≥ 500; it is the
-selected row. Results per section: apps 6, settings 4 (Settings pages and Control Panel items together; a Control Panel
-row says "Control Panel" as its second text), actions 3, files 6; the calculator row comes first when the query parses
+selected row. Results per section: apps 6, places 3 (their own section, after Apps, §4.6), settings 4 (Settings pages
+and Control Panel items together; a Control Panel row says "Control Panel" as its second text), actions 3, files 6; the calculator row comes first when the query parses
 (§4.4).
 
 **Usage file.** `%LOCALAPPDATA%\desktop-but-better\launcher-history.json`, not `settings.json` (a pick must not reload
@@ -392,7 +392,7 @@ file `Usage::from_json` returns `None` for (damaged or not version 1) is left al
 history: the first pick after that writes a new file and keeps the old one as `launcher-history.json.bad`, and when it
 cannot be kept (the rename fails) nothing is written and the file stays damaged. A file that cannot be opened at the
 moment (not "not found", for example a sharing violation) is not damaged: the history starts empty and no `.bad` is made.
-Only `app:`, `set:` and `cpl:` picks are recorded: `act:` keys (power and update actions) and `file:` keys never are, and
+Only `app:`, `set:`, `cpl:` and `place:` picks are recorded: `act:` keys (power and update actions) and `file:` keys never are, and
 file paths are never stored (files are not ranked by us). `launcher.history` off: nothing recorded, the file and its
 `.bad` copy deleted at the next apply, memory cleared. Days are counted in UTC (`days since 1970-01-01`): a day ends at
 midnight UTC, which moves a pick's age by hours at most.
@@ -511,6 +511,28 @@ In v1 (decision 7). Control Panel items are shell items like the apps folder's, 
 | Staying current, no polling | `RegNotifyChangeKeyValue(key, TRUE, REG_NOTIFY_CHANGE_NAME \| REG_NOTIFY_CHANGE_LAST_SET, event, TRUE)` [V] on the keys where items are registered [V: "Registering Control Panel Items"]: `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace` and `SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\Cpls`, each under HKLM and HKCU (a key that does not exist is not watched: keys missing at start stay unwatched, so a per-user item registered later shows after the next change of a watched key or a restart). The thread waits on the four events and its quit message; a notification is one-shot, so each is armed again after it fires. A change marks the list dirty; it is read again 2 s after the last change (the §3 rule). The new list goes to the shell in the same mailbox as the apps (`WM_APP_LAUNCHER_DATA`). |
 | Ranking | Kind `ControlPanel` (−20, §4.1), in the Settings section with the second text "Control Panel". Both a Settings page and a Control Panel item of the same name may show; no de-duplication across kinds (many items open a Settings page, and the user may want the old one). |
 | Cost | Expected 40 to 70 items [U], under 20 KB. Enumeration [U]: the live test measures cold and warm (expected 20 to 300 ms, once per session plus after a registration change). Idle: one parked thread, zero CPU. **Risk:** enumerating may load `.cpl` modules of other vendors into dbb-shell [U]; the live test lists the modules loaded during enumeration (`EnumProcessModules` before and after) and the report names any outside `%WINDIR%` (§12). |
+
+### 4.6 System places (`dbb_win::places`)
+
+Words like "recycle bin", "this pc" or "downloads" find a place: Recycle Bin, This PC and the user's folders. Nine places:
+
+| Place | Source | Opens |
+|---|---|---|
+| Recycle Bin | shell name `::{645FF040-5081-101B-9F08-00AA002F954E}` | `shell:RecycleBinFolder` |
+| This PC | shell name `::{20D04FE0-3AEA-1069-A2D8-08002B30309D}` | the same name |
+| Home, Desktop, Documents, Downloads, Pictures, Music, Videos | `SHGetKnownFolderItem` of `FOLDERID_Profile`, `_Desktop`, `_Documents`, `_Downloads`, `_Pictures`, `_Music`, `_Videos` | the folder's path (`SIGDN_FILESYSPATH`) |
+
+Control Panel and Network are **not** places: the apps folder already lists Control Panel, and the word "network" opens
+the Settings page "Network & internet" (a place would take its top hit).
+
+| Part | Decision |
+|---|---|
+| Name | `GetDisplayName(SIGDN_NORMALDISPLAY)`: the user's display language, and the real name of a renamed or moved folder (the home folder is titled with the account name, second text "Home folder"; other folders say "Folder", system places "System"). A place the shell cannot name or find (a folder redirected to a missing drive) is left out. |
+| Keywords | The English name and fixed English words ("trash", "my computer", "photos"), so an English query works in any display language. |
+| Reading | At **each panel open**, on the worker `dbb-launcher-places` (COM MTA, a few shell calls, no window, no launch), **one read at a time**: an open while a read is in flight starts none, and that read's answer (of its epoch) is taken. A newer epoch (launcher turned off and on) drops the older answer. The catalog is rebuilt only when the list changed; an **empty** answer (the shell failed) never replaces a list that is held. |
+| Ranking | Kind `Place` (−20, §4.1), own section "Places" after Apps, at most 3 rows, key `place:<id>`; picks are recorded. |
+| Actions | **Open only**: not pinnable, no "Run as administrator", no "Open file location". |
+| Icon | The icon worker reads it from the open target, as for any path or parsing name. |
 
 ---
 
@@ -869,7 +891,7 @@ already revealed by the pointer and hides by its own rule when the pointer leave
 | Where | New / changed | Holds |
 |---|---|---|
 | `crates/dbb-launcher` (new, pure, no `windows`, `#![forbid(unsafe_code)]`) | new | `catalog`, `intent`, `view` (shared types, L0); `winkey` (§2.2), `typeahead`; `fold`, `matcher`, `rank`, `usage`, `results`, `actions` (the action entries and their texts); `field` (editing model), `nav` (selection, arming, Esc, Tab), `layout` (§8.1 geometry and hit test); `calc/` (§4.4); `index_sql` (§4.2), `settings_index` (parser), `settings_fallback`; `session/` (the panel's whole pure model: query → results → `View`, input → `Intent`) |
-| `dbb-win` | new modules | `apps_folder/` (§3), `control_panel/` (§4.5), `search_index/` (§4.2), `recent` (§5), `settings_pages` (find the XML files, resolve indirect strings), `session/` (§7 and §7.1 `updates`), `clipboard`, `nls` (`decompose`) |
+| `dbb-win` | new modules | `apps_folder/` (§3), `control_panel/` (§4.5), `search_index/` (§4.2), `places` (§4.6), `recent` (§5), `settings_pages` (find the XML files, resolve indirect strings), `session/` (§7 and §7.1 `updates`), `clipboard`, `nls` (`decompose`) |
 | `dbb-win::glyph` | changed | new glyphs: Search, Power, Lock, SignOut, Restart, Sleep, UpdateRestart, UpdateShutDown, Calculator, File, Folder, ControlPanel, Gear (if absent), WindowsStart |
 | `dbb-shell::switcher` | changed | the shared hook thread (§2.8), tags, the scoped mouse hook, `FLUSH`, launcher atomics |
 | `dbb-shell::top_bar::system` | changed | synthetic keys tagged `SYNTH_TAG` |
@@ -887,7 +909,7 @@ shape is a question to the coordinator, not a local decision.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Folded { pub text: String, pub word_starts: Vec<u32> }        // fold::fold output (§4.1)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Kind { App, Setting, ControlPanel, Action, Recent, File, Calc }
+pub enum Kind { App, Setting, ControlPanel, Place, Action, Recent, File, Calc }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {                      // one instant search item
     pub key: String,                    // "app:<id>", "set:<ms-settings uri>", "cpl:<parsing name>", "act:<action id>"

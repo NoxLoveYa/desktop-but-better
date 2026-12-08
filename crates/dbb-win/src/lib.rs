@@ -74,6 +74,8 @@ pub mod monitor;
 pub mod network;
 /// Unicode normalisation for the Start launcher's search.
 pub mod nls;
+/// The system places (Recycle Bin, This PC, the user's folders) for the Start launcher.
+pub mod places;
 pub mod power;
 /// The Recent folder for the Start launcher.
 pub mod recent;

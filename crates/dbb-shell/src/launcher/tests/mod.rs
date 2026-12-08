@@ -3,6 +3,7 @@
 
 mod data;
 mod files;
+mod places;
 mod power;
 mod workers;
 

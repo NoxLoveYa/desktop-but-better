@@ -304,6 +304,10 @@ fn only_an_app_tile_can_be_pinned() {
             r"file:C:\Work\plan.docx".to_owned(),
             Target::Path(r"C:\Work\plan.docx".into()),
         ),
+        (
+            "place:downloads".to_owned(),
+            Target::Path(r"C:\Users\Ada\Downloads".into()),
+        ),
         ("act:lock".to_owned(), Target::Path(String::new())),
         (
             "set:x".to_owned(),

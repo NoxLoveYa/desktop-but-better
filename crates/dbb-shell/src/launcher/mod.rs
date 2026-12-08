@@ -34,6 +34,7 @@ use dbb_launcher::intent::{Intent, Power};
 use dbb_launcher::usage::Usage;
 use dbb_win::apps_folder::AppEntry;
 use dbb_win::control_panel::CplItem;
+use dbb_win::places::Place;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 use act::{Ctx, RealRunner, Runner};
@@ -119,6 +120,11 @@ pub(crate) struct Launcher {
     cpl: Option<Guard>,
     cpl_epoch: u64,
     cpl_list: Option<Arc<Vec<CplItem>>>,
+    /// The system places as the shell named them at the last open; only the newest read (`places_epoch`) is taken.
+    places_list: Option<Arc<Vec<Place>>>,
+    places_epoch: u64,
+    /// A places read is on its way: an open does not start a second one (the answer is for `places_epoch`).
+    places_reading: bool,
     words: Arc<Words>,
     words_state: WordsState,
     words_epoch: u64,
@@ -169,6 +175,9 @@ impl Launcher {
             cpl: None,
             cpl_epoch: 0,
             cpl_list: None,
+            places_list: None,
+            places_epoch: 0,
+            places_reading: false,
             words: Arc::default(),
             words_state: WordsState::Idle,
             words_epoch: 0,
@@ -232,6 +241,10 @@ impl Launcher {
         dirty |= self.sync_cpl(on && self.panel_seen);
         self.sync_index(on && self.cfg.file_search);
         if !on {
+            // A places read still on its way is of the old epoch and is dropped.
+            self.places_epoch = 0;
+            self.places_reading = false;
+            dirty |= self.places_list.take().is_some();
             self.words = Arc::default();
             self.words_state = WordsState::Idle;
             self.panel_seen = false;
@@ -292,6 +305,7 @@ impl Launcher {
             let lists = catalog::Lists {
                 apps: self.apps_list.as_deref().map_or(&[][..], Vec::as_slice),
                 cpl: self.cpl_list.as_deref().map_or(&[][..], Vec::as_slice),
+                places: self.places_list.as_deref().map_or(&[][..], Vec::as_slice),
                 words: &self.words,
             };
             Arc::new(catalog::build(&lists, &catalog::fold_text))
@@ -351,7 +365,7 @@ impl Launcher {
     }
 
     /// The panel opened: reads the recent files on a worker, asks Windows Update when the answer is missing or older
-    /// than ten minutes, starts the Control Panel thread (the first time), writes the pin copy when `launcher.pinned`
+    /// than ten minutes, starts the Control Panel thread (the first time), reads the places on a worker, writes the pin copy when `launcher.pinned`
     /// is absent, and lets a held power refusal be shown at this open. Call it after reading the lists for the panel's
     /// session (they are right before it too: `pins()` already holds the copy).
     pub(crate) fn panel_opened(&mut self) {
@@ -367,6 +381,14 @@ impl Launcher {
         self.files_error_logged = false;
         self.reconcile();
         self.pins.seed();
+        // The places' names and folders are read again at each open, on a worker, one read at a time (a read still on
+        // its way keeps its epoch, so its answer is taken); a change rebuilds the catalog.
+        if !self.places_reading {
+            self.places_reading = true;
+            self.places_epoch = self.next_epoch();
+            self.os
+                .read_places(Arc::clone(&self.mail), self.places_epoch);
+        }
         if self.recent_on() {
             self.recent_token += 1;
             self.os

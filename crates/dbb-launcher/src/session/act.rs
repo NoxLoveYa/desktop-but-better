@@ -8,9 +8,11 @@ use crate::view::{Focus, FooterItem, Row};
 use super::refusal;
 use super::{Outcome, Session};
 
-/// Keys whose picks are recorded: apps, Settings pages and Control Panel items. Never files, never actions.
+/// Keys whose picks are recorded: apps, Settings pages, Control Panel items and places. Never files, never actions.
 fn is_pick_key(key: &str) -> bool {
-    ["app:", "set:", "cpl:"].iter().any(|p| key.starts_with(p))
+    ["app:", "set:", "cpl:", "place:"]
+        .iter()
+        .any(|p| key.starts_with(p))
 }
 
 impl Session {
@@ -80,7 +82,7 @@ impl Session {
                 self.act_power(&row.key, o);
                 return;
             }
-            Kind::App | Kind::Setting | Kind::ControlPanel => {
+            Kind::App | Kind::Setting | Kind::ControlPanel | Kind::Place => {
                 let Some(entry) = self.entry(&row.key) else {
                     return;
                 };
@@ -117,7 +119,7 @@ impl Session {
     }
 
     /// Ctrl+Enter (`admin` false): select the file in Explorer; Ctrl+Shift+Enter: run the app as administrator.
-    /// Files, apps with a path and pins only (never Control Panel items, which carry no path).
+    /// Files, apps with a path and pins only (never Control Panel items or places, which carry no file to locate).
     pub(super) fn locate(&self, admin: bool, o: &mut Outcome) {
         let path = match self.nav.focus() {
             Some(Focus::Row(i)) => self.rows.get(i).and_then(|r| self.row_path(r, admin)),

@@ -1,7 +1,7 @@
 //! What the launcher reads from the system, and how it gets to the UI thread (`docs/start-launcher.md` 3, 4.2, 4.3, 4.5,
 //! 5, 7.1).
 //!
-//! Every worker (the apps folder, the Control Panel, the files index, the Settings index reader, the recent list, the
+//! Every worker (the apps folder, the Control Panel, the places, the files index, the Settings index reader, the recent list, the
 //! Windows Update question, the account name, a power call) hands its result to one [`Mailbox`]. The first message of a
 //! burst posts one `WM_APP_LAUNCHER_DATA` to the app window; the UI thread's turn drains the box
 //! (`Launcher::on_data`). A worker's callback only pushes and posts: it never calls into the launcher, so a callback
@@ -24,6 +24,7 @@ use dbb_launcher::catalog::{Doc, Folded};
 use dbb_launcher::intent::Power;
 use dbb_win::apps_folder::AppsEvent;
 use dbb_win::control_panel::CplEvent;
+use dbb_win::places::Place;
 use dbb_win::search_index::FileHit;
 use dbb_win::session::PowerError;
 
@@ -56,6 +57,8 @@ pub(super) enum Msg {
     Words { epoch: u64, words: Arc<Words> },
     /// The recent files read for the panel open numbered `token`.
     Recent { token: u64, docs: Vec<Doc> },
+    /// The system places as the shell names them, read for the open numbered `epoch`.
+    Places { epoch: u64, places: Arc<Vec<Place>> },
     /// The Windows Update question asked for the cache epoch `epoch`.
     Updates {
         epoch: u64,
@@ -136,6 +139,8 @@ pub(super) trait Os {
     fn read_settings(&self, mail: Arc<Mailbox>, epoch: u64);
     /// Reads the Recent folder on a worker, then posts [`Msg::Recent`].
     fn read_recent(&self, mail: Arc<Mailbox>, token: u64);
+    /// Reads the system places on a worker (`dbb-launcher-places`), then posts [`Msg::Places`].
+    fn read_places(&self, mail: Arc<Mailbox>, epoch: u64);
     /// Asks Windows Update on a worker (`dbb-launcher-wu`), then posts [`Msg::Updates`] (also when the worker fails).
     /// Whether the worker started; when it did not, no answer will come.
     fn ask_updates(&self, mail: Arc<Mailbox>, epoch: u64) -> bool;

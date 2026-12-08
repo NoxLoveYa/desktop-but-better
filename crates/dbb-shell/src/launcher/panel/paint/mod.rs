@@ -68,7 +68,7 @@ pub(super) const T_INITIALS: usize = 3;
 pub(super) const T_HINT: usize = 4;
 pub(super) const T_HEADER: usize = 8;
 pub(super) const T_ROW: usize = 16;
-/// Texts of one row: title, second text, kind label, the "↵" hint.
+/// Texts of one row: title, second text, kind label, the Enter hint.
 pub(super) const ROW_TEXTS: usize = 4;
 pub(super) const T_TILE: usize = 128;
 pub(super) const T_MENU: usize = 160;

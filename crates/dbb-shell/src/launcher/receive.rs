@@ -1,4 +1,5 @@
-//! What the mailbox delivers (`docs/start-launcher.md` 3, 4.2, 4.5, 5, 7, 7.1): the lists of the workers, the file
+//! What the mailbox delivers (`docs/start-launcher.md` 3, 4.2, 4.5, 5, 7, 7.1): the lists of the workers (apps, Control
+//! Panel, places), the file
 //! answers, the recent files, the Windows Update answer, the account name and the answer of a power call, taken on
 //! the UI thread's turn. A message of a worker that was stopped (another epoch), an answer of an older file
 //! generation and a read that a newer one supersedes are dropped here.
@@ -42,6 +43,21 @@ impl Launcher {
                 *rebuild = true;
             }
             Msg::Words { .. } => {}
+            Msg::Places { epoch, places } => {
+                // The read in flight is done: the next open may read again. (A read of an older epoch is dropped
+                // and does not end the one in flight.)
+                if epoch != self.places_epoch || !self.cfg.enabled {
+                    return false;
+                }
+                self.places_reading = false;
+                // Read at every open: the catalog is rebuilt only when a folder moved or a name changed. An empty
+                // answer (the shell failed) never replaces a list that is held.
+                let keep = places.is_empty() && self.places_list.is_some();
+                if !keep && self.places_list.as_ref() != Some(&places) {
+                    self.places_list = Some(places);
+                    *rebuild = true;
+                }
+            }
             Msg::Files { generation, answer } => return self.files_answer(generation, answer),
             Msg::Recent { token, docs } => {
                 let current = token == self.recent_token && self.recent_on() && self.recent != docs;
