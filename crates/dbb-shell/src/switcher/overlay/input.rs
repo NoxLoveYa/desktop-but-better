@@ -26,7 +26,7 @@ impl Overlay {
                 self.mouse.cancel();
                 Reply::IDLE
             }
-            Event::Char(_) | Event::Frame { .. } => Reply::IDLE,
+            Event::Char(_) | Event::Frame { .. } | Event::KeyRepeat(_) => Reply::IDLE,
         }
     }
 

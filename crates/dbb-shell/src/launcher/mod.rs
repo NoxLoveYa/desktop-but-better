@@ -11,6 +11,7 @@
 mod act;
 mod catalog;
 mod history;
+mod panel;
 mod path;
 mod pins;
 pub(crate) mod power;
@@ -439,6 +440,50 @@ impl Launcher {
 
     pub(crate) fn on_deadline(&mut self, now: Instant) {
         self.history.write_if_due(now);
+    }
+
+    /// Opens the panel on the monitor `at` (the cursor's when `None`; nothing happens when it is open). `seq`: the open
+    /// number [`crate::switcher::hook::decode_launcher`] gave, for the type-ahead (`None`: an open the keyboard did not
+    /// make). `settings` gives the dock's pins and `motion.animations`. See `panel` for how the app drives an open panel.
+    pub(crate) fn open(
+        &mut self,
+        ctx: &crate::popup::Context<'_>,
+        settings: &Settings,
+        at: Option<dbb_win::backdrop::Rect>,
+        seq: Option<u32>,
+    ) -> Result<(), String> {
+        panel::open(self, ctx, settings, at, seq)
+    }
+
+    /// Closes the panel if it is open and runs what it left for the launcher.
+    pub(crate) fn close(&mut self) {
+        panel::close(self);
+    }
+
+    /// Closes an open panel, else opens it (a Win tap, the logo, the dock's Start item).
+    pub(crate) fn toggle(
+        &mut self,
+        ctx: &crate::popup::Context<'_>,
+        settings: &Settings,
+        at: Option<dbb_win::backdrop::Rect>,
+        seq: Option<u32>,
+    ) -> Result<(), String> {
+        if panel::is_open() {
+            panel::close(self);
+            return Ok(());
+        }
+        panel::open(self, ctx, settings, at, seq)
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        panel::is_open()
+    }
+
+    /// The app's turn after `WM_APP_LAUNCHER_DATA`, once [`Launcher::on_data`] ran: runs what the panel left for the
+    /// launcher (a pick's intents, a forced power action, "closed") and hands an open panel the newest data. The requests
+    /// that gave back wait in [`Launcher::take_requests`].
+    pub(crate) fn sync_panel(&mut self) {
+        panel::sync(self);
     }
 }
 

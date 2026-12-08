@@ -380,7 +380,8 @@ impl Content for Volume {
             | Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
             | Event::AltUp
-            | Event::Frame { .. } => {}
+            | Event::Frame { .. }
+            | Event::KeyRepeat(_) => {}
         }
         Reply {
             redraw: changed,

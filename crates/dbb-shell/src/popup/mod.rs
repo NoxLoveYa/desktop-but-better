@@ -161,6 +161,10 @@ pub enum Event {
     AltUp,
     /// A key went down: the virtual-key code (`VK_*`).
     Key(u32),
+    /// A key that was already down went down again (auto-repeat: bit 30 of `WM_KEYDOWN`'s `lParam`), for a content that
+    /// asks for text ([`Content::wants_text`]). Every other content hears the repeat as [`Event::Key`], as before, so
+    /// holding an arrow key still moves a menu; a text content gets the two apart (a held Enter must never act twice).
+    KeyRepeat(u32),
     /// A character was typed (not control characters). A surrogate pair arrives as the one character it is.
     Char(char),
     /// One tick of the popup's frame clock, only while [`Content::animating`] is `true`: `now` is the compositor's time

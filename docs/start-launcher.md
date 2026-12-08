@@ -931,7 +931,7 @@ pub struct View {
 | 2 | L10 shared hook | `dbb-shell/src/switcher/**` (listed), `top_bar/system.rs` (+ tests), `app/switch.rs` (+ tests) | L1 | existing switcher tests; gate truth table; tags; lifecycle |
 | 2 | L11 launcher core | `dbb-shell/src/launcher/{mod.rs, sources/**, catalog.rs, pins.rs, history.rs, act.rs, updates.rs}` + tests, `mod launcher;` in `main.rs`, `mod lnk` visibility in `actions/mod.rs` | L2, L5, L6, L6b, L7a, L7b, L7c, L8 | catalog build, pins seed once, history on/off, act per intent, updates cache rule |
 | 2 | L14 session model | `dbb-launcher/src/session/**` | L2, L3, L4, L5 | end-to-end pure scenarios: typing, ranking, sections, arming, menus, files generations |
-| 3 | L15 panel | `dbb-shell/src/launcher/panel/**`; in `launcher/mod.rs` the `mod panel;` line and `Launcher::{open, close, toggle, is_open}` | L9, L10, L11, L13, L14 | content decisions as pure tests; paint compiles against `GlassWindow`; glass rules of §8.2.2 asserted |
+| 3 | L15 panel | `dbb-shell/src/launcher/panel/**`; in `launcher/mod.rs` the `mod panel;` line and `Launcher::{open, close, toggle, is_open, sync_panel}` | L9, L10, L11, L13, L14 | content decisions as pure tests; paint compiles against `GlassWindow`; glass rules of §8.2.2 asserted |
 | 4 | L12 wiring, docs, credits | `dbb-shell/src/app/*` (listed), `msgs.rs` (+ tests), `top_bar/bars/platform.rs`, `CREDITS.md`, three docs | all | `cargo test`/`clippy -p dbb-shell` clean (no dead code left); trace lines; perf before/after; hand-over to §11.6 |
 
 ### 11.2 Wave 0
@@ -1450,36 +1450,66 @@ pub struct View {
 
 #### L15 panel (L, about 1,000 lines)
 
-- **Owns:** `crates/dbb-shell/src/launcher/panel/**` (`mod.rs`, `content.rs`, `paint/…`, `menus.rs`, `motion.rs`,
-  `drag.rs`, `texts.rs`, tests in sibling files); in `crates/dbb-shell/src/launcher/mod.rs` only the `mod panel;` line
-  and the forwarding methods `Launcher::{open, close, toggle, is_open}` (L11 is merged by then).
+- **Owns:** `crates/dbb-shell/src/launcher/panel/**` (`mod.rs`, `content.rs`, `events.rs`, `outcome.rs`, `link.rs`,
+  `ports.rs`, `paint/…`, `menus.rs`, `motion.rs`, `drag.rs`, `texts.rs`, tests in sibling files); in
+  `crates/dbb-shell/src/launcher/mod.rs` only the `mod panel;` line and the forwarding methods `Launcher::{open, close,
+  toggle, is_open, sync_panel}` (L11 is merged by then); the minimal key changes in `popup/` (below).
 - **Inputs:** L14 `Session`, `Outcome`, `View`; L4 `layout::{layout, Geometry}`; L9 `Content::{wants_text, caret,
   animating}`, `Event::Frame`, `IconCache::get_type`, glyphs; L13 `GlassWindow::hold_scheme`; L10
   `set_launcher_panel_open`, `flush_typeahead`; L11 `Launcher` API; existing `popup::open`, `menu::style`,
   `bar::render::popup_look`, `dbb_win::text`, `apps::icons::shared`, `GlassWindow::{set_glass, set_glass_bounds}`.
 - **Work:**
-  - `content.rs`: the `popup::Content` of the panel: `max_levels` (panel + one menu level), `plan` (the window from
+  - `content.rs`: the `popup::Content` of the panel: `max_levels` is **1**: the menu levels are drawn inside the panel's
+    glass (the layout replaces the list area with the menu), so there is one window; `plan` (the window from
     `Geometry::window()`, constant for the open), `event` → `Session` calls, `wants_text` true, `caret` from the layout,
     `animating` during open/close and pin slides, `gives_foreground` true after a pick, `foreground_result` →
     `flush_typeahead`, `refracts` and `announces_close` left at their defaults (`true`), `closed` →
-    `set_launcher_panel_open(false)` and `Launcher::panel_closed`.
+    `set_launcher_panel_open(false)` and `Work::Closed` (see the link below). The panel never calls the launcher from
+    its window procedure.
+  - **Input (`events.rs`).** A held key reaches the panel as `Event::KeyRepeat(vk)` (the host sends it to a content that
+    `wants_text`; any other content still hears `Event::Key`), so a held Enter never arms. Ctrl counts only without Alt
+    (AltGr is not Ctrl), for the session's flags and for Ctrl+V. Ctrl+V reads the clipboard on one worker at a time and
+    leaves the text in a paste slot of this open (a new slot at every open: a paste that arrives after the close is never
+    typed at the next open). A press below a glass shorter than the window closes with the 90 ms motion, as Esc does. A
+    tile dropped on its own place was dragged, so it is never a click; new pins cancel a drag and a press. The session's
+    clock (`last_clock`) moves only on a call that takes it.
+  - **`popup/` changes (minimal).** `Event::KeyRepeat` (bit 30 of `WM_KEYDOWN`'s `lParam`) for text contents only;
+    for a text content `WM_SYSKEYDOWN` + `VK_F10` is an `Event::Key` (Shift+F10 opens the menu of the selection) and
+    both F10 messages are swallowed (no `SC_KEYMENU`: the menu mode would refuse later `SetForegroundWindow` calls).
+    Alt+F4 and every other system key still go to `DefWindowProc`; other popups are unchanged. `make_ready` of a parked
+    window resets the glass bounds (`set_glass_bounds(0, None)`) the panel pinned, so the next popup draws its own glass.
+  - **The line to the launcher (`link.rs`).** The panel leaves its work (`Work::Intents`, `Work::Forced`, `Work::Closed`)
+    in a thread-local list and posts `WM_APP_LAUNCHER_DATA`. The app's handler of that message runs, in this order,
+    `Launcher::on_data`, `Launcher::sync_panel` (runs the work in order, `Work::Closed` among it as `panel_closed`; hands
+    the launcher's newest data and a waiting paste to the open panel through `popup::content_changed`), then
+    `Launcher::take_requests`. `open` runs `sync_panel` first, so what the closed panel left runs before `panel_opened`
+    and never closes the panel being opened.
   - `paint/`: field, sections, rows, top hit, grid, footer (account disc, Windows Start, power with the update dot),
-    hints, the selected and hover plates, with the window's `look` (scheme of the hand-over in refraction). **Glass rules
-    of §8.2.2:** at the first paint of an open `set_glass_bounds(0, Some(max_glass))` and `hold_scheme(true)`; every
-    paint `set_glass(0, glass, radius)` with the current height, no animation of the height.
+    hints (not drawn under a menu), the selected and hover plates, with the window's `look` (scheme of the hand-over in
+    refraction). Each (glyph, size) has its own image slot. **Glass rules of §8.2.2:** every paint
+    `set_glass(0, glass, radius)` with the current height, no animation of the height; at the first paint of an open,
+    **after** that first `set_glass` (the window has no piece 0 to pin before it), `set_glass_bounds(0, Some(max_glass))`
+    and `hold_scheme(true)`.
   - `menus.rs`: the context, power and account menu levels from `View::menu`.
   - `motion.rs`: open 140 ms grow and fade, close 90 ms fade, through `Event::Frame` (L9 paces it).
   - `drag.rs`: pin reorder (4 px lift, 110 %, 150 ms slides, Esc cancels) → `Session::move_pin`.
   - `texts.rs`: the per-open text raster cache (256 entries).
-  - `Launcher::open(monitor, trigger)`: build the `Session` from the `Launcher`'s data, `panel_opened`, `popup::open`,
-    `set_launcher_panel_open(true)`; `toggle` closes an open panel; `on_data` pushes new catalog, files, recent, pins and
-    facts into an open session.
+  - `Launcher::{open, toggle}(ctx, settings, at, seq)`: `at` is the monitor's rectangle (the cursor's when `None`), `seq`
+    the open number of the keyboard hook (`None` for an open it did not make), `settings` gives the dock's pins and
+    `motion.animations`. `open`: `sync_panel`, build the `Session` from the `Launcher`'s data (`start.rs`), `panel_opened`,
+    `set_launcher_panel_open(true)`, `popup::open`; on an error the open is undone and the type-ahead of `seq` is
+    flushed. `toggle` closes an open panel, else opens. `close` and `is_open` as named. `sync_panel` hands new catalog,
+    files, recent, pins and facts to an open session (`apply_data`). A power refusal of `Scheduled` offers no row: it is
+    only logged at the open (the session has no place for a notice).
 - **Check:** pure tests of what the content decides: a pick closes with `gives_foreground`; the window rectangle of
   `plan` is the same for every query of one open; `set_glass_bounds` and `hold_scheme(true)` are called once per open
   (a fake `GlassWindow`-like recorder or a test seam in `paint`); the footer's Windows Start gives
   `AppRequest::WindowsStart` after the close; `announces_close()` and `refracts()` are `true`; motion ends with a last
-  frame; drag cancel restores the order. `cargo test -p dbb-shell launcher`, clippy (dead code allowed only for the
-  `Launcher::{open, toggle}` callers L12 adds).
+  frame; drag cancel restores the order; the first paint of a recorder that ignores `bounds` until a glass was set still
+  ends pinned; a paste arrives through `sync_panel` and is typed, one that arrives after the close is not typed at the
+  next open; AltGr is not Ctrl; Shift+F10 reaches a text popup and no other popup changes. `cargo test -p dbb-shell
+  launcher popup`, clippy (dead code allowed only for what L12 reaches: `Launcher::{open, toggle, close, sync_panel}`
+  and what only they call).
 
 #### L12 wiring, docs, credits (M, about 400 lines)
 
