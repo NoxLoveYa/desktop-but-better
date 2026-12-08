@@ -1,7 +1,9 @@
-//! The built-in list of ms-settings pages, used when the XML files are missing (A4.3).
+//! The built-in list of ms-settings pages, the v1 source of the Settings rows (§4.3). The Settings XML files only add
+//! keywords to these pages; they never create a row.
 //!
 //! Pages and URIs come from Microsoft's documented `ms-settings:` URI list ("Launch the Windows Settings app"). The
-//! names and keywords are English and live only in this file, so a translation is one table.
+//! names and keywords are English and live only in this file, so a translation is one table. One entry per Windows 11
+//! page: `regionformatting` and `regionlanguage` open the same page, so only `regionlanguage` is listed.
 
 /// One page: its `ms-settings:` URI, its English name and extra search words (lower case).
 pub type Page = (&'static str, &'static str, &'static [&'static str]);
@@ -53,8 +55,13 @@ const PAGES: &[Page] = &[
     ),
     (
         "ms-settings:powersleep",
-        "Power & sleep",
+        "Power & battery",
         &["battery", "power plan", "screen timeout", "sleep"],
+    ),
+    (
+        "ms-settings:apps-volume",
+        "Volume mixer",
+        &["app volume", "per-app volume", "mixer", "sound levels"],
     ),
     (
         "ms-settings:storagesense",
@@ -239,7 +246,7 @@ const PAGES: &[Page] = &[
     ),
     (
         "ms-settings:backup",
-        "Windows backup",
+        "Windows Backup",
         &["back up", "restore", "onedrive", "files"],
     ),
     (
@@ -248,14 +255,18 @@ const PAGES: &[Page] = &[
         &["clock", "time zone", "calendar", "sync clock"],
     ),
     (
-        "ms-settings:regionformatting",
-        "Region",
-        &["country", "regional format", "units", "currency"],
-    ),
-    (
         "ms-settings:regionlanguage",
         "Language & region",
-        &["display language", "keyboard layout", "input"],
+        &[
+            "region",
+            "country",
+            "regional format",
+            "units",
+            "currency",
+            "display language",
+            "keyboard layout",
+            "input",
+        ],
     ),
     (
         "ms-settings:speech",

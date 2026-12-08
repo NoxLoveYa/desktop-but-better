@@ -1,4 +1,4 @@
-//! The Windows Search index SQL builder with its input whitelist (A4.2).
+//! The Windows Search index SQL builder with its input whitelist (§4.2).
 //!
 //! The statement is plain text sent to the OLE DB provider, so nothing the user types may reach it except through
 //! the whitelist below: a word keeps letters, digits, `.`, `-` and `_`, nothing else. Quotes, `*`, `'`, `;`,
@@ -14,7 +14,7 @@ const MAX_LIMIT: u32 = 100;
 /// The query for the files section, or `None` when `limit` is 0 or no word survives the whitelist.
 ///
 /// `words` are the query's words as the user typed them; each is sanitised on its own. At most [`MAX_WORDS`] words
-/// that are not empty after sanitising are used, each as a prefix match on the file name.
+/// that keep a letter or digit after sanitising are used, each as a prefix match on the file name.
 pub fn build(words: &[&str], limit: u32) -> Option<String> {
     if limit == 0 {
         return None;
@@ -43,7 +43,9 @@ pub fn build(words: &[&str], limit: u32) -> Option<String> {
 }
 
 /// The whitelist: letters, digits, `.`, `-`, `_`; a run of hyphens becomes one, so `--` never appears; at most
-/// [`MAX_WORD_CHARS`] characters.
+/// [`MAX_WORD_CHARS`] characters. Spacing modifier letters (U+02B0 to U+02FF) and the click letters U+01C0 to U+01C3
+/// are letters to Unicode but look like quotes or bars, so they are refused. A word with no letter or digit (`-`,
+/// `.`, `_`) gives an empty string: it would match nothing useful.
 fn sanitize(word: &str) -> String {
     let mut out = String::new();
     let mut count = 0;
@@ -54,12 +56,23 @@ fn sanitize(word: &str) -> String {
         if c == '-' && out.ends_with('-') {
             continue;
         }
-        if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+        if is_kept(c) {
             out.push(c);
             count += 1;
         }
     }
-    out
+    if out.chars().any(char::is_alphanumeric) {
+        out
+    } else {
+        String::new()
+    }
+}
+
+fn is_kept(c: char) -> bool {
+    if matches!(c, '\u{02B0}'..='\u{02FF}' | '\u{01C0}'..='\u{01C3}') {
+        return false;
+    }
+    c.is_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
 
 #[cfg(test)]

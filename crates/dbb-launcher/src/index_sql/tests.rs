@@ -87,6 +87,13 @@ fn hostile_words_cannot_reach_the_statement() {
         "a/*c*/b",
         "NEAR",
         "\u{ff07}x",
+        "\u{2bc}x\u{2bc}",
+        "a\u{2b9}b",
+        "\u{2ba} OR \u{2ba}",
+        "\u{1c0}\u{1c1}\u{1c2}\u{1c3}",
+        "-",
+        ".",
+        "_",
     ];
     for h in hostile {
         let Some(sql) = build(&[h], 6) else { continue };
@@ -94,10 +101,12 @@ fn hostile_words_cannot_reach_the_statement() {
         assert_eq!(inner.len(), 1, "{h:?}");
         for c in inner[0].chars() {
             assert!(
-                c.is_alphanumeric() || matches!(c, '.' | '-' | '_'),
+                (c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                    && !matches!(c, '\u{2b0}'..='\u{2ff}' | '\u{1c0}'..='\u{1c3}'),
                 "{h:?} leaked {c:?}"
             );
         }
+        assert!(inner[0].chars().any(char::is_alphanumeric), "{h:?}");
         assert!(!inner[0].contains("--"), "{h:?}");
         // the frame is intact: exactly the quotes and parentheses the builder writes
         assert_eq!(sql.matches('\'').count(), 2 + 2 + 2, "{h:?}");
@@ -116,8 +125,31 @@ fn quote_semicolon_and_comment_input_is_neutralised() {
     // inside one word the stripped characters vanish, the rest stays in the quoted phrase
     assert_eq!(phrases(&sql), ["DROPTABLESystemIndex-"]);
     let sql = build(&["'", ";", "DROP", "TABLE", "--"], 6).unwrap();
-    assert_eq!(phrases(&sql), ["DROP", "TABLE", "-"]);
+    assert_eq!(phrases(&sql), ["DROP", "TABLE"]);
     assert!(!sql.contains("--"));
+}
+
+#[test]
+fn words_with_no_letter_or_digit_are_dropped() {
+    for w in ["-", "--", ".", "..", "_", "-._", "'-'", "\u{2d0}-"] {
+        assert_eq!(sanitize(w), "", "{w:?}");
+        assert_eq!(build(&[w], 6), None, "{w:?}");
+    }
+    let sql = build(&["-", "a", ".", "b-", "_c", "_"], 6).unwrap();
+    assert_eq!(phrases(&sql), ["a", "b-", "_c"]);
+    assert_eq!(sanitize("1"), "1");
+}
+
+#[test]
+fn quote_look_alikes_are_refused() {
+    // spacing modifier letters (U+02B0 to U+02FF) and the click letters U+01C0 to U+01C3
+    for c in [
+        '\u{2b0}', '\u{2bc}', '\u{2ba}', '\u{2c8}', '\u{2ee}', '\u{2ff}', '\u{1c0}', '\u{1c3}',
+    ] {
+        assert_eq!(sanitize(&format!("a{c}b")), "ab", "{c:?}");
+    }
+    // the letters next to the ranges stay
+    assert_eq!(sanitize("\u{1c4}\u{2af}\u{300}"), "\u{1c4}\u{2af}");
 }
 
 #[test]

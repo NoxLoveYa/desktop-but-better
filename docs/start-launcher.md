@@ -309,22 +309,31 @@ ranked by us). `launcher.history` off: nothing recorded, the file deleted at the
 
 ### 4.3 Settings pages
 
-- **Primary source: Windows' own localized index.** The Settings app ships its search index as XML files,
-  `%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml` [U: undocumented format]. Each entry names an
-  `ms-settings:` page and carries its title and keywords as indirect resource strings, which `SHLoadIndirectString`
-  resolves in the user's display language [V for the call]; strings that do not resolve that way are tried against the
-  Settings app's own resource file (`%WINDIR%\SystemResources\Windows.UI.SettingsAppThreshold\Windows.UI.SettingsAppThreshold.pri`) [U]. Entries are
-  deduplicated by (page, title). The builder of L5 reads the file on the build PC and writes the parser against what is
-  there; unknown shapes are skipped, never an error.
-- **Fallback:** a built-in table of about 40 pages from Microsoft's documented `ms-settings:` URI list [V] (display,
-  sound, notifications, power, storage, bluetooth, printers, mouse, keyboard, network, wifi, personalization,
-  background, colors, themes, lockscreen, taskbar, apps, defaultapps, startupapps, yourinfo, signinoptions,
-  dateandtime, regionlanguage, gaming, privacy, windowsupdate, troubleshoot, recovery, about, …), English names in
-  one file (`settings_fallback.rs`) so a translation is one table. Used when no index file parses to at least 20
-  entries.
+- **Facts about Windows' index** [U: undocumented format]. The Settings app ships its search index as XML files,
+  `%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml`. On Windows 11 build 26300 each file holds about
+  1,700 to 1,950 pages and **no `ms-settings:` URI at all**. A page is named by a page id (`SettingsPagePowerAndBattery`),
+  or by a deep link: a control panel canonical name (`Microsoft.ActionCenter`), an app deep link, or a `rundll32`
+  command line. Title and keywords are indirect resource strings, which `SHLoadIndirectString` resolves in the user's
+  display language [V for the call]; strings that do not resolve that way are tried against the Settings app's own
+  resource file (`%WINDIR%\SystemResources\Windows.UI.SettingsAppThreshold\Windows.UI.SettingsAppThreshold.pri`) [U].
+  Entries are deduplicated by (page, title). Unknown shapes are skipped, never an error.
+- **v1 source: the built-in fallback table** (decision, 2026-12-08). A table of about 50 pages from Microsoft's
+  documented `ms-settings:` URI list [V] (display, sound, notifications, power and battery, storage, bluetooth,
+  printers, mouse, network, wifi, personalization, background, colors, themes, lockscreen, taskbar, apps, defaultapps,
+  startupapps, yourinfo, signinoptions, dateandtime, regionlanguage (one entry for the one Windows 11 page), volume
+  mixer, gaming, privacy, windowsupdate, troubleshoot, recovery,
+  about, …), English names in one file (`settings_fallback.rs`) so a translation is one table. It is always the source
+  of the Settings rows, whatever the XML files hold; there is no count rule that switches to it. Pages the hardware
+  lacks (touchpad, Wi-Fi) stay in the table; L11 may hide them.
+- **What the XML adds: keywords only.** `settings_index::parse` gives `RawPage { uri, title, keywords }`. A page is
+  matched to a fallback page when L11 knows the match (by its page id or deep link); its resolved title and keywords
+  then become extra search words of that row, in the user's language. A page with no known match adds nothing. The
+  XML never creates a row and never decides what opens.
+- **Launch rule.** Only a URI that starts with `ms-settings:` is passed to `ShellExecuteExW` or any other launcher,
+  on the launch thread, as the dbb menu's "Windows Settings" row. A `RawPage.uri` that does not (every one on build
+  26300) is never opened: it is a match key and nothing else, and a `rundll32` command line is never run.
 - **Loading:** read, parsed and resolved on a worker of the launcher core (L11) once the app list is in, at background
-  priority, kept for the session (about 1,500 entries, under 600 KB [U]). Opened with `ShellExecuteExW("ms-settings:<page>")` on the
-  launch thread, as the dbb menu's "Windows Settings" row.
+  priority, kept for the session (about 1,900 pages per file, under 1 MB of keywords [U]).
 
 ### 4.4 Calculator and quick answers (`dbb_launcher::calc`, pure)
 
@@ -933,13 +942,16 @@ pub struct View {
   settings_fallback.rs}` (+ a trimmed sample file under `settings_index/` if the builder needs one).
 - **Inputs:** none.
 - **Work:** §4.2 query, §4.3 parser and fallback. API: `pub fn index_sql::build(words: &[&str], limit: u32) ->
-  Option<String>`; `pub struct RawPage { pub uri: String, pub title: String /* may be an indirect "@…" string */, pub
-  keywords: Vec<String> }`; `pub fn settings_index::parse(xml: &str) -> Vec<RawPage>` (a small scanner over the shapes the
-  file uses; no new crate); `pub fn settings_fallback::pages() -> &'static [(&'static str, &'static str, &'static
-  [&'static str])]`.
-- **Check:** SQL: whitelist sanitiser against quotes, `*`, `'`, `--`, `;`, parentheses, keywords, the 5-word cap,
-  `TOP n`; settings parser over a trimmed sample written by the builder from the file on this PC (no copy of the whole
-  file in the repo), dedupe, unknown shapes skipped; fallback ≥ 40 entries, all `ms-settings:`.
+  Option<String>`; `pub struct RawPage { pub uri: String /* a page id or deep link, not an ms-settings: URI */, pub
+  title: String /* may be an indirect "@…" string */, pub keywords: Vec<String> }`; `pub fn
+  settings_index::parse(xml: &str) -> Vec<RawPage>` (a small scanner over the shapes the file uses; no new crate); `pub
+  fn settings_fallback::pages() -> &'static [(&'static str, &'static str, &'static [&'static str])]`, the v1 source of
+  the Settings rows (§4.3).
+- **Check:** SQL: whitelist sanitiser against quotes (including look-alike modifier letters), `*`, `'`, `--`, `;`,
+  parentheses, keywords, words with no letter or digit, the 5-word cap, `TOP n`; settings parser over a trimmed sample
+  written by the builder from the file on this PC (no copy of the whole file in the repo), dedupe, whole attribute
+  names, unknown shapes skipped, linear time on 80,000 bare `&`; fallback ≥ 40 entries, all `ms-settings:`, no two
+  entries for one Windows 11 page.
 
 #### L6 apps folder (M, about 450 lines)
 

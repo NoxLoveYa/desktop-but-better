@@ -1,4 +1,4 @@
-//! The scanner over the Settings page XML files (A4.3).
+//! The scanner over the Settings page XML files (§4.3).
 //!
 //! `%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml` is undocumented. The shapes seen on Windows 11
 //! (build 26300), one `<SearchableContent>` per entry:
@@ -10,16 +10,17 @@
 //!   an app deep link); else the page of every `<Path>` in `<SettingPaths>`, either `<Node Type="Page">` or
 //!   `<PageID>`; else a `<PageID>` of `<SettingIdentity>`.
 //!
-//! The files do not carry `ms-settings:` URIs: `uri` is the page identifier exactly as the file names it. The caller
-//! opens only the `uri` values that start with `ms-settings:` and takes the rest as search words for the built-in
-//! table. The scanner is lenient on purpose: an entry in a shape it does not know is skipped, never an error.
+//! The files do not carry `ms-settings:` URIs: `uri` is the page identifier exactly as the file names it, a match key
+//! for the built-in table and nothing else. A `uri` that does not start with `ms-settings:` is never passed to
+//! `ShellExecuteExW` or any launcher (a `rundll32` command line is never run). The scanner is lenient on purpose: an
+//! entry in a shape it does not know is skipped, never an error.
 
 use std::collections::HashMap;
 
 /// One entry of the index: the page, its title and its keywords, all as the file wrote them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawPage {
-    /// The page identifier or deep link as the file names it (see the module notes).
+    /// The page identifier or deep link as the file names it (see the module notes); never opened.
     pub uri: String,
     /// The title; may be an indirect `@…` string.
     pub title: String,
@@ -134,10 +135,30 @@ fn split_indirect(value: &str) -> Vec<String> {
     out
 }
 
-/// True when the attribute text holds `key="value"` (either quote).
+/// True when the attribute text holds the attribute called `key` (the whole name: `SubType` is not `Type`) with the
+/// value `value`, in either quote.
 fn attr_is(attrs: &str, key: &str, value: &str) -> bool {
-    attrs.contains(&format!("{key}=\"{value}\"")) || attrs.contains(&format!("{key}='{value}'"))
+    let mut rest = attrs.trim_start();
+    while let Some(eq) = rest.find('=') {
+        let name = rest[..eq].trim();
+        let after = rest[eq + 1..].trim_start();
+        let Some(quote) = after.chars().next().filter(|q| matches!(q, '"' | '\'')) else {
+            return false;
+        };
+        let body = &after[1..];
+        let Some(end) = body.find(quote) else {
+            return false;
+        };
+        if name == key && &body[..end] == value {
+            return true;
+        }
+        rest = body[end + 1..].trim_start();
+    }
+    false
 }
+
+/// Bytes after an `&` searched for the closing `;`; the longest real entity (`&#x10FFFF;`) needs 9.
+const MAX_ENTITY_BYTES: usize = 10;
 
 /// An element's text, trimmed and with the five XML entities and numeric references decoded.
 fn text(raw: &str) -> String {
@@ -150,9 +171,11 @@ fn text(raw: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        match rest
-            .find(';')
-            .and_then(|end| entity(&rest[1..end]).map(|c| (c, end)))
+        let window = &rest.as_bytes()[1..rest.len().min(MAX_ENTITY_BYTES + 1)];
+        match window
+            .iter()
+            .position(|&b| b == b';')
+            .and_then(|i| entity(&rest[1..=i]).map(|c| (c, i + 1)))
         {
             Some((c, end)) => {
                 out.push(c);

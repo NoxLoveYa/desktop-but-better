@@ -190,6 +190,39 @@ fn a_bom_and_entities_are_handled() {
 }
 
 #[test]
+fn bare_ampersands_decode_in_linear_time() {
+    // a `;` at the very end used to be searched for again from every `&`
+    let raw = format!("{};", "&".repeat(80_000));
+    let start = std::time::Instant::now();
+    assert_eq!(text(&raw), raw);
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+    assert_eq!(text(&"&".repeat(80_000)), "&".repeat(80_000));
+    // the `;` is looked for in the next 10 bytes only
+    assert_eq!(text("&#x00001F4;"), "\u{1f4}");
+    assert_eq!(text("&#x000001F4;"), "&#x000001F4;");
+    assert_eq!(text("&amp;&lt;&gt;&quot;&apos;"), "&<>\"'");
+    assert_eq!(text("&é;"), "&é;");
+}
+
+#[test]
+fn attribute_names_match_whole() {
+    assert!(attr_is(" Type=\"Page\"", "Type", "Page"));
+    assert!(attr_is(" Type='Page'", "Type", "Page"));
+    assert!(attr_is(" Id=\"1\"  Type = \"Page\" ", "Type", "Page"));
+    assert!(!attr_is(" SubType=\"Page\"", "Type", "Page"));
+    assert!(!attr_is(" Type=\"PageX\"", "Type", "Page"));
+    assert!(!attr_is(" Type=\"Group\" Other=\"Page\"", "Type", "Page"));
+    assert!(!attr_is(" Type=Page", "Type", "Page"));
+    assert!(!attr_is("", "Type", "Page"));
+    let xml = "<SearchableContent><SettingPaths><Path><Node SubType=\"Page\">no</Node>\
+               <Node Type=\"Page\">yes</Node></Path></SettingPaths>\
+               <Description>T</Description></SearchableContent>";
+    let pages = parse(xml);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].uri, "yes");
+}
+
+#[test]
 fn element_names_match_whole() {
     // `Path` does not match `PathX` or `SettingPaths`; `Keywords` does not match `HighKeywords`
     let xml = "<SearchableContent><SettingPaths><PathX><Node Type=\"Page\">no</Node></PathX>\
@@ -242,6 +275,30 @@ fn fallback_has_at_least_forty_distinct_ms_settings_pages() {
                 .any(|(u, ..)| *u == format!("ms-settings:{key}")),
             "{key}"
         );
+    }
+}
+
+#[test]
+fn fallback_names_and_one_entry_per_windows_11_page() {
+    let name = |uri: &str| {
+        settings_fallback::pages()
+            .iter()
+            .find(|p| p.0 == uri)
+            .map(|p| p.1)
+    };
+    assert_eq!(name("ms-settings:powersleep"), Some("Power & battery"));
+    assert_eq!(name("ms-settings:backup"), Some("Windows Backup"));
+    assert_eq!(name("ms-settings:apps-volume"), Some("Volume mixer"));
+    assert_eq!(name("ms-settings:regionformatting"), None);
+    let region = settings_fallback::pages()
+        .iter()
+        .find(|p| p.0 == "ms-settings:regionlanguage")
+        .unwrap();
+    for word in ["region", "currency", "keyboard layout"] {
+        assert!(region.2.contains(&word), "{word}");
+    }
+    for uri in ["ms-settings:devices-touchpad", "ms-settings:network-wifi"] {
+        assert!(name(uri).is_some(), "{uri}");
     }
 }
 
