@@ -268,8 +268,8 @@ Uninstallers ("Uninstall X") stay in the list with a rank penalty (§4.1). Dupli
 
 **Folding.** NFD decomposition by Windows (`NormalizeString(NormalizationD)`, `dbb_win::nls::decompose`, called by the
 producer: the pure crate gets the decomposed text), then drop the combining marks (U+0300–036F, 1AB0–1AFF, 1DC0–1DFF,
-20D0–20FF, FE20–FE2F) and lower-case (`char::to_lowercase`). "Café" and "cafe" match. Words split on space, `-`, `_`,
-`.`, and lower→upper case changes ("VSCode": `vs`, `code`); the word starts are kept with the folded text
+20D0–20FF, FE20–FE2F) and lower-case (`char::to_lowercase`). "Café" and "cafe" match. Words split on any whitespace
+(no-break and ideographic spaces too), `-`, `_`, `.`, and lower→upper case changes ("VSCode": `vs`, `code`); the word starts are kept with the folded text
 (`catalog::Folded`), because the case is gone after folding.
 
 **Tiers** of one candidate string against the folded query:
@@ -293,7 +293,7 @@ keyword match scores its tier − 150. The best of name and keywords counts.
 |---|---|
 | Frequency and recency | `min(250, 80 × ln(1 + u))`, `u` = Σ over the item's picks of 0.5^(age in days / 14), stored as one decayed value and its day (`usage.rs`) |
 | Learned pick | +300 when this exact folded query (1 to 12 chars) last led to this item |
-| Kind | app +30, setting 0, Control Panel item −20 (the Settings page wins a tie of equal names), action −50; power and update actions only at tier ≥ 800, never fuzzy; update actions only while updates are pending (§7.1) |
+| Kind | app +30, setting 0, Control Panel item −20 (the Settings page wins a tie of equal names), action −50; power and update actions only at tier ≥ 800, never fuzzy, and only for a query of 2 or more folded characters that are neither separators nor whitespace ("a" and "a " must not find "Update and restart" through "and", " l" must not find Lock); update actions only while updates are pending (§7.1) |
 | Uninstaller | −200 for names starting "Uninstall" (folded, in the user's language list of one word: English only, [U] others) |
 
 Ties: higher `u`, shorter name, then alphabetical. **Top hit** = the best instant item when its score ≥ 500; it is the
@@ -304,7 +304,9 @@ row says "Control Panel" as its second text), actions 3, files 6; the calculator
 **Usage file.** `%LOCALAPPDATA%\desktop-but-better\launcher-history.json`, not `settings.json` (a pick must not reload
 every setting): `{"version":1,"items":{"app:<id>":[u,day]},"picks":{"<query>":"app:<id>"}}`, at most 500 items and
 300 picks (least recent go). Written by the shell with `dbb_config::atomic_write`, 5 s after the last pick or when the
-panel closes, never on a timer of its own (the app's one deadline timer). File paths are never stored (files are not
+panel closes, never on a timer of its own (the app's one deadline timer). The shell refuses a file over 256 KB, and a
+file `Usage::from_json` returns `None` for (damaged or not version 1) is left alone, never overwritten with an empty
+history. File paths are never stored (files are not
 ranked by us). `launcher.history` off: nothing recorded, the file deleted at the next apply, memory cleared.
 
 **Latency targets.**
@@ -989,7 +991,9 @@ pub struct View {
   ```rust
   pub fn fold::fold(decomposed: &str) -> Folded;            // marks dropped, lower-cased, word starts kept
   pub fn matcher::score(name: &Folded, query: &Folded) -> Option<(Tier, i32)>;
-  pub struct Usage { .. } impl Usage { pub fn from_json(s: &str) -> Self; pub fn to_json(&self) -> String;
+  pub struct Usage { .. } impl Usage { pub fn from_json(s: &str) -> Option<Usage>; /* None: damaged file, leave it alone
+                                                                                       (L11 also refuses > 256 KB) */
+      pub fn to_json(&self) -> String;
       pub fn record(&mut self, query: &str, key: &str, day: u32); pub fn bonus(&self, key: &str, day: u32) -> i32;
       pub fn learned(&self, query: &str) -> Option<&str>; pub fn clear(&mut self); }
   pub fn rank::rank(entries: &[Entry], query: &Folded, usage: &Usage, day: u32, updates_pending: bool,
@@ -1005,7 +1009,9 @@ pub struct View {
   setting 0, Control Panel −20, action −50); power and update actions only at tier ≥ 800, never fuzzy; **update actions
   absent when `updates_pending` is false**; usage decay (14-day half-life) and cap; learned pick +300; uninstaller
   penalty; ties; section caps (Settings 4 counts Control Panel rows too); top hit ≥ 500; usage JSON round trip, caps
-  (500/300), bad file → empty; `rank` of 3,000 synthetic entries under 30 ms in a debug test.
+  (500/300), bad file → `None`, 20,000 items and picks load in under 1 s; separator-only queries (`.`, `-`, `_`) match
+  nothing; one-character queries match no action, spaces and separators not counted (`"a "`, `" l"`, `"s "`); a no-break
+  or ideographic space splits words like an ASCII space (`"visual\u{a0}studio"`, `"code\u{a0}"`); `rank` of 3,000 synthetic entries under 30 ms in a debug test.
 
 #### L3 calculator (M, about 450 lines)
 

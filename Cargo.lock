@@ -382,6 +382,9 @@ dependencies = [
 [[package]]
 name = "dbb-launcher"
 version = "0.1.3"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "dbb-settings"
