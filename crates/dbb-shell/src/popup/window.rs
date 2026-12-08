@@ -24,11 +24,11 @@ use super::{
     dispatch::{dispatch_from, hwnd},
     frame::WM_FRAME,
     handle::forget_messages_of,
-    input::{button_event, key_event, syscommand_swallowed, Keyed},
+    input::{button_event, key_event, syscommand_swallowed, with_repeat, Keyed},
     options::{refraction_setting, takes_alt_keys},
     pool, screen,
     text::typed_char,
-    CloseReason, Content, Event, Plan, Raw, Reply, FACTS, POOL, SPI_SETHIGHCONTRAST,
+    wants_text, CloseReason, Content, Event, Plan, Raw, Reply, FACTS, POOL, SPI_SETHIGHCONTRAST,
     SPI_SETWORKAREA, TIMER_ID, WM_MOUSELEAVE,
 };
 use crate::glass_window::{GlassWindow, Look};
@@ -87,6 +87,8 @@ impl pool::Parkable for GlassWindow {
 
     fn make_ready(&mut self) {
         self.clear_overlay();
+        // The launcher's panel pins its glass sprite at the maximum size; the next popup draws its own glass.
+        self.set_glass_bounds(0, None);
         self.set_activatable(false);
     }
 
@@ -283,6 +285,7 @@ fn key_message(from: isize, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT>
     }
     if let Some(keyed) = key_event(msg, wp.0 as u32, takes_alt_keys(from)) {
         if let Keyed::Event(event) = keyed {
+            let event = with_repeat(event, lp.0, wants_text(from));
             dispatch_from(from, Raw::Event(event));
         }
         return Some(LRESULT(0));

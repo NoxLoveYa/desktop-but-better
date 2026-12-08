@@ -92,6 +92,27 @@ fn press_release_and_position_cover_the_middle_button_too() {
 }
 
 #[test]
+fn a_repeated_key_is_told_apart_only_for_a_content_that_asks_for_text() {
+    let held = 1isize << 30;
+    // A text content hears the repeat as its own event.
+    assert_eq!(
+        with_repeat(Event::Key(0x0D), held, true),
+        Event::KeyRepeat(0x0D)
+    );
+    assert_eq!(
+        with_repeat(Event::Key(0x0D), held | 1, true),
+        Event::KeyRepeat(0x0D)
+    );
+    // A first press (bit 30 clear, whatever the repeat count) is a plain key.
+    assert_eq!(with_repeat(Event::Key(0x0D), 1, true), Event::Key(0x0D));
+    // Every other content hears a repeat as it always did.
+    assert_eq!(with_repeat(Event::Key(0x28), held, false), Event::Key(0x28));
+    // Only key events are touched.
+    assert_eq!(with_repeat(Event::AltUp, held, true), Event::AltUp);
+    assert_eq!(with_repeat(Event::Char('a'), held, true), Event::Char('a'));
+}
+
+#[test]
 fn plain_keys_are_unchanged_whatever_the_alt_option() {
     for alt in [false, true] {
         assert_eq!(

@@ -1,0 +1,140 @@
+//! What the content decides, through the `popup::Content` the host sees.
+
+use dbb_launcher::intent::Intent;
+
+use super::link::{self, Work};
+use super::testutil::{calls, Fixture, Spec};
+use crate::popup::{CloseReason, Content, Event};
+
+#[test]
+fn the_window_plan_is_the_same_for_every_query_of_one_open() {
+    let mut f = Fixture::new(Spec {
+        pins: vec![super::testutil::tile("a")],
+        ..Spec::default()
+    });
+    let first = f.panel.plan();
+    assert_eq!(
+        first.len(),
+        1,
+        "one window: the menus are drawn inside the glass"
+    );
+    assert_eq!(f.panel.max_levels(), 1);
+    for query in ["n", "no", "note", "notepadxyz", ""] {
+        for c in query.chars() {
+            f.panel.on_event(Event::Char(c));
+        }
+        assert_eq!(f.panel.plan(), first, "after typing {query:?}");
+    }
+    f.panel.on_event(Event::Key(0x1B));
+    assert_eq!(f.panel.plan(), first, "after Esc");
+    f.panel.on_event(Event::Key(0x28));
+    f.panel.on_event(Event::Key(0x5D));
+    assert!(f.panel.session.view().menu.is_some());
+    assert_eq!(f.panel.plan(), first, "with a menu level open");
+}
+
+#[test]
+fn closing_a_panel_and_a_menu_keeps_the_host_defaults_the_launcher_needs() {
+    let f = Fixture::new(Spec::default());
+    assert!(
+        f.panel.announces_close(),
+        "a menu hold the dock took for the Start item ends with the panel"
+    );
+    assert!(f.panel.refracts(), "the glass follows `glass.mode`");
+    assert!(f.panel.wants_text(), "the field has the keyboard");
+    assert!(!f.panel.glass_hidden() && !f.panel.hands_over());
+}
+
+#[test]
+fn the_panel_tells_the_hook_and_the_launcher_when_it_is_gone() {
+    let mut f = Fixture::new(Spec::default());
+    link::set_open(true);
+    f.panel.on_event(Event::Char('n'));
+    f.panel.closed(CloseReason::Dismissed);
+    assert_eq!(calls(|c| c.panel_open.clone()), vec![false]);
+    assert!(!link::is_open());
+    assert_eq!(
+        link::take_work(),
+        vec![Work::Closed],
+        "`Launcher::panel_closed` runs on the app's turn"
+    );
+}
+
+#[test]
+fn the_type_ahead_is_flushed_once_with_the_number_of_this_open() {
+    let mut f = Fixture::new(Spec {
+        seq: Some(41),
+        ..Spec::default()
+    });
+    f.panel.foreground_result(true);
+    assert_eq!(calls(|c| c.flush.clone()), vec![41]);
+    // Taken or not, the keys held back go somewhere.
+    let mut g = Fixture::new(Spec {
+        seq: Some(42),
+        ..Spec::default()
+    });
+    g.panel.foreground_result(false);
+    assert_eq!(calls(|c| c.flush.clone()), vec![41, 42]);
+}
+
+#[test]
+fn an_open_the_hook_did_not_make_flushes_nothing() {
+    let mut f = Fixture::new(Spec {
+        seq: None,
+        ..Spec::default()
+    });
+    f.panel.foreground_result(true);
+    assert!(calls(|c| c.flush.is_empty()));
+}
+
+#[test]
+fn the_open_motion_runs_on_the_host_clock_and_ends_with_a_last_frame() {
+    let mut f = Fixture::new(Spec {
+        animate: true,
+        ..Spec::default()
+    });
+    assert!(
+        f.panel.animating(),
+        "the host holds its frame clock from the open"
+    );
+    let ms = |n: i64| n * 10_000;
+    f.panel.on_event(Event::Frame { now: ms(5_000) });
+    assert!(f.panel.animating());
+    f.panel.on_event(Event::Frame { now: ms(5_139) });
+    assert!(f.panel.animating(), "139 ms: one frame still to come");
+    let r = f.panel.on_event(Event::Frame { now: ms(5_140) });
+    assert!(r.redraw, "the last tick draws");
+    assert!(!f.panel.animating(), "and the clock is given back");
+}
+
+#[test]
+fn without_a_motion_the_panel_never_asks_for_the_clock() {
+    let f = Fixture::new(Spec::default());
+    assert!(!f.panel.animating());
+}
+
+#[test]
+fn icons_that_arrive_draw_the_panel_again() {
+    let mut f = Fixture::new(Spec::default());
+    assert!(f.panel.time_changed().redraw);
+}
+
+#[test]
+fn the_caret_rectangle_is_in_screen_pixels_inside_the_field() {
+    let mut f = Fixture::new(Spec::default());
+    let caret = f.panel.caret().expect("a text popup has a caret");
+    let field = f.panel.geo.field();
+    assert!(caret.left >= field.left && caret.right <= field.right);
+    assert!(caret.top >= field.top && caret.bottom <= field.bottom);
+    let _ = f.panel.plan();
+}
+
+#[test]
+fn a_pin_move_from_the_panel_is_the_launchers_intent() {
+    let mut f = Fixture::new(Spec {
+        pins: vec![super::testutil::tile("a"), super::testutil::tile("b")],
+        ..Spec::default()
+    });
+    let o = f.panel.session.move_pin(0, 1);
+    assert_eq!(o.intents, vec![Intent::MovePin { from: 0, to: 1 }]);
+}

@@ -168,7 +168,8 @@ impl Media {
             Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
             | Event::AltUp
-            | Event::Frame { .. } => {}
+            | Event::Frame { .. }
+            | Event::KeyRepeat(_) => {}
         }
         if self.sync_fade() {
             (changed, force) = (true, true);

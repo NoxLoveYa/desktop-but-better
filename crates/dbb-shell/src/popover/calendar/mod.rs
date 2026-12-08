@@ -472,7 +472,8 @@ impl Content for Calendar {
             | Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
             | Event::AltUp
-            | Event::Frame { .. } => {}
+            | Event::Frame { .. }
+            | Event::KeyRepeat(_) => {}
             // The timer is one-shot: it is armed again for the next midnight.
             Event::Timer => {}
         }

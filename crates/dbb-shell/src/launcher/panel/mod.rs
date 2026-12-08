@@ -1,0 +1,145 @@
+//! The Start launcher's panel (`docs/start-launcher.md` 8, 11.5 L15): the `popup::Content` that drives the pure
+//! `Session` (L14) with the data of the `Launcher` core (L11), paints with dbb's glass and handles input, menus, motion
+//! and the drag of a pin.
+//!
+//! ```text
+//! content.rs   Panel                    the Content: plan, paint, the host's questions
+//! events.rs    input → session calls    keys, text, mouse, wheel, timer, frames, the launcher's data
+//! outcome.rs   Outcome → what happens   intents to the launcher, timer, close, caret blink
+//! start.rs     session_for              the session of one open (refusal, double-click time)
+//! link.rs      Work, Data, drain        the line to the Launcher (the panel never touches app state)
+//! wake.rs      Wake                     the popup's one timer, shared by the session and the caret
+//! motion.rs    Motion                   open 140 ms / close 90 ms
+//! drag.rs      Drag                     reordering the pinned tiles
+//! fieldview.rs                          scrolling a long query, UTF-16 to bytes, initials
+//! texts.rs     Texts                    the text rasters of an open (256, least recent dropped)
+//! geo.rs       plan_of                  the window: one rectangle for the whole open
+//! paint/, menus.rs                      the drawing; ports.rs: the system calls behind function pointers
+//! ```
+//!
+//! # How the app uses it (`Launcher`'s forwarding methods)
+//!
+//! * `open` / `toggle` build the session, `panel_opened`, and call `popup::open`; `toggle` closes an open panel.
+//! * The panel is a popup content, so it never calls the launcher from its window procedure. It leaves its work in the
+//!   [`link`] and posts `WM_APP_LAUNCHER_DATA`; the app's handler of that message calls `Launcher::on_data`, then
+//!   `Launcher::sync_panel` (runs the work in order, hands the newest data to the open panel), then `take_requests`.
+//! * Opening an item: the panel allows the foreground (`apps::launch::allow_foreground`, on the UI thread) and closes with
+//!   `gives_foreground() == true`; its intents run on the app's next turn, where the launch thread starts them.
+
+mod content;
+mod drag;
+mod events;
+mod fieldview;
+mod geo;
+mod link;
+mod menus;
+mod motion;
+mod outcome;
+mod paint;
+mod ports;
+mod start;
+mod texts;
+mod wake;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod testutil;
+
+use dbb_config::Settings;
+use dbb_launcher::layout::RectI;
+use dbb_win::backdrop::Rect;
+use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+
+use super::Launcher;
+use crate::popup::{self, screen};
+use content::{Panel, Parts};
+use link::Data;
+use paint::{Painter, SharedIcons};
+use ports::Ports;
+use texts::Texts;
+
+pub(super) fn is_open() -> bool {
+    link::is_open()
+}
+
+/// Opens the panel on the monitor `at` (the cursor's when `None`). Nothing happens when it is open. `seq`: the open
+/// number the keyboard hook gave (`decode_launcher`), for the type-ahead; `None` for an open the hook did not make.
+pub(super) fn open(
+    l: &mut Launcher,
+    ctx: &popup::Context<'_>,
+    settings: &Settings,
+    at: Option<Rect>,
+    seq: Option<u32>,
+) -> Result<(), String> {
+    if link::is_open() {
+        return Ok(());
+    }
+    let (x, y) = start::point(at, cursor);
+    let (work, dpi) = screen::work_area_at(x, y).ok_or("the monitor is unknown")?;
+    let work = RectI::new(work.left, work.top, work.right, work.bottom);
+    // First: it marks a refusal as shown, and the lists below are as the panel's session sees them.
+    l.panel_opened();
+    let ports = Ports::system();
+    let data = Data::of(l);
+    let src = start::Source {
+        data: data.clone(),
+        usage: l.usage(),
+        dock_keys: start::dock_keys(settings),
+        refusal: l.refusal(),
+        work,
+        dpi,
+    };
+    let session = start::session_for(&src, &ports);
+    let animate = settings.motion.animations && (ports.client_animations)();
+    let panel = Panel::new(Parts {
+        session,
+        data: data.clone(),
+        work,
+        dpi,
+        ports,
+        icons: Box::new(SharedIcons(crate::apps::icons::shared())),
+        painter: Painter::new(Texts::new()),
+        seq,
+        animate,
+    });
+    link::baseline(data);
+    link::set_open(true);
+    // Before the window: the first thing it does is take the foreground and flush the type-ahead into it.
+    crate::switcher::hook::set_launcher_panel_open(true);
+    let opened = popup::open(ctx, Box::new(panel));
+    if opened.is_err() {
+        crate::switcher::hook::set_launcher_panel_open(false);
+        link::set_open(false);
+        l.panel_closed();
+    }
+    opened
+}
+
+/// The cursor's position (the monitor of an open with no monitor given).
+fn cursor() -> (i32, i32) {
+    let mut p = POINT::default();
+    // SAFETY: the call writes through a pointer to a live local.
+    let _ = unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
+/// Closes the panel if it is open, and runs what it left for the launcher (`panel_closed` among it).
+pub(super) fn close(l: &mut Launcher) {
+    if link::is_open() {
+        popup::dismiss();
+    }
+    sync(l);
+}
+
+/// The app's turn after the panel posted `WM_APP_LAUNCHER_DATA` (or after any change of the launcher's data): runs the
+/// work the panel left, in order; the requests it gave back wait in `Launcher::take_requests`. An open panel is handed
+/// the launcher's data when it differs from what it has.
+pub(super) fn sync(l: &mut Launcher) {
+    let work = link::take_work();
+    let requests = link::drain(l, work);
+    l.requests.extend(requests);
+    if link::is_open() && link::publish(Data::of(l)) {
+        popup::content_changed();
+    }
+}

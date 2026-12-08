@@ -442,7 +442,8 @@ impl Content for Tray {
             | Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
             | Event::AltUp
-            | Event::Frame { .. } => Reply::IDLE,
+            | Event::Frame { .. }
+            | Event::KeyRepeat(_) => Reply::IDLE,
         }
     }
 
