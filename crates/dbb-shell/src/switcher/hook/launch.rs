@@ -21,8 +21,8 @@ use super::decide::Part;
 use super::keyio::{read_physical, send_counted, send_inputs};
 use super::replay::{Batch, Held};
 use super::ui::{
-    front_fullscreen, launcher_active, launcher_facts, press_masked, set_press_masked, COUNTERS,
-    LAST_OPEN,
+    front_fullscreen, launcher_active, launcher_facts, launcher_in_fullscreen, press_masked,
+    set_press_masked, COUNTERS, LAST_OPEN,
 };
 use super::winmask;
 use super::winstate::{Stepped, TimerAct, WinState};
@@ -122,7 +122,7 @@ fn carry_out(app: isize, event: (u32, u32, u32), st: Stepped) -> Part {
         MouseHook::Disarm => post_self(MSG_DISARM_MOUSE, 0),
         MouseHook::Keep => {}
     }
-    send_held(st.held);
+    send_held(st.held, false);
     Part {
         swallow: v.swallow || replaced,
         mask: false, // sent above, with the strategy's key
@@ -156,18 +156,30 @@ pub(super) fn post_self(msg: u32, wparam: usize) {
     post_thread(unsafe { GetCurrentThreadId() }, msg, wparam);
 }
 
-/// What a replay is, with a fullscreen app (not) in front: the batch to send, and the events lost already. Over a
-/// fullscreen app nothing is injected (`docs/start-launcher.md` 2.7): the batch is dropped and its events are lost.
-fn plan_replay(held: Held, fullscreen: bool) -> (Option<Batch>, usize) {
+/// Whether a replay is dropped (`docs/start-launcher.md` 2.7). `fullscreen`: a fullscreen app is in front.
+/// `giving_back`: the launcher lets go of the keyboard (it went inactive or the hook goes), so the keys would land in
+/// whatever is in front: over a fullscreen app they are dropped, `launcher.in_fullscreen` or not. Any other replay (the
+/// panel took the foreground, or the type-ahead timer ran out) belongs to a Win machine that is active, so over a
+/// fullscreen app it only happens with `launcher_in_fullscreen`, and then the keys are the user's own and go to the
+/// panel; they are not dropped.
+fn replay_drops(fullscreen: bool, giving_back: bool, launcher_in_fullscreen: bool) -> bool {
+    fullscreen && (giving_back || !launcher_in_fullscreen)
+}
+
+/// What a replay is when it is `drop`ped or not: the batch to send, and the events lost already. A dropped batch's
+/// events are lost.
+fn plan_replay(held: Held, drop: bool) -> (Option<Batch>, usize) {
     match held.replay {
-        Some(batch) if fullscreen => (None, held.lost + batch.inputs().len()),
+        Some(batch) if drop => (None, held.lost + batch.inputs().len()),
         replay => (replay, held.lost),
     }
 }
 
-/// Replays the held keys with one `SendInput` (not over a fullscreen app) and counts what was lost (the loop logs it).
-fn send_held(held: Held) {
-    let (replay, mut lost) = plan_replay(held, front_fullscreen());
+/// Replays the held keys with one `SendInput` (unless [`replay_drops`]) and counts what was lost (the loop logs it).
+/// `giving_back`: see [`replay_drops`].
+fn send_held(held: Held, giving_back: bool) {
+    let drop = replay_drops(front_fullscreen(), giving_back, launcher_in_fullscreen());
+    let (replay, mut lost) = plan_replay(held, drop);
     if let Some(batch) = replay {
         let sent = send_inputs(batch.inputs()) as usize;
         COUNTERS.replayed.fetch_add(sent as u32, Ordering::Relaxed);
@@ -213,7 +225,7 @@ pub(super) fn on_timer(id: usize) {
     }
     let held = with_state(|s| s.on_timer()).unwrap_or_default();
     sync_timer();
-    send_held(held);
+    send_held(held, false);
 }
 
 /// The UI's `FLUSH` for open number `seq`.
@@ -221,7 +233,7 @@ pub(super) fn on_flush(seq: u32) {
     COUNTERS.flushes.fetch_add(1, Ordering::Relaxed);
     let held = with_state(|s| s.on_flush(seq)).unwrap_or_default();
     sync_timer();
-    send_held(held);
+    send_held(held, false);
 }
 
 /// The launcher's `active` changed: one that went inactive gives back what it holds.
@@ -232,13 +244,14 @@ pub(super) fn on_sync() {
 }
 
 /// The launcher gives the keyboard back (inactive, or the hook goes): the held keys are replayed, the timer and the
-/// scoped mouse hook go, the machine starts over. Over a fullscreen app [`send_held`] drops the held keys: nothing is
-/// injected into a game (`docs/start-launcher.md` 2.7).
+/// scoped mouse hook go, the machine starts over. Over a fullscreen app [`send_held`] drops the held keys, with
+/// `launcher.in_fullscreen` too: nothing is injected into a game by a launcher that stands down (`docs/start-launcher.md`
+/// 2.7).
 pub(super) fn give_back() {
     let held = with_state(|s| s.give_back(LAST_OPEN.load(Ordering::Acquire))).unwrap_or_default();
     kill_timer();
     mouse::remove();
-    send_held(held);
+    send_held(held, true);
 }
 
 /// Keys the machine had held and could not replay (a refused `SendInput`, a full buffer, a fullscreen app in front): at

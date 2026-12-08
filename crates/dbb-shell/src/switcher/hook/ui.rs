@@ -15,6 +15,9 @@ static FRONT_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// `switcher.in_fullscreen` is on: the owner accepts that the game's anti-cheat sees the keyboard hook and the unassigned
 /// key the hook sends over a fullscreen app (its menu mask key).
 static KEYS_IN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+/// `launcher.in_fullscreen` is on (with the launcher and its Win key): the Win machine runs over a fullscreen app, so the
+/// replay of its type-ahead is not dropped there (the keys go to the launcher's panel, `launch::replay_drops`).
+static LAUNCHER_IN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// The newest session over which the hook sent its mask key while a fullscreen app was in front (for the session's log
 /// line).
 static FS_MASK_SESSION: AtomicU32 = AtomicU32::new(0);
@@ -36,6 +39,15 @@ pub fn set_keys_in_fullscreen(on: bool) {
 /// Keys may be sent over a fullscreen app (the setting is on).
 pub fn keys_in_fullscreen() -> bool {
     KEYS_IN_FULLSCREEN.load(Ordering::Relaxed)
+}
+
+/// `launcher.in_fullscreen` as the UI decided it (the setting, with the launcher and its Win key on).
+pub fn set_launcher_in_fullscreen(on: bool) {
+    LAUNCHER_IN_FULLSCREEN.store(on, Ordering::Relaxed);
+}
+
+pub(super) fn launcher_in_fullscreen() -> bool {
+    LAUNCHER_IN_FULLSCREEN.load(Ordering::Relaxed)
 }
 
 pub(super) fn note_fullscreen_mask(session: u32) {

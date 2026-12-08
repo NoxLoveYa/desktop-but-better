@@ -158,6 +158,60 @@ fn a_replay_with_no_fullscreen_app_in_front_is_sent_whole() {
 }
 
 #[test]
+fn over_a_fullscreen_app_only_a_launcher_that_stays_active_replays_and_never_a_give_back() {
+    // (fullscreen, giving_back, launcher.in_fullscreen) -> dropped
+    for (fullscreen, giving_back, in_fullscreen, want) in [
+        (false, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, true, true, false),
+        // A launcher that is inactive over a game never holds keys; a replay that still comes is dropped.
+        (true, false, false, true),
+        (true, true, false, true),
+        // The setting is on: the panel's keys reach it, but a launcher letting go still injects nothing into a game.
+        (true, false, true, false),
+        (true, true, true, true),
+    ] {
+        assert_eq!(
+            replay_drops(fullscreen, giving_back, in_fullscreen),
+            want,
+            "fullscreen {fullscreen}, giving_back {giving_back}, in_fullscreen {in_fullscreen}"
+        );
+    }
+}
+
+/// `key_part` runs the Win machine, and so sends its mask key and the replacement of a Win up (`send_win_mask`), only
+/// while `WinState::runs(active)`, with `active` the flag `active_flags` writes from the gate.
+#[test]
+fn the_win_mask_goes_over_a_fullscreen_app_only_with_the_launcher_setting_on() {
+    use crate::switcher::life::active_flags;
+    use crate::switcher::{Gate, LauncherGate};
+    for (fullscreen, in_fullscreen) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let gate = LauncherGate {
+            on: true,
+            fullscreen,
+            in_fullscreen,
+            sticky: false,
+        };
+        let active = active_flags(&Gate::default(), &gate).launcher;
+        assert_eq!(
+            WinState::new(0).runs(active),
+            !fullscreen || in_fullscreen,
+            "fullscreen {fullscreen}, launcher.in_fullscreen {in_fullscreen}"
+        );
+    }
+}
+
+#[test]
+fn the_type_ahead_reaches_the_panel_over_a_fullscreen_app_with_the_setting_on() {
+    let drop = replay_drops(true, false, true);
+    let (replay, lost) = plan_replay(held_keys(3, 0), drop);
+    assert_eq!(replay.expect("a batch").inputs().len(), 3);
+    assert_eq!(lost, 0);
+}
+
+#[test]
 fn nothing_held_loses_nothing_over_a_fullscreen_app() {
     let (replay, lost) = plan_replay(
         Held {

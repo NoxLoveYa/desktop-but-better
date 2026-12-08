@@ -22,14 +22,17 @@ impl Gate {
     }
 }
 
-/// What decides whether the launcher's Win key machine is active (`docs/start-launcher.md` 2.4). The fullscreen rule is
-/// the front window's alone: `switcher.in_fullscreen` keeps the hook over a game for the switcher, never for the launcher.
+/// What decides whether the launcher's Win key machine is active (`docs/start-launcher.md` 2.4). Over a fullscreen app it
+/// is active only with `launcher.in_fullscreen`; `switcher.in_fullscreen` keeps the hook over a game for the switcher
+/// alone and never counts here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LauncherGate {
     /// `launcher.enabled`, `launcher.win_key`, and the session is not locked.
     pub on: bool,
     /// A fullscreen app (a game) is in front.
     pub fullscreen: bool,
+    /// `launcher.in_fullscreen` (counts only with `launcher.win_key`): the Win machine stays active over a fullscreen app.
+    pub in_fullscreen: bool,
     /// Sticky Keys is on: a latched Win tap would open the panel and break sticky Win shortcuts, so the launcher stays
     /// out and Windows decides.
     pub sticky: bool,
@@ -38,7 +41,7 @@ pub struct LauncherGate {
 impl LauncherGate {
     /// The Win machine takes Win taps and Ctrl+Esc.
     pub fn active(&self) -> bool {
-        self.on && !self.fullscreen && !self.sticky
+        self.on && (self.in_fullscreen || !self.fullscreen) && !self.sticky
     }
 }
 

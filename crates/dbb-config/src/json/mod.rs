@@ -218,6 +218,7 @@ fn read_launcher(root: &Obj, w: &mut Vec<String>) -> Launcher {
     Launcher {
         enabled: r.flag("enabled", d.enabled),
         win_key: r.flag("win_key", d.win_key),
+        in_fullscreen: r.flag("in_fullscreen", d.in_fullscreen),
         file_search: r.flag("file_search", d.file_search),
         recent_files: r.flag("recent_files", d.recent_files),
         history: r.flag("history", d.history),

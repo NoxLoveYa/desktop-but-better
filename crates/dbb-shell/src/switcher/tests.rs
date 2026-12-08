@@ -154,6 +154,7 @@ fn the_log_words_name_the_launcher_too() {
     let l = |on, fullscreen| LauncherGate {
         on,
         fullscreen,
+        in_fullscreen: false,
         sticky: false,
     };
     assert_eq!(
