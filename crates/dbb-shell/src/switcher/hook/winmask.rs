@@ -106,13 +106,13 @@ pub(super) fn replaces_up(s: Strategy, v: Verdict) -> bool {
     v.tap == Tap::Up && s.on_up()
 }
 
-fn key(vk: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+fn key(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(vk),
-                wScan: 0,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: MASK_TAG,
@@ -124,36 +124,122 @@ fn key(vk: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 /// The mask key, down and up, tagged [`MASK_TAG`].
 pub(super) fn mask_inputs(mask_vk: u16) -> [INPUT; 2] {
     [
-        key(mask_vk, KEYBD_EVENT_FLAGS(0)),
-        key(mask_vk, KEYEVENTF_KEYUP),
+        key(mask_vk, 0, KEYBD_EVENT_FLAGS(0)),
+        key(mask_vk, 0, KEYEVENTF_KEYUP),
     ]
 }
 
-/// What replaces a real Win up: the mask key down and up, then the up of `win_vk` (`extended`: `LLKHF_EXTENDED` of the
-/// real event). All three carry [`MASK_TAG`], so the hook's machines skip every one: the injected up is never taken
-/// for a Win event again, and cannot be swallowed by this hook.
-pub(super) fn up_inputs(mask_vk: u16, win_vk: u16, extended: bool) -> [INPUT; 3] {
+/// A real Win key event, as the hook procedure read it: `vk`, `scan` and `flags` of `KBDLLHOOKSTRUCT`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WinKey {
+    pub vk: u32,
+    pub scan: u32,
+    pub flags: u32,
+}
+
+/// What replaces a real Win up: the mask key down and up, then the up of `win` (same `vk`, same scan code, the extended
+/// flag of the real event; `KEYEVENTF_SCANCODE` stays off, so the key is still named by `vk`). All three carry
+/// [`MASK_TAG`], so the hook's machines skip every one: the injected up is never taken for a Win event again, and cannot
+/// be swallowed by this hook.
+pub(super) fn up_inputs(mask_vk: u16, win: WinKey) -> [INPUT; 3] {
     let [down, up] = mask_inputs(mask_vk);
-    let ext = if extended {
+    let ext = if win.flags & LLKHF_EXTENDED != 0 {
         KEYEVENTF_EXTENDEDKEY
     } else {
         KEYBD_EVENT_FLAGS(0)
     };
-    [down, up, key(win_vk, KEYEVENTF_KEYUP | ext)]
+    [
+        down,
+        up,
+        key(win.vk as u16, win.scan as u16, KEYEVENTF_KEYUP | ext),
+    ]
 }
 
-/// The batch that replaces the real up of `win_vk`, for a real event with `flags`.
-pub(super) fn up_batch(s: Strategy, win_vk: u32, flags: u32) -> [INPUT; 3] {
-    up_inputs(s.mask_vk(), win_vk as u16, flags & LLKHF_EXTENDED != 0)
+/// The batch that replaces the real up of `win`.
+pub(super) fn up_batch(s: Strategy, win: WinKey) -> [INPUT; 3] {
+    up_inputs(s.mask_vk(), win)
 }
 
-/// Sends `batch` with `send` (`SendInput`: it returns how many events the system took) and says whether the real up may be swallowed:
-/// only when every event, the injected Win up last, was taken. A partial or refused send swallows nothing: the real up
-/// passes, so no Win key is left down.
+/// The tagged up that closes a batch of which the system took exactly one event, a key down (a mask key down left
+/// alone, or a Win key never to be released by it): without it that key would stay down.
+pub(super) fn lone_up(batch: &[INPUT], taken: u32) -> Option<INPUT> {
+    let first = batch.first().filter(|_| taken == 1)?;
+    // SAFETY: only keyboard inputs are built here.
+    let mut ki = unsafe { first.Anonymous.ki };
+    if ki.dwFlags.0 & KEYEVENTF_KEYUP.0 != 0 {
+        return None;
+    }
+    ki.dwFlags |= KEYEVENTF_KEYUP;
+    ki.dwExtraInfo = MASK_TAG;
+    Some(INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki },
+    })
+}
+
+/// Sends `batch` with `send` (`SendInput`: it returns how many events the system took), and when it took only the first
+/// event and that was a key down, one more call sends that key's up ([`lone_up`]). Returns what the first call took.
+pub(super) fn send_balanced(batch: &[INPUT], mut send: impl FnMut(&[INPUT]) -> u32) -> u32 {
+    let taken = send(batch);
+    if let Some(up) = lone_up(batch, taken) {
+        send(&[up]);
+    }
+    taken
+}
+
+/// Sends `batch` with `send` and says whether the real up may be swallowed: only when every event, the injected Win up
+/// last, was taken. A partial or refused send swallows nothing: the real up passes, so no Win key is left down.
 pub(super) fn replace_up(batch: &[INPUT], send: impl FnOnce(&[INPUT]) -> u32) -> bool {
     send(batch) as usize == batch.len()
 }
 
+/// What [`send_win_mask`] did for one Win event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Sent {
+    /// The real up was replaced and must be swallowed.
+    pub swallow: bool,
+    /// The new value of "a mask key was sent for this press".
+    pub press_masked: bool,
+}
+
+/// What the strategy wants sent for this Win event: the mask key after a Win down, or, for the up of a hold, the
+/// replacement of the real up. `press_masked`: the value now. `may_replace` is asked only at an up that would be
+/// replaced (the launcher must still be active, and no fullscreen app in front unless `launcher.in_fullscreen`): when it
+/// says no, the real up passes. `send` takes a batch and returns how many events the system took (it makes any lone down
+/// whole itself, [`send_balanced`]).
+pub(super) fn send_win_mask(
+    s: Strategy,
+    key: WinKey,
+    v: Verdict,
+    press_masked: bool,
+    may_replace: impl FnOnce() -> bool,
+    mut send: impl FnMut(&[INPUT]) -> u32,
+) -> Sent {
+    let mut masked = press_masked && v.tap != Tap::Down;
+    if let Some(mask_vk) = down_mask(s, v) {
+        let batch = mask_inputs(mask_vk);
+        if v.tap == Tap::Down {
+            masked = send(&batch) as usize == batch.len();
+        } else {
+            send(&batch);
+        }
+        return Sent {
+            swallow: false,
+            press_masked: masked,
+        };
+    }
+    if !replaces_up(s, v) || !may_replace() {
+        return Sent {
+            swallow: false,
+            press_masked: masked,
+        };
+    }
+    let replaced = replace_up(&up_batch(s, key), send);
+    Sent {
+        swallow: replaced,
+        press_masked: masked || replaced,
+    }
+}
 /// The one log line of a launcher open from the Win key (written by the UI thread). `press_masked`: a mask was sent for
 /// this press; `masks` and `failures` are the hook's totals.
 pub(super) fn report(

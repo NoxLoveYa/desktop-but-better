@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::ui::COUNTERS;
-use super::winmask::mask_inputs;
+use super::winmask::{mask_inputs, send_balanced};
 use crate::switcher::keys::MASK_VK;
 use crate::switcher::rules::Physical;
 
@@ -24,9 +24,10 @@ pub fn send_mask_key() -> bool {
 }
 
 /// Sends a batch that holds a mask key and counts it (`masks`, and `mask_failures` when the system did not take every
-/// event). Returns how many events the system took.
+/// event). When the system took only the first event and that was a key down, the key's up goes in a second call, so no
+/// key stays down. Returns how many events the first call took.
 pub(super) fn send_counted(inputs: &[INPUT]) -> u32 {
-    let sent = send_inputs(inputs);
+    let sent = send_balanced(inputs, send_inputs);
     COUNTERS.masks.fetch_add(1, Ordering::Relaxed);
     if sent as usize != inputs.len() {
         COUNTERS.mask_failures.fetch_add(1, Ordering::Relaxed);

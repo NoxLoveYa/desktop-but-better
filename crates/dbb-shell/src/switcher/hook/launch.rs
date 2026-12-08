@@ -2,8 +2,9 @@
 //! the switcher's procedure reads, the posts to the app, the one-shot type-ahead timer and the replay of held keys.
 //! Everything that is not a Windows call is in [`WinState`] and the pure helpers; this file is the glue.
 //!
-//! In the procedure nothing allocates, locks, logs or waits: a key costs the machine, at most one `PostMessageW`, at most
-//! one `SendInput` (the replay) and thread messages to itself. Whatever needs a log line or a hook (the scoped mouse
+//! In the procedure nothing allocates, locks, logs or waits: a key costs the machine, at most one `PostMessageW`, the
+//! `SendInput` call of the mask or of the replaced Win up (plus one that releases a lone key down, when the system took
+//! only that), the one of the replay, and thread messages to itself. Whatever needs a log line or a hook (the scoped mouse
 //! hook, the timer, the count of lost keys) goes through thread messages the loop handles.
 
 use std::cell::{Cell, RefCell};
@@ -11,7 +12,7 @@ use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use dbb_launcher::winkey::{Cmd, MouseHook, Tap, Verdict, TYPEAHEAD_MS};
+use dbb_launcher::winkey::{Cmd, MouseHook, Verdict, TYPEAHEAD_MS};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
@@ -24,7 +25,7 @@ use super::ui::{
     front_fullscreen, launcher_active, launcher_facts, launcher_in_fullscreen, press_masked,
     set_press_masked, COUNTERS, LAST_OPEN,
 };
-use super::winmask;
+use super::winmask::{self, WinKey};
 use super::winstate::{Stepped, TimerAct, WinState};
 use super::{mouse, post_thread, MSG_ARM_MOUSE, MSG_DISARM_MOUSE, MSG_LOST};
 use crate::switcher::rules::{needs_physical, win_key_in, Physical};
@@ -73,40 +74,38 @@ pub(super) fn key_part(app: isize, vk: u32, scan: u32, flags: u32, time: u32) ->
         ))
     })
     .flatten();
-    stepped.map_or_else(Part::default, |st| carry_out(app, (vk, flags, time), st))
+    stepped.map_or_else(Part::default, |st| {
+        carry_out(app, WinKey { vk, scan, flags }, time, st)
+    })
 }
 
-/// What the strategy (`winmask`) wants sent for this Win event: the mask key after a Win down, or, for the up of a hold,
-/// the replacement of the real up. `true`: the real up was replaced (all three injected events were taken) and the
-/// caller swallows it. When the system takes less, nothing is swallowed and the real up passes: no Win key is left down.
-fn send_win_mask(vk: u32, flags: u32, v: Verdict) -> bool {
-    let s = winmask::strategy();
-    if v.tap == Tap::Down {
-        set_press_masked(false);
-    }
-    if let Some(mask_vk) = winmask::down_mask(s, v) {
-        let batch = winmask::mask_inputs(mask_vk);
-        let all = send_counted(&batch) as usize == batch.len();
-        if v.tap == Tap::Down {
-            set_press_masked(all);
-        }
-        return false;
-    }
-    if !winmask::replaces_up(s, v) {
-        return false;
-    }
-    let replaced = winmask::replace_up(&winmask::up_batch(s, vk, flags), send_counted);
-    set_press_masked(replaced || press_masked());
-    replaced
+/// Sends what the strategy (`winmask`) wants for this Win event (`winmask::send_win_mask`). `true`: the real up was
+/// replaced (all three injected events were taken) and the caller swallows it. When the system takes less, or the
+/// launcher is not in charge any more at the up, nothing is swallowed and the real up passes: no Win key is left down.
+fn send_win_mask(key: WinKey, v: Verdict) -> bool {
+    let sent = winmask::send_win_mask(
+        winmask::strategy(),
+        key,
+        v,
+        press_masked(),
+        up_allowed,
+        send_counted,
+    );
+    set_press_masked(sent.press_masked);
+    sent.swallow
 }
 
+/// The launcher may replace a Win up: it is still active (the machine saw the down, but the launcher may have been
+/// turned off or a fullscreen app may have come up since), and over a fullscreen app only with `launcher.in_fullscreen`.
+fn up_allowed() -> bool {
+    launcher_active() && (!front_fullscreen() || launcher_in_fullscreen())
+}
 /// What the verdict asks of the thread, in the order the spec gives: the mask key (before the post, so the UI's line of
 /// an open reads the final state), the post and its result, the timer, the mouse hook, the type-ahead. `event` is the
-/// raw `(vk, flags, tick)`. The machine never swallows a Win key; only a replaced Win up is swallowed, here.
-fn carry_out(app: isize, event: (u32, u32, u32), st: Stepped) -> Part {
-    let (vk, flags, tick) = event;
+/// raw key and `tick` its time. The machine never swallows a Win key; only a replaced Win up is swallowed, here.
+fn carry_out(app: isize, key: WinKey, tick: u32, st: Stepped) -> Part {
     let v = st.verdict;
-    let replaced = send_win_mask(vk, flags, v);
+    let replaced = send_win_mask(key, v);
     if let Some(cmd) = v.post {
         if let Cmd::Open { seq, .. } = cmd {
             LAST_OPEN.store(seq, Ordering::Release);

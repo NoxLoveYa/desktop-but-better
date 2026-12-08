@@ -90,11 +90,14 @@ pub enum Ahead {
 pub enum Tap {
     /// Not the start or the end of a Win hold.
     No,
-    /// This Win down starts a hold (the machine is in `WinHeld`): the mask of `mask` may wait for the matching up.
+    /// This Win down starts a hold (the machine is in `WinHeld`): the mask of `mask` may wait for the matching up. Also
+    /// Ctrl+Win and Shift+Win, which start a hold that never opens a panel (and arms no mouse hook).
     Down,
-    /// This is the up of the held Win key, whether the hold was clean or not: if the caller put the mask off, it is
-    /// owed now, and the caller may replace this up by `mask key, same up` (never lose it: when its own `SendInput`
-    /// fails the real up passes). Every `Down` is closed by exactly one `Up`, unless the up is never seen.
+    /// This is the up of the held Win key, whether the hold was clean or not (a mouse click or a hold past
+    /// `HOLD_MAX_MS` spoil it, but it still ends here), as long as no other key went down during the hold: if the
+    /// caller put the mask off, it is owed now, and the caller may replace this up by `mask key, same up` (never lose
+    /// it: when its own `SendInput` fails the real up passes). A hold with another key down (Win+E, Win+Shift+S) ends
+    /// with `No`: Windows runs a shortcut, so its real up passes untouched. A `Down` is closed by at most one `Up`.
     Up,
 }
 

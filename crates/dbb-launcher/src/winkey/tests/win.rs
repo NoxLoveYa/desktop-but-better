@@ -310,32 +310,86 @@ fn tap_marks_the_start_and_the_end_of_a_hold_and_nothing_else() {
     let mut m = Machine::new();
     assert_eq!(m.key(dn(VK_LWIN, 0), IDLE).tap, Tap::Down);
     assert_eq!(m.key(rep(VK_LWIN, 500), IDLE).tap, Tap::No);
-    // A letter spoils the hold, but its Win up still ends it: the mask that waited for the up is owed anyway.
+    // A key held down during the hold spoils the tap, and makes the hold a shortcut: its real up is left alone.
     assert_eq!(m.key(dn(E, 600), IDLE).tap, Tap::No);
     assert_eq!(m.key(up(E, 650), IDLE).tap, Tap::No);
     let v = m.key(up(VK_LWIN, 700), IDLE);
+    assert_eq!((v.tap, v.swallow, v.post), (Tap::No, false, None));
+    // A repeat and an up are no shortcut: the mask that waited for the up is owed.
+    assert_eq!(m.key(dn(VK_LWIN, 800), IDLE).tap, Tap::Down);
+    assert_eq!(m.key(up(A, 820), IDLE).tap, Tap::No);
+    assert_eq!(m.key(rep(E, 830), IDLE).tap, Tap::No);
+    let v = m.key(up(VK_LWIN, 850), IDLE);
     assert_eq!((v.tap, v.swallow, v.post), (Tap::Up, false, None));
     assert_eq!(
-        m.key(up(VK_LWIN, 750), IDLE).tap,
+        m.key(up(VK_LWIN, 900), IDLE).tap,
         Tap::No,
         "one up per hold"
     );
 }
 
 #[test]
-fn ctrl_win_and_a_win_the_machine_does_not_take_have_no_hold_to_wait_for() {
+fn every_shortcut_with_win_keeps_its_real_up_and_an_unclean_hold_without_one_gets_the_tap_up() {
+    for other in [
+        dn(E, 10),
+        dn(L, 10),
+        dn(LEFT, 10),
+        dn(SHIFT, 10),
+        dn(TAB, 10),
+        with_wins(dn(VK_RWIN, 10), 1),
+    ] {
+        let mut m = Machine::new();
+        m.key(dn(VK_LWIN, 0), IDLE);
+        m.key(other, IDLE);
+        assert_eq!(m.key(up(VK_LWIN, 100), IDLE).tap, Tap::No, "{other:?}");
+    }
+    // A click (the scoped mouse hook) and a hold past the limit spoil the panel, not the replaced up.
     let mut m = Machine::new();
-    let ctrl = KeyIn {
-        ctrl: true,
-        ..dn(VK_LWIN, 0)
-    };
-    let v = m.key(ctrl, IDLE);
-    assert_eq!(
-        (v.mask, v.tap),
-        (true, Tap::No),
-        "masked now: no up will wait"
-    );
-    assert_eq!(m.key(up(VK_LWIN, 50), IDLE).tap, Tap::No);
+    m.key(dn(VK_LWIN, 0), IDLE);
+    assert_eq!(m.mouse(Mouse::Button, 50, true), MouseHook::Keep);
+    assert_eq!(m.key(up(VK_LWIN, 100), IDLE).tap, Tap::Up);
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    assert_eq!(m.key(up(VK_LWIN, HOLD_MAX_MS + 1), IDLE).tap, Tap::Up);
+}
+
+#[test]
+fn ctrl_win_and_shift_win_hold_without_a_panel_or_a_mouse_hook_and_other_wins_have_no_hold() {
+    for (ctrl, shift) in [(true, false), (false, true)] {
+        let mut m = Machine::new();
+        let k = KeyIn {
+            ctrl,
+            shift,
+            ..dn(VK_LWIN, 0)
+        };
+        let v = m.key(k, OPEN);
+        assert_eq!(
+            v,
+            Verdict {
+                mask: true,
+                tap: Tap::Down,
+                ..Verdict::PASS
+            },
+            "a hold the mask may wait for, with no mouse hook"
+        );
+        let v = m.key(up(VK_LWIN, 50), OPEN);
+        assert_eq!(
+            v,
+            Verdict {
+                tap: Tap::Up,
+                mouse: MouseHook::Disarm,
+                ..Verdict::PASS
+            },
+            "the up is replaced but no panel opens or closes"
+        );
+        assert!(!m.is_opening());
+        // With another key down it is a shortcut: the real up.
+        let mut m = Machine::new();
+        m.key(k, IDLE);
+        m.key(with_wins(dn(LEFT, 10), 1), IDLE);
+        assert_eq!(m.key(up(VK_LWIN, 50), IDLE).tap, Tap::No);
+    }
+    let mut m = Machine::new();
     let alt = KeyIn {
         alt: true,
         ..dn(VK_LWIN, 100)

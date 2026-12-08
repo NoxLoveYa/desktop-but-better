@@ -222,7 +222,9 @@ impl World {
     /// Win key and only after a `Down`. Neither is ever swallowed, so a caller that replaces the up by its own injected
     /// one (or lets the real one pass when that fails) never loses a Win event.
     fn check_tap(&mut self, before: State, k: &KeyIn, v: Verdict, ctx: &str) {
-        let ends_hold = k.up && matches!(before, State::WinHeld { vk, .. } if vk == k.vk);
+        // The up of a hold in which no other key went down.
+        let ends_hold =
+            k.up && matches!(before, State::WinHeld { vk, chord: false, .. } if vk == k.vk);
         assert_eq!(v.tap == Tap::Up, ends_hold, "tap up mismatch: {ctx}");
         match v.tap {
             Tap::Down => {

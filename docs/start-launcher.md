@@ -21,7 +21,7 @@ document and Microsoft's documentation, never from Seelen UI's source.
 |---|---|---|
 | 1 | What it is | A glass panel with a search field. Empty query: pinned apps, recent files, a footer with the user, a "Windows Start" button and power. Typing: ranked results (top hit, apps, settings and Control Panel items, actions, a calculator row, files). |
 | 2 | Glass | **Follows `glass.mode`** like the bars, the dock and the menus (decision 6): option B in `dwm`, liquid glass in `refraction`. In refraction the panel opens in option B and turns liquid at its source's first frame; the backdrop region, the blur and the scheme are fixed for the panel's life, so nothing in the glass changes while the user types (§8.2). |
-| 3 | Win key | Dbb-shell's **one** low-level keyboard hook (today the Alt+Tab switcher's) gets a second, pure machine. On the first press of a Win key it lets the press through and injects one tagged unassigned key (`VK 0xE8`), so Windows never sees "Win alone" and never opens its Start. On the release, if nothing else was pressed, clicked or wheeled in between, it posts "open" to the UI. Nothing of the Win key is ever swallowed, so every Win shortcut works and no key can stick. |
+| 3 | Win key | Dbb-shell's **one** low-level keyboard hook (today the Alt+Tab switcher's) gets a second, pure machine. On the first press of a Win key it lets the press through and injects one tagged unassigned key (`VK 0xE8`), so Windows never sees "Win alone" and never opens its Start. On the release, if nothing else was pressed, clicked or wheeled in between, it posts "open" to the UI. The machine never swallows a Win event, so every Win shortcut works; under the default strategy only the up of a clean Win tap is replaced by an injected one (§2.1 "Strategies"), and a real up that cannot be replaced passes. |
 | 4 | When Windows keeps its Start | Feature off, `launcher.win_key` off, hook not installed (dbb not running, crashed, removed by Windows after a timeout), a **fullscreen app in front** (unless `launcher.in_fullscreen`, off by default), an **elevated window in front** (UIPI: our hook is not called; decision 3), the lock screen and the secure desktop, and a UI that did not answer the previous open within 300 ms. The panel's footer button "Windows Start" is the one way to open it on purpose (decision 8). Explorer is never touched. |
 | 5 | Ctrl+Esc | The hook swallows Esc (down and up) while Ctrl is held without Alt, Shift or Win, and opens ours. Ctrl+Shift+Esc passes. |
 | 6 | Type-ahead | Keys typed between the Win release and the panel taking the foreground are held by the hook (at most 32 events, at most 600 ms) and replayed into the panel, tagged. Nothing typed is lost to the app behind. |
@@ -71,12 +71,12 @@ document and Microsoft's documentation, never from Seelen UI's source.
   [V: KBDLLHOOKSTRUCT]. Events a procedure injects are queued **after** the event it is handling [U: the switcher's mask
   key depends on the same order and works, owner report 2026-12-06].
 
-So the takeover never swallows a Win key event: it lets Win down through, then injects `0xE8` down and up (tag
+So the `down` strategy never swallows a Win key event: it lets Win down through, then injects `0xE8` down and up (tag
 `MASK_TAG`). Windows sees Win, `0xE8`, …, Win up and does not open Start; Win+E, Win+R, Win+X, Win+D, Win+L, Win+V,
 Win+Tab, Win+Shift+S, Win+arrows, Win+numbers, Win+. and the Copilot key (Win+Shift+F23) see a held Win as before
-[U: D2 checks each]. Because neither half of the Win key is ever swallowed, no key can be left logically down, whatever
-fails. (This is the `down` strategy. The default `up` strategy replaces the real up by an injected one; see "Strategies"
-below for why that cannot leave a key down.)
+[U: D2 checks each, under the strategy in use]. Because neither half of the Win key is swallowed, no key can be left
+logically down, whatever fails. The default `up` strategy does swallow one event, the real up of a **clean tap**, and
+replaces it by an injected one; see "Strategies" below for what that costs and what keeps it from leaving a key down.
 
 **Strategies (`DBB_WIN_MASK`, A/B while Start still opens).** Owner report 2026-12-08, build 26300: with the mask sent
 after the down, Windows' Start opens as well [U: the likely cause is the order: the injected mask is queued behind the Win
@@ -86,17 +86,30 @@ and uses the default. Set it in the environment of the process that starts dbb, 
 
 | value | what the hook does |
 |---|---|
-| `up` (default) | The Win down passes with no mask. On the up of a hold (any hold the machine began, clean or not: `Verdict::tap` is `Tap::Up`) the real up is **swallowed** and one `SendInput` injects `0xE8` down, `0xE8` up, and the up of the same Win key, all tagged `MASK_TAG`. Windows sees the mask right before the release. |
+| `up` (default) | The Win down passes with no mask. On the up of a hold in which **no other key went down** (`Verdict::tap` is `Tap::Up`; a click, the wheel or a hold past `HOLD_MAX_MS` do not spoil it) the real up is **swallowed** and one `SendInput` injects `0xE8` down, `0xE8` up, and the up of the same Win key (same `vk`, same scan code, same extended flag, no `KEYEVENTF_SCANCODE`), all tagged `MASK_TAG`. Windows sees the mask right before the release. A hold with another key down (Win+E, R, D, L, V, Shift+S, arrows, numbers) is a shortcut: its real up passes untouched. |
 | `down` | The behaviour before this note: `0xE8` down and up right after the Win down. |
 | `both` | `down`, and the `up` sequence too. |
 | `vkff` | Like `down`, with `VK 0xFF` (also unassigned) instead of `0xE8`. |
 
 `up` is the default because it is the only order that does not depend on how the system queues events a procedure
 injects: by the up, the down was processed long ago, and the three injected events reach Windows in one batch. Ctrl+Win
-and Shift+Win (no hold, no up waited for) are masked at the down under every strategy. A Win key is never lost or left
-down: the injected events carry `MASK_TAG`, so both machines skip them (the injected up is never swallowed or handled
-again, no loop); the real up is swallowed only when `SendInput` took all three events, and passes when it took fewer or
-none. One line per open from the Win key, written by the UI thread after the open is handled:
+and Shift+Win are holds like any other (the machine goes `WinHeld`, with no panel and no mouse hook, §2.2), so under `up`
+their clean up is replaced the same way, and under the other strategies they are masked at the down.
+
+What keeps a Win key from being lost or left down under `up`: the injected events carry `MASK_TAG`, so both machines skip
+them (the injected up is never swallowed or handled again, no loop); the real up is swallowed only when `SendInput` took
+all three events, and passes when it took fewer or none; at the up the hook checks that the launcher is still active and
+that no fullscreen app is in front (unless `launcher.in_fullscreen`), and otherwise lets the real up pass; and when the
+system takes only the first event of a batch, a key down, the hook sends that key's up in a second call. This is not
+airtight, and `down` is the strategy that cannot leave a key down. Races that remain with `up`: (1) UIPI: the Win down was
+seen over a normal window, the foreground moved to an elevated window and `SendInput` is refused (silently) or the up is
+never seen there; the refused batch lets the real up pass, an unseen up costs one dead press; (2) the secure desktop (UAC
+prompt, Ctrl+Alt+Del) taking over between the down and the up: the hook is not called for the up, nothing is swallowed; (3)
+a program that watches the keyboard below us (a remote-desktop client with "Windows key combinations on the remote
+computer", Hyper-V's VMConnect, PowerToys' keyboard manager) sees a mask and a Win up that did not come from the user's
+hand, and may show a Win key as stuck on its side (desktop check D17). The limit of the "clean tap": any non-repeat key
+down during the hold (a letter, a modifier pressed after Win, the other Win key) makes it a shortcut, so its up is never
+replaced and carries no mask: Windows runs a shortcut there, not Start. One line per open from the Win key, written by the UI thread after the open is handled:
 `launcher: Win open 3: mask strategy up, this press masked yes, mask keys sent 5 (0 failed)` (`this press masked`: a mask
 was sent for the last Win press the machine took; the counts are the hook's totals since the process started).
 
@@ -126,27 +139,28 @@ Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
 
 The facts the UI keeps in atomics: `active` (§2.4), `panel_open`, `acked` (last open number the UI took). Mouse input per
 event (only while the scoped mouse hook of §2.3 exists): `Button` or `Wheel`. Output (`Verdict`): `swallow`, `mask`
-(inject `0xE8` down+up), `tap` (`Down`: this Win down starts a hold; `Up`: this is the up of the held Win key, so a
-mask that waited is owed now and the caller may replace the up; §2.1 "Strategies"), `mouse` (`Arm` / `Disarm` / keep; the caller's `Arm` and `Disarm` must be idempotent), `post`
+(inject `0xE8` down+up), `tap` (`Down`: this Win down starts a hold; `Up`: this is the up of the held Win key and no
+other key went down during the hold, so a mask that waited is owed now and the caller may replace the up; a hold with
+another key down ends with `No`, its real up passes; §2.1 "Strategies"), `mouse` (`Arm` / `Disarm` / keep; the caller's `Arm` and `Disarm` must be idempotent), `post`
 (`Open { seq, trigger }` or `Close { seq }`), `ahead` (`Hold` / `Flush` / `Drop`).
 
-States: `Idle`, `WinHeld { vk, clean, since, armed }`, `EscHeld { opened }`, `Opening { since, seq }`. A fresh (not
+States: `Idle`, `WinHeld { vk, clean, chord, since, armed }` (`chord`: another key went down during the hold), `EscHeld { opened }`, `Opening { since, seq }`. A fresh (not
 repeat) Win down is judged by `wins_down`, the physical state, so a lost Win up never costs a press.
 
 | State | Event | Condition | Result |
 |---|---|---|---|
 | any | own injected event (`MASK_TAG`, `LADDER_TAG`, `REPLAY_TAG`, `SYNTH_TAG`) | — | pass, no change |
 | Idle | Win down (L or R), not repeat | `active`, no Alt held, not `stale`, `wins_down == 0` (no Win key physically down), last post not failed, no Ctrl or Shift held | pass, **mask**, `Arm` mouse, go `WinHeld { clean: true }` |
-| Idle | Win down (L or R), not repeat | as above, but Ctrl or Shift held (Ctrl+Win, Shift+Win alone) | pass, **mask** (Windows' Start stays shut), nothing armed, stay `Idle`: the panel does not open. With the launcher on, the footer button is the only way to Windows' Start (§2.10) |
+| Idle | Win down (L or R), not repeat | as above, but Ctrl or Shift held (Ctrl+Win, Shift+Win alone) | pass, **mask**, `tap` is `Down`, go `WinHeld { clean: false, armed: false }`: the panel does not open and no mouse hook is armed; the up is handled like any hold's (replaced under `up`, §2.1), and a non-Win key down while the held Win key is physically up (its up was lost) starts over as in `Idle`. With the launcher on, the footer button is the only way to Windows' Start (§2.10) |
 | Idle | Win down | otherwise (Alt, `stale`, inactive, a Win key physically down, the turn after a failed post) | pass (Windows decides; with `stale` Windows' Start opens: §2.6) |
 | WinHeld | the same Win down, repeat | — | pass |
 | WinHeld | the same Win down, not repeat | — | its up was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
 | WinHeld | a fresh down of the other Win key while the held one is physically up (`wins_down` lacks its bit) | - | the up of the held key was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
-| WinHeld | any other key event (the other Win key with the held one down, a modifier, a letter, its up) | — | pass, `clean = false` |
+| WinHeld | any other key event (the other Win key with the held one down, a modifier, a letter, its up) | — | pass, `clean = false`; a fresh down (not repeat, not an up) also sets `chord` |
 | WinHeld | mouse `Button` or `Wheel` | — | `clean = false` (decision 4) |
 | WinHeld | the same Win up | `clean`, `active`, `panel_open` | pass, `Disarm`, post `Close`, go `Idle` |
 | WinHeld | the same Win up | `clean`, `active`, panel closed | pass, `Disarm`, post `Open { seq + 1, WinKey }`; post ok: go `Opening`; failed: `Idle` (forget the open, next Win down goes to Windows) |
-| WinHeld | the same Win up | not `clean`, or not `active` any more | pass, `Disarm`, go `Idle`, nothing posted (the press was already masked) |
+| WinHeld | the same Win up | not `clean`, or not `active` any more | pass, `Disarm`, go `Idle`, nothing posted (the press was already masked, or the mask is owed: `tap` is `Up` unless `chord`) |
 | WinHeld | any event, held longer than `HOLD_MAX_MS` = 10 s | — | `clean = false` (a hold that long is not "Win alone"; its mouse hook goes, §2.3) |
 | Idle | Esc down, not repeat | `active`, Ctrl held, no Alt or Shift held, `wins_down == 0` | **swallow**; post `Close` when `panel_open`, else `Open { seq + 1, CtrlEsc }`; go `EscHeld` |
 | EscHeld | Esc up | — | swallow; go `Opening` (after an `Open`) or `Idle` |
@@ -224,8 +238,9 @@ the owner can take the Win key over a fullscreen app too. With it on, and with `
 
 - `LauncherGate::active` ignores the fullscreen fact, so the machine runs over a game and the hook stays installed there.
 - The Win machine's mask key (`0xE8` down/up after a Win press) and the replacement of the real Win up (§2.1) are sent
-  over the game too: `send_win_mask` has no fullscreen rule of its own, it runs exactly while the machine does. With the
-  setting off the machine is never fed a key over a game, so nothing is sent.
+  over the game too: with the setting on, a fullscreen app in front does not stop the replacement at the up. With the
+  setting off the machine is never fed a key over a game, and a game that came to the front between a Win down and its
+  up makes the hook let the real up pass untouched (nothing is injected into it, §2.7).
 - The panel opens and takes the foreground as it does over any window (§2.9), which takes the focus from the game; an
   exclusive-fullscreen game may minimise (DXGI's default).
 - The log says `launcher stays active over the fullscreen app (launcher.in_fullscreen)` when a fullscreen app comes in
@@ -239,8 +254,8 @@ A low-level hook installed by a medium-integrity process is **not called** for k
 integrity level [U: not stated on LowLevelKeyboardProc; consistent field reports, and UIPI's purpose of blocking
 keyloggers, "Windows Integrity Mechanism Design" [V]]. So with Task Manager or an admin terminal in front our machine
 sees nothing, injects nothing, and Windows' Start opens: correct and safe. `SendInput` into a higher integrity level is
-also refused, silently [V: SendInput remarks], which is one more reason the design never swallows a Win event and
-re-injects it. The one race: Win pressed over a normal window (mask sent) and released after the foreground moved to an
+also refused, silently [V: SendInput remarks], which is one more reason the machine never swallows a Win event and the
+hook replaces an up only when `SendInput` took the whole batch (otherwise the real up passes). The one race: Win pressed over a normal window (mask sent) and released after the foreground moved to an
 elevated one: we never see the up, nothing opens (one dead press), the mouse hook ends itself (§2.3).
 
 Decided (owner, decision 3): **Windows' Start opens over admin windows.** The admin helper (§2.8 of
@@ -258,7 +273,8 @@ Decided (owner, decision 3): **Windows' Start opens over admin windows.** The ad
 | Post of `Open` fails | No panel, no Windows Start (the mask was sent) for that press; the open is forgotten and the next Win press is Windows', once (not `stale`: a later ack is not needed) |
 
 Budget in the procedure: as the switcher's (under 50 µs): the machine, at most one `PostMessageW`, at most one
-`SendInput` of 2 events (mask) or 32 events (flush when the buffer fills). No allocation: the buffer is a fixed array of
+`SendInput` of 2 events (mask), 3 events (the replaced Win up under `up`) or 32 events (flush when the buffer fills), plus one
+call of 1 event that releases a key down the system took alone. No allocation: the buffer is a fixed array of
 32 records plus a 256-bit "held down" set.
 
 ### 2.7 Anti-cheat, plainly
@@ -268,7 +284,9 @@ defaults, **during a fullscreen game dbb's Win machine is inactive and injects n
 installed when `switcher.in_fullscreen` is on, as today). With the owner's opt-in `launcher.in_fullscreen` (§2.4) it is
 active over a fullscreen game too, and what follows holds there as well. In a **windowed or borderless game that does
 not cover its monitor** the Win machine is active: the hook is there and each Win press injects one `0xE8` down/up with
-`LLKHF_INJECTED` into the game's input stream; a clean Win release also moves the foreground to our panel. Tools such as
+`LLKHF_INJECTED` into the game's input stream (under the default `up` strategy, at the release of a clean tap, with an
+injected Win up after it; the hook injects nothing at the up when a fullscreen app has come in front since the down);
+a clean Win release also moves the foreground to our panel. Tools such as
 Discord, OBS and AutoHotkey use the same mechanisms and we know of no anti-cheat that bans them, but we cannot promise
 what a kernel anti-cheat flags. The settings text says so; the user's way out is `launcher.win_key` off. When dbb quits
 while the hook holds type-ahead keys (the Win key is up, the panel is not yet foreground), those keys are dropped, never
@@ -1617,7 +1635,7 @@ pub struct View {
 | # | Check |
 |---|---|
 | D1 | Win alone opens ours on the cursor's monitor; again closes it; Windows' Start never flashes |
-| D2 | Win+E, R, X, D, L, V, Tab, Shift+S, arrows, 1..9, Win+., Copilot key, Win+Space: exactly Windows' behaviour, and our panel never opens after them |
+| D2 | Win+E, R, X, D, L, V, Tab, Shift+S, arrows, 1..9, Win+., Copilot key, Win+Space: exactly Windows' behaviour, and our panel never opens after them. Run it again under the default `up` strategy (D2 was first run with the mask at the down); Win+Space (input language) and Win+L (lock) first, since a shortcut keeps its real up untouched there |
 | D3 | Win + click, Win + wheel, Win + drag: no panel; note what Windows itself does with the feature off |
 | D4 | Ctrl+Esc opens and closes ours; Ctrl+Shift+Esc opens Task Manager |
 | D5 | Type-ahead: Win then "notepad" + Enter at full speed, ten times: every letter lands in the field |
@@ -1632,6 +1650,7 @@ pub struct View {
 | D14 | Control Panel: "device manager", "mouse", "power options", "programs and features" in the display language; open each; a policy-hidden item (if the PC has one) does not show |
 | D15 | Updates: when Windows' Start shows "Update and shut down", ours shows both update rows (and the dot); when it does not, ours shows none. Note the trace's `reboot_required` answers. The owner alone decides whether to run one |
 | D16 | Auto-hiding dock on: open the launcher by Win, by the logo and by the dock's Start item: the dock stays hidden (or hides when the pointer leaves it); the footer's "Windows Start" opens Windows' Start, and our panel does not reopen |
+| D17 | Win taps under `up` (default) with other software watching the keyboard: a windowed `mstsc` session with "Windows key combinations on the remote computer" set to "On the remote computer", a Hyper-V VMConnect window in front, and PowerToys (Keyboard Manager) running. Tap Win ten times in each, also Win+E and Ctrl+Win: no Win key stays stuck down (on the remote side, in the VM, or locally: press Esc and a letter and look for Start or odd shortcuts), and the log shows no failed mask. Compare with `DBB_WIN_MASK=down` if one stays stuck |
 
 ---
 
@@ -1641,7 +1660,7 @@ pub struct View {
 
 | Risk | Mitigation |
 |---|---|
-| The mask at Win down does not stop Start on some build [U] | D1; the mask is the switcher's proven key; fallback design (swallow the Win up and replay it with the mask) is rejected because a refused replay would leave Win stuck |
+| The mask at Win down does not stop Start on some build [U] | D1; the mask is the switcher's proven key; fallback design (swallow the Win up of a clean tap and replace it with mask and up) is the default `up` strategy, guarded: the real up passes whenever `SendInput` took less than the whole batch (§2.1), D17 checks the races that remain |
 | A Win shortcut breaks because a key now comes between Win and its letter [U] | D2 over the full list. The mask is sent before any letter, so the machine cannot skip it per shortcut; a broken shortcut would mean `launcher.win_key` off until a fix is designed |
 | Hook removed silently by Windows | Re-install on Windows' Start appearing while active, on unlock, resume, display change (§2.6) |
 | Type-ahead reorders or loses keys | Same thread for buffer and flush; drops only on Win/Alt/Ctrl within 600 ms, counted in the log |

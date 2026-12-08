@@ -1,5 +1,6 @@
 //! The keyboard hook procedure: one event in, at most one post per machine, at most one `SendInput` for the mask key
-//! (`docs/start-launcher.md` 2.8; the Win key's own mask, and the replacement of its up, are sent by `launch`). Nothing here allocates, locks, logs or waits: Windows removes a hook that is slow.
+//! (`docs/start-launcher.md` 2.8; the Win key's own mask, and the replacement of its up, are sent by `launch`).
+//! Nothing here allocates, locks, logs or waits: Windows removes a hook that is slow.
 
 use std::sync::atomic::Ordering;
 
