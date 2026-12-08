@@ -795,7 +795,7 @@ pub struct View {
 | 1 | L7c session and updates | `dbb-win/src/session/**` | L0 | flags × Fast Startup × updates, reasons; `perform` never called; `#[ignore]` live `RebootRequired` with ms and service state |
 | 1 | L8 config and settings window | `crates/dbb-config/**`, `crates/dbb-settings/**` | L0 | keys, defaults (code vs release), `LOCAL_KEYS`, page |
 | 1 | L9 popup host, icons, glyphs | `dbb-shell/src/popup/**`, `dbb-shell/src/apps/icons/**`, `dbb-win/src/glyph/**` | L0 | text input, caret, frame hook, type icons, glyph rasters; existing tests unchanged |
-| 1 | L13 glass scheme hold | `dbb-shell/src/glass_window/{mod.rs, popup.rs, refraction/mod.rs, refraction/scheme.rs, refraction/tests/mod.rs, refraction/tests/scheme_hold.rs}` (new) | L0 | hold rule tests; existing `glass_window` tests unchanged |
+| 1 | L13 glass scheme hold | `dbb-shell/src/glass_window/{mod.rs, popup.rs, refraction/mod.rs, refraction/scheme.rs, refraction/frames.rs, refraction/tests/mod.rs, refraction/tests/scheme_hold.rs}` (new) | L0 | hold rule tests; existing `glass_window` tests unchanged |
 | 2 | L10 shared hook | `dbb-shell/src/switcher/**` (listed), `top_bar/system.rs` (+ tests), `app/switch.rs` (+ tests) | L1 | existing switcher tests; gate truth table; tags; lifecycle |
 | 2 | L11 launcher core | `dbb-shell/src/launcher/{mod.rs, sources/**, catalog.rs, pins.rs, history.rs, act.rs, updates.rs}` + tests, `mod launcher;` in `main.rs`, `mod lnk` visibility in `actions/mod.rs` | L2, L5, L6, L6b, L7a, L7b, L7c, L8 | catalog build, pins seed once, history on/off, act per intent, updates cache rule |
 | 2 | L14 session model | `dbb-launcher/src/session/**` | L2, L3, L4, L5 | end-to-end pure scenarios: typing, ranking, sections, arming, menus, files generations |

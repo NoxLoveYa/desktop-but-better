@@ -157,7 +157,8 @@ impl GlassWindow {
 
     /// A new backdrop frame is on the glass: the scheme may need to follow it.
     fn note_backdrop_changed(&mut self, now: Instant) {
-        if !self.look.scheme_auto {
+        // Also nothing while the scheme is held and already measured: the gate would arm its timer for no read.
+        if !self.refraction.may_measure(self.look.scheme_auto) {
             return;
         }
         match self.refraction.luma_gate.request(now) {
