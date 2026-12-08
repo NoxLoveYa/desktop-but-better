@@ -8,6 +8,7 @@ use dbb_glass::{Alpha, Fill, Gpu, LayerPipelines, RectF};
 
 mod bench;
 mod dock;
+mod frame_cost;
 mod removal;
 mod replace;
 mod scene;

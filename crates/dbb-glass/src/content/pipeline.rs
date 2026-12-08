@@ -4,6 +4,7 @@ use wgpu::util::DeviceExt;
 
 use super::{ContentImage, QuadBinding, ViewBinding, QUAD_UNIFORM_SIZE};
 use crate::{
+    arena::{UniformArena, UniformSlot},
     geom::Rect,
     gpu::{clamp_linear_sampler, pass_bind_group_layout, FORMAT},
 };
@@ -77,11 +78,23 @@ pub struct ContentPipeline {
     sampler: wgpu::Sampler,
     /// Shared 1x1 white texture bound when a quad has no image.
     white: wgpu::TextureView,
+    /// Where the quads' uniforms live, and the queue a quad binding made outside a batch is uploaded with.
+    arena: UniformArena,
+    queue: wgpu::Queue,
 }
 
 impl ContentPipeline {
-    /// The queue is only used once, to fill the shared 1x1 white texture.
+    /// The queue fills the shared 1x1 white texture, and uploads the uniform of a new quad binding.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::with_arena(device, queue, &UniformArena::new(device))
+    }
+
+    /// [`new`](Self::new) with the quads' uniforms in `arena`, which a scene shares between its pipelines.
+    pub(crate) fn with_arena(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        arena: &UniformArena,
+    ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("content"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/content.wgsl").into()),
@@ -130,13 +143,15 @@ impl ContentPipeline {
             pipeline,
             sampler: clamp_linear_sampler(device),
             white,
+            arena: arena.clone(),
+            queue: queue.clone(),
         }
     }
 
     pub(super) fn quad_bind_group(
         &self,
         device: &wgpu::Device,
-        uniforms: &wgpu::Buffer,
+        uniforms: &UniformSlot,
         image: Option<&ContentImage>,
     ) -> wgpu::BindGroup {
         let view = image.map_or(&self.white, |i| &i.view);
@@ -146,7 +161,7 @@ impl ContentPipeline {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniforms.as_entire_binding(),
+                    resource: uniforms.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -163,12 +178,7 @@ impl ContentPipeline {
     /// A zeroed quad uniform (draws nothing until `QuadBinding::write`) bound to `image`,
     /// or to the white texture for `None`.
     pub fn quad_binding(&self, device: &wgpu::Device, image: Option<&ContentImage>) -> QuadBinding {
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("content quad"),
-            size: QUAD_UNIFORM_SIZE,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniforms = self.arena.alloc(&self.queue, QUAD_UNIFORM_SIZE, &[]);
         let bind_group = self.quad_bind_group(device, &uniforms, image);
         QuadBinding {
             uniforms,

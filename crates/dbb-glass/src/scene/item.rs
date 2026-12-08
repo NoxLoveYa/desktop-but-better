@@ -2,6 +2,7 @@
 //! comparisons, the draw order and the planner input.
 
 use crate::{
+    arena::UniformSlot,
     blur::BlurChain,
     content::{BlitBinding, ContentImage, QuadBinding, QuadParams, ViewBinding},
     geom::{is_empty, Rect},
@@ -21,7 +22,7 @@ pub(super) struct Dirty {
 
 /// Uniform buffer and bind group of one glass item for one destination.
 pub(super) struct DestBinding {
-    pub(super) uniforms: wgpu::Buffer,
+    pub(super) uniforms: UniformSlot,
     pub(super) bind_group: wgpu::BindGroup,
 }
 

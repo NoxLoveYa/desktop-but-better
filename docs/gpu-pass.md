@@ -357,3 +357,58 @@ cover the region is rejected before any other OS call. Tests:
 `fidelity::tests` (`a_maximised_window_covers_the_region`, `an_invisible_border_does_not_cover_the_region`,
 `a_region_touching_a_rounded_corner_is_not_covered`, `a_frame_without_area_covers_nothing`,
 `the_corner_square_scales_with_the_dpi`).
+
+## 8. Fixed cost per presented frame, and one write per frame (2026-12-08, branch `gpu-frame-cost`, from c3ae748)
+
+The live trace (dock magnifying, 280 presents a second) showed dbb-shell's 3D engine at 3.9 %, about 140 us of engine
+time a present, with the timestamp queries putting the passes at about 12 us. Where the rest goes was measured in a real
+window with the real dock scene.
+
+**Harness.** `cargo test -p dbb-shell --bin dbb-shell frame_cost --no-run`, then
+`powershell -File tools\gpu-frame\measure.ps1 -Exe <the exe it prints>`. The `#[ignore]` test
+`frame_cost_of_the_magnifying_dock` (`glass_window/gpu/tests/frame_cost.rs`) opens a `WS_EX_NOACTIVATE` window on the
+secondary monitor (`SW_SHOWNOACTIVATE`; no input, no cursor move), puts a `Render` in refraction on a flat backdrop and
+presents 280 frames a second for 16 s: the dock's glass (590 px wide, bounds fixed), 9 icon quads and 5 indicators, all
+moving every frame as the magnification follows a sweeping cursor, with the owner's look; untraced. The script samples
+the process's own `\GPU Engine(pid_*)\Utilization Percentage` (3D engines summed) for 10 s after 3 s of settling, and
+`nvidia-smi` for the clock. RTX 5080, GPU clock 2865 MHz (P0) in every run.
+
+**What a present costs, by construction** (same window, same 280/s):
+
+| Frame | us of engine time per present |
+|---|---|
+| bare present: one cleared swap chain buffer, one submit (`DBB_FRAME_FLOOR=1`) | 70 to 79 |
+| a trivial submit with 1 pass, no present | 60 to 64 |
+| the same with 4 passes, or 2 or 4 submits | 63 to 69 |
+| the same with 18 `write_buffer` calls to 18 buffers (or 18 offsets of one buffer) | 77 to 91 |
+| the same with one `write_buffer` of the 18 slots' bytes | 63 to 67 |
+| the dock frame, before this change | 111 to 117 (five runs, mean 114) |
+| the dock frame, after | 96 to 99 (five runs, mean 97) |
+
+- **About 60 to 65 us is a fixed cost per wake of the engine**, not per submit, pass or present: 4 passes or 4 submits
+  in the same burst cost 3 to 5 us more than one. Nothing in the frame's recording changes it; only fewer frames do
+  (the animation scheduling, not this change). It is why 280 presents a second cost 1.7 to 2 % with next to nothing drawn.
+- **The present itself adds about 6 to 10 us**, the passes about 12 us (the timestamps).
+- **Every `write_buffer` call costs about 1 us of engine time** (a copy command and its barriers), however few bytes it
+  writes and whether the destinations are 18 buffers or 18 offsets of one. A dock frame made 18 of them: the glass
+  uniform, 3 blur-pass uniforms, 14 quad uniforms. A top bar frame makes one per changed quad.
+- No surface reconfigure, texture or bind group is made while the magnify animation runs: the dock window is sized for
+  the widest glass and the raised icons (`dock::geometry`: `window_w = bound_w + 2 * margin`, `head`), so it does not
+  change on hover, `Render::resize` returns at once on an unchanged size, and
+  `the_magnifying_dock_in_refraction_allocates_nothing_after_its_first_frame` pins the scene. Per frame there is one
+  encoder, one submit, one `get_current_texture` and one present
+  (`glass_window/gpu/mod.rs`, `present`); the luma read is its own submit at most 4 times a second (item 5 above, not
+  done: 0.02 to 0.04 points, below the noise here).
+
+**Change.** `dbb-glass` keeps the uniforms of every item of a device in one arena of 16 KB pages (`arena.rs`): a slot is
+a whole number of 256-byte strides (a buffer binding offset must be aligned), the bind groups bind `(page, offset,
+size)`, and the data is kept in a CPU copy. `Scene::prepare` collects every uniform write of the frame (glass, blur
+passes, quads) in the copy and uploads the changed span of each page in one `write_buffer` when it is done; a write of
+unchanged bytes marks nothing. Outside a `prepare` (a standalone `BlurChain`, `QuadBinding`, tests) a write is uploaded
+at once, as before. The shaders, the uniform bytes and the draw order are the same, so the pixels are: the 52 glass-lab
+PNG hashes equal `png.sha256` (`out` from this tree, three runs of check P), and every `dbb-glass` test passes (106 unit, 71 integration; arena tests added).
+A dock frame is now one uniform upload instead of 18: **about 17 us less engine time per present, 15 %**, which is
+what the trace should show as 3.9 % falling to about 3.3 % at 280 presents a second (the live figure also carries the
+fixed cost of waking the engine, which only fewer frames reduce; since `motion.fps_ratio` the dock presents at most half
+the refresh rate, about 140 a second here). A page has one dirty span from its lowest to its highest change, so after
+items come and go one frame may upload up to the whole 16 KB page: still one call per page.

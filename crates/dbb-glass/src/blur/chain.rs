@@ -1,7 +1,5 @@
 //! `BlurChain`: the downsample, horizontal and vertical passes of one glass, with their textures.
 
-use wgpu::util::DeviceExt;
-
 use super::{
     plan::{plan_chain, span_writes, PassPlan, RegionUpdate, Shape},
     BlurPass, BlurPipeline, SLOT_HORIZONTAL, SLOT_VERTICAL,
@@ -270,8 +268,8 @@ impl BlurChain {
         ];
         for (pass, plan) in passes {
             if let (Some(pass), Some(plan)) = (pass, plan) {
-                gpu.queue
-                    .write_buffer(&pass.uniforms, 0, bytemuck::cast_slice(&plan.uniforms));
+                pass.uniforms
+                    .write(&gpu.queue, bytemuck::cast_slice(&plan.uniforms));
                 pass.viewport = plan.viewport;
             }
         }
@@ -339,11 +337,8 @@ fn blur_pass(
     plan: &PassPlan,
 ) -> BlurPass {
     let device = &gpu.device;
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(&plan.uniforms),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
+    let bytes: &[u8] = bytemuck::cast_slice(&plan.uniforms);
+    let buffer = shared.arena.alloc(&gpu.queue, bytes.len() as u64, bytes);
     let target = gpu.target(label, target_size[0], target_size[1]);
     let source_view = source.create_view(&wgpu::TextureViewDescriptor::default());
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -352,7 +347,7 @@ fn blur_pass(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: buffer.as_entire_binding(),
+                resource: buffer.binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
