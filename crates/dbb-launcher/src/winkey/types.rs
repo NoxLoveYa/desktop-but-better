@@ -13,6 +13,10 @@
 ///   an Esc down is Ctrl+Esc only with `ctrl` and without `alt` and `shift`. `WinHeld` and `EscHeld`: unused (any
 ///   other key spoils the hold). `Opening`: a down with `alt` or `ctrl` ends the wait (a shortcut), except while AltGr
 ///   is held (it sets both); `shift` is unused.
+/// - `wins_down`: which Win keys were **physically down before this event**, read like `repeat` with
+///   `GetAsyncKeyState(VK_LWIN)` (bit 0, value 1) and `GetAsyncKeyState(VK_RWIN)` (bit 1, value 2) `& 0x8000`. The
+///   caller fills it for **every down**. The machine does not remember Win keys itself, so a lost Win up costs nothing:
+///   `Idle` takes a Win down or Ctrl+Esc only while this is 0, whatever happened to the other key's up.
 /// - `time` is the event tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyIn {
@@ -25,6 +29,7 @@ pub struct KeyIn {
     pub alt: bool,
     pub ctrl: bool,
     pub shift: bool,
+    pub wins_down: u8,
     pub time: u32,
 }
 

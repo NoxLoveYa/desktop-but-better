@@ -87,8 +87,6 @@ pub struct Machine {
     stale: Option<u32>,
     /// The last post failed: the next Win down goes to Windows (one shot).
     skip_win: bool,
-    /// Bit 0: left Win down, bit 1: right Win down (from every event that is not ours), also while `Idle`.
-    wins: u8,
     /// The `time` of an `Open` produced by `key`, until `posted` reports it.
     open_wait: Option<u32>,
     /// Keys whose down the buffer holds, and how many events it holds (a mirror of the caller's buffer).
@@ -96,7 +94,12 @@ pub struct Machine {
     count: u8,
 }
 
-fn win_bit(vk: u32) -> u8 {
+const fn is_win_vk(vk: u32) -> bool {
+    matches!(vk, VK_LWIN | VK_RWIN)
+}
+
+/// The `KeyIn::wins_down` bit of a Win key (0 for any other key).
+const fn win_bit(vk: u32) -> u8 {
     match vk {
         VK_LWIN => 1,
         VK_RWIN => 2,
@@ -125,7 +128,6 @@ impl Machine {
             pending: None,
             stale: None,
             skip_win: false,
-            wins: 0,
             open_wait: None,
             held: KeySet::new(),
             count: 0,
@@ -144,23 +146,12 @@ impl Machine {
             return Verdict::PASS;
         }
         self.refresh(k.time, f.acked);
-        let bit = win_bit(k.vk);
-        if !k.up && !k.repeat {
-            // A fresh press: whatever the machine believed about this key, its earlier up (if any) was lost.
-            self.wins &= !bit;
-        }
-        let v = match self.state {
+        match self.state {
             State::Idle => self.idle(k, f),
             State::WinHeld { .. } => self.in_win_held(k, f),
             State::EscHeld { opened } => self.in_esc_held(k, f, opened),
             State::Opening { since, .. } => self.in_opening(k, f, since),
-        };
-        if k.up {
-            self.wins &= !bit;
-        } else {
-            self.wins |= bit;
         }
-        v
     }
 
     /// Runs one event of the scoped mouse hook. `win_down` is `GetAsyncKeyState` of either Win key. Returns `Disarm`
@@ -178,7 +169,6 @@ impl Machine {
         };
         if !win_down {
             self.state = State::Idle;
-            self.wins = 0;
             return MouseHook::Disarm;
         }
         let expired = now.wrapping_sub(since) > HOLD_MAX_MS;
@@ -250,7 +240,7 @@ impl Machine {
     }
 
     fn idle(&mut self, k: KeyIn, f: Facts) -> Verdict {
-        if k.up || k.repeat || !f.active || self.stale.is_some() || self.wins != 0 || k.alt {
+        if k.up || k.repeat || !f.active || self.stale.is_some() || k.wins_down != 0 || k.alt {
             return Verdict::PASS;
         }
         match k.vk {
@@ -303,9 +293,11 @@ impl Machine {
         else {
             return Verdict::PASS;
         };
-        if k.vk == vk && !k.up && !k.repeat {
-            // A new press of the same key: its up was never seen. Start over; the hook that was armed for the lost
-            // hold goes unless the new press arms it again.
+        let lost = k.vk == vk || k.wins_down & win_bit(vk) == 0;
+        if is_win_vk(k.vk) && !k.up && !k.repeat && lost {
+            // A new press of the same key, or of the other Win key while the held one is physically up: the up of
+            // the held key was never seen. Start over; the hook that was armed for the lost hold goes unless the new
+            // press arms it again.
             self.state = State::Idle;
             let mut v = self.idle(k, f);
             if armed && v.mouse != MouseHook::Arm {
@@ -342,7 +334,12 @@ impl Machine {
 
     fn in_esc_held(&mut self, k: KeyIn, f: Facts, opened: bool) -> Verdict {
         if k.vk != VK_ESCAPE {
-            if !k.up && !k.repeat && (win_bit(k.vk) != 0 || !is_modifier_vk(k.vk)) {
+            if !k.up && !k.repeat && (is_win_vk(k.vk) || !is_modifier_vk(k.vk)) {
+                if opened && !is_win_vk(k.vk) {
+                    // Esc roll-over: the panel was opened for this Ctrl+Esc, so this first typed key belongs to it.
+                    self.enter_opening(k.time);
+                    return self.in_opening(k, f, k.time);
+                }
                 // A fresh Win or typing key while Esc is "down": its up was lost. Start over.
                 self.state = State::Idle;
                 return self.idle(k, f);
@@ -372,8 +369,9 @@ impl Machine {
             let mut v = self.idle(k, f);
             v.ahead = Ahead::Drop;
             if let State::WinHeld { clean, .. } = &mut self.state {
-                // A Win tap while the panel is not open yet must not post a second `Open`.
-                *clean = false;
+                // A Win tap while the panel is not open yet must not post a second `Open`; with the panel open it
+                // is a plain tap and closes it.
+                *clean = f.panel_open;
             }
             return v;
         }

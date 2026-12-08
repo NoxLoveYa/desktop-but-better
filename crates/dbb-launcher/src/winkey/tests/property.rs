@@ -42,8 +42,6 @@ struct World {
     now: u32,
     /// Keys physically down (what `GetAsyncKeyState` says before an event).
     down: [bool; 256],
-    /// Keys whose down the machine saw and whose up it did not (the machine's view).
-    seen_down: [bool; 256],
     /// A down of this key was swallowed and no up of it came since.
     swallowed: [bool; 256],
     /// Whether the scoped mouse hook exists, as the caller would track it from the verdicts.
@@ -62,7 +60,6 @@ impl World {
             rng: seed,
             now: 0,
             down: [false; 256],
-            seen_down: [false; 256],
             swallowed: [false; 256],
             armed: false,
             acked: 0,
@@ -80,6 +77,11 @@ impl World {
 
     fn any_down(&self, vks: &[u32]) -> bool {
         vks.iter().any(|&vk| self.down[vk as usize])
+    }
+
+    /// `KeyIn::wins_down`: the physical state of both Win keys before the event.
+    fn wins_down(&self) -> u8 {
+        u8::from(self.down[VK_LWIN as usize]) | u8::from(self.down[VK_RWIN as usize]) << 1
     }
 
     fn facts(&mut self) -> Facts {
@@ -103,11 +105,11 @@ impl World {
             alt: self.any_down(&[VK_MENU, VK_LMENU, VK_RMENU]),
             ctrl: !up && self.any_down(&[VK_CONTROL, VK_LCONTROL, VK_RCONTROL]),
             shift: !up && self.down[SHIFT as usize],
+            wins_down: self.wins_down(),
             ..dn(vk, self.now)
         };
         let f = self.facts();
         self.run(k, f);
-        self.seen_down[vk as usize] = !up;
     }
 
     fn press(&mut self, vk: u32) {
@@ -139,11 +141,11 @@ impl World {
         let k = KeyIn {
             scan: SCAN_FAKE_CTRL,
             repeat,
+            wins_down: self.wins_down(),
             ..dn(VK_LCONTROL, self.now)
         };
         let f = self.facts();
         self.run(k, f);
-        self.seen_down[VK_LCONTROL as usize] = true;
         self.down[VK_LCONTROL as usize] = true;
         self.press(VK_RMENU);
     }
@@ -159,13 +161,12 @@ impl World {
         self.run(k, f);
     }
 
-    /// Whether a fresh Win down must be taken and masked: the machine believes nothing else is down and nothing sends
-    /// this press to Windows (Alt, stale, the turn after a failed post).
+    /// Whether a fresh Win down must be taken and masked: the other Win key is physically up and nothing sends this
+    /// press to Windows (Alt, stale, the turn after a failed post).
     fn must_mask(&self, k: &KeyIn, f: Facts) -> bool {
         let other = if k.vk == VK_LWIN { VK_RWIN } else { VK_LWIN };
         let win = k.vk == VK_LWIN || k.vk == VK_RWIN;
-        if k.own || k.up || k.repeat || !win || !f.active || k.alt || self.seen_down[other as usize]
-        {
+        if k.own || k.up || k.repeat || !win || !f.active || k.alt || self.down[other as usize] {
             return false;
         }
         let mut p = self.m;
@@ -355,12 +356,20 @@ impl World {
 
     /// Liveness: whatever happened, a few clean Win taps (with a UI that answers) bring the machine back: later presses
     /// are masked and nothing is stuck.
-    fn probe(&self) {
+    fn probe_all(&self) {
+        self.probe(&[VK_LWIN, VK_RWIN]);
+        self.probe(&[VK_LWIN]);
+        self.probe(&[VK_RWIN]);
+    }
+
+    /// `keys` are tapped in turn (`probe_all` runs both keys, then each alone: a lost up of the other key must not
+    /// matter).
+    fn probe(&self, keys: &[u32]) {
         let mut m = self.m;
         let mut acked = self.ack_due.unwrap_or(self.acked);
         let mut t = self.now.wrapping_add(20_000);
         for i in 0..8 {
-            let vk = [VK_LWIN, VK_RWIN][i % 2];
+            let vk = keys[i % keys.len()];
             let f = Facts {
                 active: true,
                 panel_open: false,
@@ -390,10 +399,10 @@ fn run_seed(seed: u64) -> Seen {
     for step in 0..STEPS {
         w.step();
         if step % 997 == 0 {
-            w.probe();
+            w.probe_all();
         }
     }
-    w.probe();
+    w.probe_all();
     w.stats
 }
 

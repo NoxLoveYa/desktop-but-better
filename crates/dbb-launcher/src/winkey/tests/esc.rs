@@ -113,7 +113,40 @@ fn esc_that_is_not_plain_ctrl_esc_passes() {
         },
         IDLE,
     );
-    assert_eq!(m.key(ctrl_esc(10), IDLE), Verdict::PASS);
+    let held_win = KeyIn {
+        wins_down: 1,
+        ..ctrl_esc(10)
+    };
+    assert_eq!(m.key(held_win, IDLE), Verdict::PASS);
+}
+
+#[test]
+fn the_first_key_typed_before_the_esc_up_goes_to_the_panel() {
+    let mut m = Machine::new();
+    m.key(ctrl_esc(0), IDLE);
+    m.posted(true);
+    // Esc roll-over: the letter comes before the Esc up, after the Ctrl up.
+    let v = m.key(dn(A, 30), IDLE);
+    assert_eq!((v.swallow, v.ahead), (true, Ahead::Hold));
+    assert!(m.is_opening());
+    assert_eq!(
+        m.key(up(VK_ESCAPE, 40), IDLE),
+        Verdict::PASS,
+        "Esc's down is held by nobody"
+    );
+    assert!(m.key(up(A, 50), IDLE).swallow);
+    assert_eq!(m.timer(), Ahead::Flush);
+    // With Ctrl still down it is a shortcut, not typing: nothing is held.
+    let mut m = Machine::new();
+    m.key(ctrl_esc(0), IDLE);
+    m.posted(true);
+    let ctrl_a = KeyIn {
+        ctrl: true,
+        ..dn(A, 30)
+    };
+    let v = m.key(ctrl_a, IDLE);
+    assert_eq!((v.swallow, v.ahead), (false, Ahead::Drop));
+    assert!(!m.is_opening());
 }
 
 #[test]

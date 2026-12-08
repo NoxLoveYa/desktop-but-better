@@ -11,6 +11,7 @@ fn key(vk: u32, up: bool, time: u32) -> KeyIn {
         alt: false,
         ctrl: false,
         shift: false,
+        wins_down: 0,
         time,
     }
 }

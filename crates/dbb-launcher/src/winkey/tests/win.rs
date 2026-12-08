@@ -54,7 +54,11 @@ fn a_second_win_while_one_is_down_unprotected_is_not_armed() {
         },
         IDLE,
     );
-    assert_eq!(m.key(dn(VK_RWIN, 20), IDLE), Verdict::PASS);
+    let rwin = KeyIn {
+        wins_down: 1,
+        ..dn(VK_RWIN, 20)
+    };
+    assert_eq!(m.key(rwin, IDLE), Verdict::PASS);
 }
 
 #[test]
@@ -83,7 +87,7 @@ fn any_other_key_makes_the_hold_unclean_and_passes() {
         dn(L, 10),
         dn(LEFT, 10),
         dn(SHIFT, 10),
-        dn(VK_RWIN, 10),
+        with_wins(dn(VK_RWIN, 10), 1),
         up(A, 10),
         dn(TAB, 10),
     ];
@@ -130,7 +134,7 @@ fn shortcuts_with_win_open_nothing() {
         ],
         &[
             dn(VK_LWIN, 0),
-            dn(VK_RWIN, 10),
+            with_wins(dn(VK_RWIN, 10), 1),
             up(VK_RWIN, 20),
             up(VK_LWIN, 30),
         ],

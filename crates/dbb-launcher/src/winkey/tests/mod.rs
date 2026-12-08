@@ -32,6 +32,7 @@ fn dn(vk: u32, time: u32) -> KeyIn {
         alt: false,
         ctrl: false,
         shift: false,
+        wins_down: 0,
         time,
     }
 }
@@ -48,6 +49,11 @@ fn rep(vk: u32, time: u32) -> KeyIn {
         repeat: true,
         ..dn(vk, time)
     }
+}
+
+/// k with the physical Win state wins_down (1 = LWin, 2 = RWin) read before it.
+fn with_wins(k: KeyIn, wins_down: u8) -> KeyIn {
+    KeyIn { wins_down, ..k }
 }
 
 fn ctrl_esc(time: u32) -> KeyIn {

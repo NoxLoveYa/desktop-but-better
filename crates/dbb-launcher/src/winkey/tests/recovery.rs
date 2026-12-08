@@ -55,10 +55,10 @@ fn a_lost_esc_up_does_not_block_the_win_key() {
 }
 
 #[test]
-fn a_fresh_typing_key_while_esc_is_held_goes_back_to_idle() {
+fn a_fresh_typing_key_while_a_refused_esc_is_held_goes_back_to_idle() {
     let mut m = Machine::new();
     m.key(ctrl_esc(0), IDLE);
-    m.posted(true);
+    m.posted(false);
     assert_eq!(m.key(dn(A, 100), IDLE), Verdict::PASS);
     // Back in Idle: the late Esc up passes and there is no type-ahead.
     assert_eq!(m.key(up(VK_ESCAPE, 150), IDLE), Verdict::PASS);
@@ -176,6 +176,68 @@ fn a_lost_win_up_while_idle_costs_no_press() {
         );
         assert!(m.key(dn(vk, 9000), IDLE).mask, "{vk:#x}");
     }
+}
+
+#[test]
+fn a_lost_up_of_one_win_key_does_not_block_the_other_or_ctrl_esc() {
+    // Ctrl+RWin is masked without a hold; its up is lost. The caller reads the physical state: no Win key is down.
+    let ctrl_rwin = KeyIn {
+        ctrl: true,
+        ..dn(VK_RWIN, 0)
+    };
+    let mut m = Machine::new();
+    assert!(m.key(ctrl_rwin, IDLE).mask);
+    let v = m.key(dn(VK_LWIN, 9000), IDLE);
+    assert_eq!((v.mask, v.mouse), (true, MouseHook::Arm));
+    let mut m = Machine::new();
+    assert!(m.key(ctrl_rwin, IDLE).mask);
+    assert!(m.key(ctrl_esc(9000), IDLE).swallow);
+}
+
+#[test]
+fn the_other_win_key_after_a_lost_up_of_the_held_one_is_a_fresh_press() {
+    for (held, other) in [(VK_LWIN, VK_RWIN), (VK_RWIN, VK_LWIN)] {
+        let mut m = Machine::new();
+        m.key(dn(held, 0), IDLE);
+        // The held key's up is lost: the physical state says it is up.
+        let v = m.key(dn(other, 20_000), IDLE);
+        assert_eq!((v.mask, v.mouse), (true, MouseHook::Arm), "{other:#x}");
+        let v = m.key(up(other, 20_050), IDLE);
+        assert_eq!(v.post, open_cmd(1, Trigger::WinKey), "{other:#x}");
+    }
+}
+
+#[test]
+fn a_win_key_that_is_physically_down_blocks_a_press_and_ctrl_esc() {
+    for wins_down in [1, 2, 3] {
+        let mut m = Machine::new();
+        let lwin = KeyIn {
+            wins_down,
+            ..dn(VK_LWIN, 0)
+        };
+        assert_eq!(m.key(lwin, IDLE), Verdict::PASS, "{wins_down}");
+        let esc = KeyIn {
+            wins_down,
+            ..ctrl_esc(10)
+        };
+        assert_eq!(m.key(esc, IDLE), Verdict::PASS, "{wins_down}");
+    }
+}
+
+#[test]
+fn a_win_tap_with_the_panel_open_while_opening_closes_it() {
+    let mut m = Machine::new();
+    let t = tap_win(&mut m, 0);
+    let v = m.key(dn(VK_LWIN, t + 100), OPEN);
+    assert_eq!(v.ahead, Ahead::Drop);
+    assert!(v.mask);
+    let v = m.key(up(VK_LWIN, t + 150), OPEN);
+    assert_eq!(v.post, Some(Cmd::Close { seq: 1 }));
+    // With the panel not open yet, the same tap posts nothing.
+    let mut m = Machine::new();
+    let t = tap_win(&mut m, 0);
+    m.key(dn(VK_LWIN, t + 100), IDLE);
+    assert_eq!(m.key(up(VK_LWIN, t + 150), IDLE).post, None);
 }
 
 #[test]

@@ -19,6 +19,7 @@ const EMPTY: KeyIn = KeyIn {
     alt: false,
     ctrl: false,
     shift: false,
+    wins_down: 0,
     time: 0,
 };
 
