@@ -132,7 +132,7 @@ fn get_dock(s: &Settings, key: &str) -> Option<Value> {
     })
 }
 
-/// `motion.*`, `accent.*`, `switcher.*` and `apps.*`.
+/// `motion.*`, `accent.*`, `switcher.*`, `launcher.*` and `apps.*`. `launcher.pinned` has no row.
 fn get_look(s: &Settings, key: &str) -> Option<Value> {
     Some(match key {
         "motion.animations" => Value::Bool(s.motion.animations),
@@ -142,6 +142,11 @@ fn get_look(s: &Settings, key: &str) -> Option<Value> {
         "accent.highlights" => Value::Bool(s.accent.highlights),
         "switcher.enabled" => Value::Bool(s.switcher.enabled),
         "switcher.in_fullscreen" => Value::Bool(s.switcher.in_fullscreen),
+        "launcher.enabled" => Value::Bool(s.launcher.enabled),
+        "launcher.win_key" => Value::Bool(s.launcher.win_key),
+        "launcher.file_search" => Value::Bool(s.launcher.file_search),
+        "launcher.recent_files" => Value::Bool(s.launcher.recent_files),
+        "launcher.history" => Value::Bool(s.launcher.history),
         "apps.admin_windows" => Value::Bool(s.apps.admin_windows),
         _ => return None,
     })
@@ -295,7 +300,7 @@ fn set_dock(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
     }
 }
 
-/// `motion.*`, `accent.*`, `switcher.*` and `apps.*`.
+/// `motion.*`, `accent.*`, `switcher.*`, `launcher.*` and `apps.*`.
 fn set_look(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
     match key {
         "motion.animations" => done(flag(v).map(|b| s.motion.animations = b)),
@@ -314,6 +319,11 @@ fn set_look(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "accent.highlights" => done(flag(v).map(|b| s.accent.highlights = b)),
         "switcher.enabled" => done(flag(v).map(|b| s.switcher.enabled = b)),
         "switcher.in_fullscreen" => done(flag(v).map(|b| s.switcher.in_fullscreen = b)),
+        "launcher.enabled" => done(flag(v).map(|b| s.launcher.enabled = b)),
+        "launcher.win_key" => done(flag(v).map(|b| s.launcher.win_key = b)),
+        "launcher.file_search" => done(flag(v).map(|b| s.launcher.file_search = b)),
+        "launcher.recent_files" => done(flag(v).map(|b| s.launcher.recent_files = b)),
+        "launcher.history" => done(flag(v).map(|b| s.launcher.history = b)),
         "apps.admin_windows" => done(flag(v).map(|b| s.apps.admin_windows = b)),
         _ => None,
     }

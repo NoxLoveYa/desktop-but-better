@@ -183,6 +183,7 @@ fn page_glyph(page: Page) -> Glyph {
         Page::Presets => Glyph::Window,
         Page::TopBar => Glyph::TopBar,
         Page::Dock => Glyph::DockBar,
+        Page::Launcher => Glyph::Windows,
         Page::Pinned => Glyph::Pin,
         Page::Advanced => Glyph::Hammer,
         Page::About => Glyph::Info,

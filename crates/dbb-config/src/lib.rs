@@ -12,6 +12,7 @@ mod accent;
 mod choices;
 mod fps_ratio;
 mod json;
+mod launcher;
 pub mod preset;
 mod release;
 mod store;
@@ -27,6 +28,7 @@ pub use fps_ratio::{
 /// that flatten the settings into dotted leaves (`json::diff`, `preset::tree`) stop at these.
 pub(crate) const LEAF_OBJECTS: [&str; 2] = ["top_bar.tray_expanded", "motion.fps_ratio"];
 pub use json::{changed_keys, parse, to_json, to_value, Parsed};
+pub use launcher::Launcher;
 pub use release::{load_or_seed, release_defaults, seed_first_run, RELEASE_DEFAULTS_JSON};
 pub use store::{
     atomic_write, load, reload, remove_stale_temp_files, settings_dir, settings_path, update,
@@ -359,6 +361,7 @@ pub struct Settings {
     pub motion: Motion,
     pub accent: Accent,
     pub switcher: Switcher,
+    pub launcher: Launcher,
     pub apps: Apps,
     pub monitors: Monitors,
     /// Stored by the guard in `Run`, mirrored here.
