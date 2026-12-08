@@ -22,10 +22,13 @@ use windows::Win32::{
 use super::{
     control::release,
     dispatch::{dispatch_from, hwnd},
+    frame::WM_FRAME,
     handle::forget_messages_of,
     input::{button_event, key_event, syscommand_swallowed, Keyed},
     options::{refraction_setting, takes_alt_keys},
-    pool, screen, CloseReason, Content, Event, Plan, Raw, Reply, FACTS, POOL, SPI_SETHIGHCONTRAST,
+    pool, screen,
+    text::typed_char,
+    CloseReason, Content, Event, Plan, Raw, Reply, FACTS, POOL, SPI_SETHIGHCONTRAST,
     SPI_SETWORKAREA, TIMER_ID, WM_MOUSELEAVE,
 };
 use crate::glass_window::{GlassWindow, Look};
@@ -210,7 +213,7 @@ pub(super) unsafe extern "system" fn input_proc(
     if let Some(result) = pointer_message(window, from, msg, wp, lp) {
         return result;
     }
-    if let Some(result) = key_message(from, msg, wp) {
+    if let Some(result) = key_message(from, msg, wp, lp) {
         return result;
     }
     if let Some(result) = focus_message(from, msg, wp) {
@@ -271,8 +274,9 @@ fn pointer_message(window: HWND, from: isize, msg: u32, wp: WPARAM, lp: LPARAM) 
     })
 }
 
-/// The keyboard and the timer. `None`: not one of them.
-fn key_message(from: isize, msg: u32, wp: WPARAM) -> Option<LRESULT> {
+/// The keyboard, the timer and the frame clock's ticks. `None`: not one of them. The IME's messages (`WM_IME_*`) are none
+/// of them: they go to `DefWindowProc`, which draws the composition and the candidates in the IME's own windows.
+fn key_message(from: isize, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     if msg == WM_SYSCOMMAND && syscommand_swallowed(wp.0, takes_alt_keys(from)) {
         // Never into menu mode, whichever way the key message reached `DefWindowProc` (Alt, F10, Alt+Space).
         return Some(LRESULT(0));
@@ -284,10 +288,15 @@ fn key_message(from: isize, msg: u32, wp: WPARAM) -> Option<LRESULT> {
         return Some(LRESULT(0));
     }
     Some(match msg {
+        // A character outside the basic plane comes as two `WM_CHAR`s, one per surrogate: `typed_char` pairs them.
         WM_CHAR => {
-            if let Some(c) = char::from_u32(wp.0 as u32).filter(|c| !c.is_control()) {
+            if let Some(c) = typed_char(wp.0) {
                 dispatch_from(from, Raw::Event(Event::Char(c)));
             }
+            LRESULT(0)
+        }
+        WM_FRAME => {
+            dispatch_from(from, Raw::Frame { wp: wp.0, lp: lp.0 });
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_ID => {

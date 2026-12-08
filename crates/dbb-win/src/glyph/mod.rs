@@ -7,6 +7,7 @@
 //! icon colour. Other code can build its own drawings from [`shape::Shape`] and
 //! [`raster::coverage`].
 
+mod launcher;
 mod media;
 pub mod raster;
 mod set;
@@ -142,11 +143,27 @@ pub enum Glyph {
     RepeatOne,
     /// An eighth note (a track without a cover).
     MusicNote,
+    /// A magnifier (the launcher's search field and the Settings search).
+    Search,
+    /// A door frame with an arrow leaving it (sign out).
+    SignOut,
+    /// A big and a small "z" (sleep).
+    Sleep,
+    /// The restart arrow with a down-arrow badge (update and restart).
+    UpdateRestart,
+    /// The power symbol with a down-arrow badge (update and shut down).
+    UpdateShutDown,
+    /// A calculator (the launcher's calculator row).
+    Calculator,
+    /// A page with a folded corner (a file without a type icon).
+    File,
+    /// Three sliders (a Control Panel item).
+    ControlPanel,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 62] = [
+    pub const ALL: [Glyph; 70] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -209,6 +226,14 @@ impl Glyph {
         Self::Repeat,
         Self::RepeatOne,
         Self::MusicNote,
+        Self::Search,
+        Self::SignOut,
+        Self::Sleep,
+        Self::UpdateRestart,
+        Self::UpdateShutDown,
+        Self::Calculator,
+        Self::File,
+        Self::ControlPanel,
     ];
 }
 

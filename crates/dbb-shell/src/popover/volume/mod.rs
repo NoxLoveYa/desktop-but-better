@@ -379,7 +379,8 @@ impl Content for Volume {
             | Event::Timer
             | Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
-            | Event::AltUp => {}
+            | Event::AltUp
+            | Event::Frame { .. } => {}
         }
         Reply {
             redraw: changed,

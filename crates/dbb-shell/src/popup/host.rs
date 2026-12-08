@@ -14,6 +14,7 @@ use super::{
     options::{glass_step, start_alt_keys, stop_alt_keys, GlassStep},
     pin::{self, Mode},
     pool, screen,
+    text::CaretTracker,
     window::{
         feed, input_proc, park_windows, rounded_spans, set_glass_visible, store_closed,
         take_parked, Gone,
@@ -22,6 +23,7 @@ use super::{
 };
 use crate::glass_window::{GlassWindow, PopupSpec};
 
+mod motion;
 mod pinning;
 
 /// The windows of a popup and the size each keeps (`Host::make_windows`).
@@ -73,6 +75,8 @@ impl Host {
             hidden: false,
             tracking: false,
             veiled: false,
+            pacer: None,
+            caret: CaretTracker::default(),
         };
         host.hidden =
             mode.is_pinned() && Host::device_of(&plans).is_some_and(|d| fullscreen.contains(&d));
@@ -83,6 +87,7 @@ impl Host {
         host.sync(plans);
         let timer = host.content.opened();
         host.apply_timer(timer);
+        host.follow_content();
         if host.hidden {
             // Opened under a fullscreen app: nothing is on screen, so nothing runs for it.
             let timer = host.content.visibility(false);
@@ -294,6 +299,8 @@ impl Host {
             }
         }
         self.plans = plans;
+        // After every redraw the content says where it is typing (`Content::caret`).
+        self.place_caret();
     }
 
     /// The facts changed: every window takes the monitor it is on, the fullscreen state and the setting again.
@@ -380,6 +387,7 @@ impl Host {
     pub(super) fn close(mut self, reason: CloseReason) {
         let window = self.timer_window();
         self.timer.kill(window);
+        self.end_motion_and_text();
         self.release();
         stop_alt_keys(self.windows[0].input_hwnd());
         // A pick that opens another popup at once keeps the foreground away from the user's window (it would flip

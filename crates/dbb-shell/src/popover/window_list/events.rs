@@ -40,7 +40,7 @@ impl WindowList {
                 self.mouse.cancel();
                 Reply::IDLE
             }
-            Event::Char(_) | Event::Timer | Event::AltUp => Reply::IDLE,
+            Event::Char(_) | Event::Timer | Event::AltUp | Event::Frame { .. } => Reply::IDLE,
         }
     }
 
