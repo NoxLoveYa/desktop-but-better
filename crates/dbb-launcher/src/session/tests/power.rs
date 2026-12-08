@@ -124,9 +124,21 @@ fn a_held_enter_does_not_arm_a_fresh_power_row() {
 fn a_held_enter_on_the_anyway_row_does_not_force() {
     let (mut s, _) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
     let o = repeat_at(&mut s, VK_RETURN, T0 + 700);
-    assert!(o.intents.is_empty() && o.forced_power.is_none() && !o.close);
+    assert!(o.intents.is_empty() && o.forced_power.is_none() && !o.close && !o.redraw);
+    assert!(!s.view().rows[0].armed, "a held Enter does not even arm");
     let o = press_at(&mut s, VK_RETURN, T0 + 800);
-    assert_eq!(o.forced_power, Some(Power::Restart), "a fresh Enter forces");
+    assert!(
+        o.forced_power.is_none() && s.view().rows[0].armed,
+        "a fresh Enter arms"
+    );
+    let o = repeat_at(&mut s, VK_RETURN, T0 + 1_500);
+    assert!(o.forced_power.is_none() && !o.close);
+    let o = press_at(&mut s, VK_RETURN, T0 + 1_500);
+    assert_eq!(
+        o.forced_power,
+        Some(Power::Restart),
+        "a second fresh Enter forces"
+    );
 }
 
 #[test]
@@ -158,10 +170,13 @@ fn a_second_click_after_the_arming_window_arms_again() {
 }
 
 #[test]
-fn enter_keeps_its_own_rule_after_a_click_arming() {
+fn an_enter_confirms_a_click_arming_only_after_the_confirm_delay() {
     let mut s = session();
     type_text(&mut s, "restart");
     s.click(Focus::Row(0), false, T0);
+    let o = press_at(&mut s, VK_RETURN, T0 + 100);
+    assert!(o.intents.is_empty() && !o.close, "inside the delay");
+    assert!(s.view().rows[0].armed);
     let o = press_at(&mut s, VK_RETURN, T0 + 700);
     assert_eq!(o.intents, vec![power_intent(Power::Restart)]);
 }
@@ -209,7 +224,7 @@ fn update_and_shut_down_arms_like_the_other_power_rows() {
 }
 
 #[test]
-fn a_refused_power_action_reopens_with_an_armed_anyway_row() {
+fn a_refused_power_action_reopens_with_an_unarmed_anyway_row() {
     let (mut s, _) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
     let v = s.view();
     let first = &v.rows[0];
@@ -217,29 +232,54 @@ fn a_refused_power_action_reopens_with_an_armed_anyway_row() {
         (first.key.as_str(), first.title.as_str()),
         ("act:restart-anyway", "Restart anyway")
     );
-    assert!(first.armed);
+    assert!(!first.armed, "forcing is never armed by the reopen");
     assert!(first.detail.starts_with(SOMEONE), "{}", first.detail);
     assert_eq!(v.focus, Some(Focus::Row(0)));
     let o = press_at(&mut s, VK_RETURN, T0 + 700);
+    assert!(o.forced_power.is_none() && o.intents.is_empty() && !o.close);
+    assert!(s.view().rows[0].armed, "the first Enter arms");
+    let o = press_at(&mut s, VK_RETURN, T0 + 1_400);
     assert_eq!(o.forced_power, Some(Power::Restart));
     assert!(o.intents.is_empty(), "a plain power intent never goes out");
     assert!(o.close);
 }
 
 #[test]
-fn with_refusal_asks_for_the_arming_timer() {
+fn with_refusal_arms_nothing_and_asks_for_no_timer() {
     let (s, o) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
-    assert_eq!(o.timer_ms, Timer::Start(ARM_MS as u32));
-    assert!(o.redraw && o.intents.is_empty() && !o.close);
-    assert!(s.view().rows[0].armed);
+    assert_eq!(o.timer_ms, Timer::Stop);
+    assert!(o.redraw && o.intents.is_empty() && !o.close && o.forced_power.is_none());
+    assert!(!s.view().rows[0].armed);
     let (_, o) = session().with_refusal(Power::Lock, Refusal::OthersSignedIn, T0);
     assert_eq!(o, Outcome::default(), "an action that cannot be refused");
 }
 
 #[test]
-fn the_anyway_row_needs_a_second_enter_after_the_arming_ran_out() {
+fn a_click_on_the_anyway_row_only_arms() {
+    let (mut s, _) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
+    let o = s.click(Focus::Row(0), false, T0 + 300);
+    assert!(o.forced_power.is_none() && o.intents.is_empty() && !o.close);
+    assert!(s.view().rows[0].armed, "the click arms");
+    let o = s.click(Focus::Row(0), false, T0 + 400);
+    assert!(
+        o.forced_power.is_none() && !o.close,
+        "a double-click never forces"
+    );
+    let o = s.click(Focus::Row(0), false, T0 + 1_000);
+    assert_eq!(
+        o.forced_power,
+        Some(Power::Restart),
+        "a second click forces"
+    );
+}
+
+#[test]
+fn the_anyway_arming_runs_out_like_any_other() {
     let (mut s, _) = session().with_refusal(Power::ShutDown, Refusal::OthersSignedIn, T0);
-    let o = s.timer(T0 + ARM_MS);
+    assert_eq!(s.view().rows[0].detail, SOMEONE);
+    press_at(&mut s, VK_RETURN, T0 + 100);
+    assert!(s.view().rows[0].armed);
+    let o = s.timer(T0 + 100 + ARM_MS);
     assert!(o.redraw && !s.view().rows[0].armed);
     assert_eq!(s.view().rows[0].detail, SOMEONE);
     let o = press_at(&mut s, VK_RETURN, T0 + 4_000);

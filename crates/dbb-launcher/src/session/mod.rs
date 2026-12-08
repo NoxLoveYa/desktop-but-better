@@ -14,13 +14,14 @@
 //! - File answers carry a generation from a process-wide counter; only the answer to the last request of this session
 //!   counts ([`files`]).
 //! - A power row's second Enter acts; a held Enter or Esc (auto-repeat) is ignored. A click arms like Enter. A second
-//!   click or Enter acts only once the confirm delay has passed since the arming (`max(CLICK_CONFIRM_MS, double-click
-//!   time + 100 ms)`, [`Session::set_double_click_ms`]), so a double-click never acts and neither does an Enter
-//!   pressed right as the panel opens.
-//! - After the system refused a power action ([`Refusal`]) the session starts with an armed "... anyway" row; its
-//!   second Enter sets [`Outcome::forced_power`] (never an `Intent::Power`, so a plain action can never force). The
+//!   click or Enter acts only once the confirm delay has passed since the arming (`min(max(CLICK_CONFIRM_MS,
+//!   double-click time + 100 ms), 2 s)`, [`Session::set_double_click_ms`]), so a double-click never acts and neither
+//!   does an Enter pressed right as the panel opens.
+//! - After the system refused a power action ([`Refusal`]) the session starts with the "... anyway" row selected but
+//!   not armed: forcing takes two fresh actions of the user (one arms, a second after the confirm delay forces). That
+//!   second one sets [`Outcome::forced_power`] (never an `Intent::Power`, so a plain action can never force). The
 //!   row is shown only while the query is empty, so it is never the default selection of a query; with a query the
-//!   refusal is only recorded and nothing is armed.
+//!   refusal is only recorded.
 //! - When a late change removes the armed row, the selection goes to the top hit (row 0 with an empty query) and the
 //!   next Enter is ignored, so it cannot act on whatever took the place.
 //! - One timer ([`Timer`]): the files debounce, the files answer's safety net and the arming timeout, whichever is
@@ -69,6 +70,9 @@ pub const CLICK_CONFIRM_MS: u64 = 600;
 const DEFAULT_DOUBLE_CLICK_MS: u32 = 500;
 /// How much longer than the double-click time the confirm delay is.
 const CONFIRM_MARGIN_MS: u64 = 100;
+/// The longest confirm delay: it must stay well inside the arming window (`ARM_MS`, 3 s), or a very long
+/// double-click time would let the arming end before a second Enter may act.
+const CONFIRM_MAX_MS: u64 = 2_000;
 /// Rows a page key moves before the first layout is known.
 const DEFAULT_PAGE: usize = 8;
 /// Recent rows shown (§5).
@@ -185,25 +189,24 @@ impl Session {
         s
     }
 
-    /// The panel reopens after the system refused `power`: the first row is the armed "... anyway" twin with the
-    /// reason, its second Enter acts. Other actions are ignored (only restart, shut down and the update rows can be
-    /// refused for this reason; the session comes back unchanged and the outcome empty). `now_ms` starts the 3 s
-    /// arming: the outcome's `timer_ms` is the timer the shell must start for it. The row is armed only when it is
-    /// shown (an empty query); with a query the refusal is recorded and nothing is armed. Its second Enter acts only
-    /// after the confirm delay.
+    /// The panel reopens after the system refused `power`: the first row is the "... anyway" twin with the reason,
+    /// selected but **not armed**. Forcing signs other users out and loses their unsaved work, so it takes two fresh
+    /// actions of the user: one Enter or click arms the row, a second one after the confirm delay forces; an Enter
+    /// that was already on its way when the panel opened can never do both. Other actions are ignored (only restart,
+    /// shut down and the update rows can be refused for this reason; the session comes back unchanged and the
+    /// outcome empty). The row is shown only with an empty query; with a query the refusal is only recorded.
     pub fn with_refusal(mut self, power: Power, refusal: Refusal, now_ms: u64) -> (Self, Outcome) {
         if !refusal::can_refuse(power) {
             return (self, Outcome::default());
         }
         let refused = Refused { power, refusal };
-        let o = self.run(|s, o| {
+        let o = self.run(|s, _| {
             s.at(now_ms);
             s.refusal = Some(refused);
             s.rebuild(true);
             let key = refused.row().key;
             if let Some(i) = s.rows.iter().position(|r| r.key == key) {
                 s.nav.select(Focus::Row(i));
-                s.activate(now_ms, o);
             }
         });
         (self, o)
@@ -283,7 +286,8 @@ impl Session {
     }
 
     /// The user's double-click time in milliseconds (`GetDoubleClickTime()`): the confirm delay of a second click or
-    /// Enter on an armed row is `max(CLICK_CONFIRM_MS, ms + 100)`. Defaults to 500, the system default.
+    /// Enter on an armed row is `min(max(CLICK_CONFIRM_MS, ms + 100), 2 s)`: never longer than the 3 s arming window
+    /// leaves room for. Defaults to 500, the system default.
     pub fn set_double_click_ms(&mut self, ms: u32) {
         self.double_click_ms = ms;
     }

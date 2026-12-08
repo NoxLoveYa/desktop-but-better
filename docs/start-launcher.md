@@ -489,8 +489,11 @@ dock width); a launcher grid holds 18 comfortably; Windows keeps Start pins and 
   (1191) is `Err(OthersSignedIn)`, see the next point. No grace period, no message, no `SHUTDOWN_GRACE_OVERRIDE`.
 - **Other users signed in.** The first attempt never forces. Restart and shut down (and the two update rows) without
   `SHUTDOWN_FORCE_OTHERS` fail with `OthersSignedIn` when another user is signed in to the PC (fast user switching).
-  The launcher then reopens with an armed "... anyway" row for that action, with the text "Someone else is still signed
-  in to this PC." (`PowerError`'s `Display`); the second Enter acts, like every armed row. The "anyway" rows are
+  The launcher then reopens with the "... anyway" row for that action selected, with the text "Someone else is still
+  signed in to this PC." (`PowerError`'s `Display`), but **not armed**: forcing signs the other users out and their
+  unsaved work is lost, so it takes two fresh actions of the user. One Enter or click arms the row, a second one after
+  the confirm delay (§8.3) forces; an Enter that was already on its way as the panel opened can never do both. The
+  "anyway" rows are
   `PowerAction::{RestartAnyway, ShutDownAnyway, UpdateRestartAnyway, UpdateShutDownAnyway}`: own actions, not a flag on
   `perform`, so each is its own row and a plain action can never force. Their flags are the plain action's plus
   `SHUTDOWN_FORCE_OTHERS` [V: without it the call fails with `ERROR_SHUTDOWN_USERS_LOGGED_ON`; with it every session is
@@ -665,9 +668,12 @@ Decisions on the selection (L4, `dbb_launcher::nav`):
   typed control character (the `WM_CHAR` after Enter or Tab) is not text and does not either. The armed row is held by
   its key, not its index: rows arriving above it (§8.5) leave the arming and the selection on the same row
   (`Nav::rows_changed`), and a second Enter acts only on the row with the armed key.
-- **Confirm delay:** a second Enter or click on an armed row acts only `max(600 ms, double-click time + 100 ms)` after
-  the arming, so a double-click, or an Enter pressed as the panel opens (the "... anyway" row after a refusal
-  included), only arms. The shell passes the user's double-click time (`GetDoubleClickTime()`).
+- **Confirm delay:** a second Enter or click on an armed row acts only `min(max(600 ms, double-click time + 100 ms),
+  2 s)` after the arming (the cap keeps it inside the 3 s arming window, whatever the user's double-click time), so a
+  double-click only arms. The shell passes the user's double-click time (`GetDoubleClickTime()`). The "... anyway" row
+  after a refusal is not armed at reopen (§7): its first Enter or click arms it, its second one forces.
+- **A mouse move onto another item** (the selection moves) ends the "ignore the next Enter" of a vanished armed row,
+  like any key.
 - **The armed row disappears** (a late change such as `updates_pending` turning false): the selection moves to the top
   hit (row 0 with an empty query) and the next Enter is ignored, so it cannot act on whatever took the row's place.
 - **A repeated Esc** is ignored: a held Esc clears the query but does not close the panel.
@@ -1339,7 +1345,7 @@ pub struct View {
   pub const FILES_DEBOUNCE_MS: u64 = 100;            // typing pause before the files request
   pub const FILES_ANSWER_TIMEOUT_MS: u64 = 5_000;    // safety net: no answer, stop waiting
   pub const CLICK_CONFIRM_MS: u64 = 600;             // a second click or Enter on an armed row acts after this
-                                                     // (longer when the double-click time + 100 ms is more)
+                                                     // (longer when the double-click time + 100 ms is more, 2 s at most)
 
   pub struct Session { .. }
   pub enum Refusal { OthersSignedIn }                // why the system refused a power action (L7c's error)
@@ -1349,9 +1355,9 @@ pub struct View {
                        pub forced_power: Option<Power> /* second Enter on an "... anyway" row; never in intents */ }
   impl Session {
       pub fn new(catalog: Arc<Catalog>, pins: Vec<Tile>, recent: Vec<Doc>, user: String, facts: Facts) -> Self;
-      // The panel reopens after a refused power action: an armed "... anyway" row (empty query only; with a
-      // query nothing is armed); the outcome's timer is the arming timeout. Its second Enter acts after the
-      // confirm delay. Actions that cannot be refused: unchanged session, empty outcome.
+      // The panel reopens after a refused power action: the "... anyway" row selected, NOT armed (empty query
+      // only); no timer. One Enter or click arms it, a second one after the confirm delay forces. Actions that
+      // cannot be refused: unchanged session, empty outcome.
       pub fn with_refusal(self, power: Power, refusal: Refusal, now_ms: u64) -> (Self, Outcome);
       pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome;      // keeps query and, when possible, the selection; closes a menu
       pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome;            // closes a menu

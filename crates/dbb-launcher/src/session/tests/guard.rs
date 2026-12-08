@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::nav::ARM_MS;
+use crate::view::FooterItem;
 
 fn updates() -> Session {
     session_with(
@@ -49,12 +50,17 @@ fn armed_update_row() -> Session {
 }
 
 #[test]
-fn an_enter_right_after_the_reopen_does_not_force() {
+fn an_enter_after_the_reopen_only_arms_and_a_second_one_forces() {
     let (mut s, _) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
-    let o = press_at(&mut s, VK_RETURN, T0 + 100);
-    assert!(o.intents.is_empty() && o.forced_power.is_none() && !o.close);
-    assert!(s.view().rows[0].armed, "the arming is untouched");
     let o = press_at(&mut s, VK_RETURN, T0 + 700);
+    assert!(o.intents.is_empty() && o.forced_power.is_none() && !o.close);
+    assert!(s.view().rows[0].armed, "the first Enter arms");
+    let o = press_at(&mut s, VK_RETURN, T0 + 1_100);
+    assert!(
+        o.forced_power.is_none() && !o.close,
+        "inside the confirm delay"
+    );
+    let o = press_at(&mut s, VK_RETURN, T0 + 1_400);
     assert_eq!(o.forced_power, Some(Power::Restart));
     assert!(o.intents.is_empty() && o.close);
 }
@@ -93,6 +99,31 @@ fn the_confirm_delay_follows_the_users_double_click_time() {
         let o = confirm(&mut s, T0 + 1_100);
         assert_eq!(o.intents, vec![power_intent(Power::Restart)], "{enter}");
     }
+}
+
+#[test]
+fn a_very_long_double_click_time_is_capped_inside_the_arming_window() {
+    let mut s = session_without_files();
+    s.set_double_click_ms(5_000);
+    type_text(&mut s, "restart");
+    press_at(&mut s, VK_RETURN, T0);
+    let o = press_at(&mut s, VK_RETURN, T0 + 1_500);
+    assert!(o.intents.is_empty() && !o.close, "inside the capped delay");
+    let o = press_at(&mut s, VK_RETURN, T0 + 2_100);
+    assert_eq!(o.intents, vec![power_intent(Power::Restart)]);
+}
+
+#[test]
+fn hovering_another_row_ends_the_ignored_enter_of_a_vanished_armed_row() {
+    let mut s = armed_update_row();
+    s.set_facts(no_updates());
+    s.hover(Some(Focus::Footer(FooterItem::WindowsStart)));
+    let o = press_at(&mut s, VK_RETURN, T0 + 700);
+    assert_eq!(
+        o.intents,
+        vec![Intent::WindowsStart],
+        "the user moved the selection: Enter works at once"
+    );
 }
 
 #[test]

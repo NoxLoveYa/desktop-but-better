@@ -6,7 +6,7 @@ use crate::layout;
 use crate::nav::{EscResult, Move};
 use crate::view::Focus;
 
-use super::{Outcome, Session, CLICK_CONFIRM_MS, CONFIRM_MARGIN_MS};
+use super::{Outcome, Session, CLICK_CONFIRM_MS, CONFIRM_MARGIN_MS, CONFIRM_MAX_MS};
 
 pub(super) const VK_BACK: u32 = 0x08;
 pub(super) const VK_TAB: u32 = 0x09;
@@ -183,7 +183,11 @@ impl Session {
         });
         match f {
             // The mouse moves all the time: a move that changes nothing returns before `run` copies the view.
-            Some(f) if moves => self.run(|s, _| s.nav.select(f)),
+            // The user moved the selection on purpose: the Enter ignored after a lost armed row has done its job.
+            Some(f) if moves => self.run(|s, _| {
+                s.ignore_enter = false;
+                s.nav.select(f);
+            }),
             _ => Outcome::default(),
         }
     }
@@ -208,9 +212,11 @@ impl Session {
     }
 
     /// How long after the arming a second click or Enter may act: `CLICK_CONFIRM_MS`, or the user's double-click time
-    /// plus 100 ms when that is longer.
+    /// plus 100 ms when that is longer, and never more than `CONFIRM_MAX_MS` (inside the arming window).
     fn confirm_ms(&self) -> u64 {
-        CLICK_CONFIRM_MS.max(u64::from(self.double_click_ms) + CONFIRM_MARGIN_MS)
+        CLICK_CONFIRM_MS
+            .max(u64::from(self.double_click_ms) + CONFIRM_MARGIN_MS)
+            .min(CONFIRM_MAX_MS)
     }
 
     /// Whether a click or Enter on `f` would confirm the armed row too soon: it came less than the confirm delay
