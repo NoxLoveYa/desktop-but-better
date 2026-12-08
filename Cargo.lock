@@ -380,6 +380,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbb-launcher"
+version = "0.1.3"
+
+[[package]]
 name = "dbb-settings"
 version = "0.1.3"
 dependencies = [
@@ -406,6 +410,7 @@ dependencies = [
  "dbb-admin-helper",
  "dbb-config",
  "dbb-glass",
+ "dbb-launcher",
  "dbb-taskbar",
  "dbb-trayhook",
  "dbb-win",
