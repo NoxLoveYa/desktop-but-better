@@ -29,13 +29,27 @@ pub struct Answer {
 /// a comma between groups of exactly three digits (`1,000`) is one. Needs a digit and at least one operator, function
 /// or parenthesis (a bare number is a search). Refused: over 128 characters, nesting deeper than 32, division by zero
 /// and any step that is not finite. `sin`, `cos` and `tan` take radians; `log` is base 10; `mod` is the remainder of
-/// the division, with the sign of the left operand.
+/// the division, with the sign of the left operand. One trailing `=` is ignored (`1+1=`) and full-width digits and
+/// operators are read as ASCII.
 pub fn evaluate(query: &str, decimal: char) -> Option<Answer> {
     let query = query.trim();
-    if query.chars().count() > MAX_CHARS || !query.chars().any(|c| c.is_ascii_digit()) {
+    if query.chars().count() > MAX_CHARS {
+        return None;
+    }
+    let folded: String = query.chars().map(fold_full_width).collect();
+    let query = folded.strip_suffix('=').unwrap_or(&folded).trim_end();
+    if !query.chars().any(|c| c.is_ascii_digit()) {
         return None;
     }
     units::answer(query, decimal).or_else(|| expression(query, decimal))
+}
+
+/// Full-width forms (`１`, `＋`, `（`) to their ASCII twins, so `１+１` is `1+1`.
+fn fold_full_width(c: char) -> char {
+    match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(c) - 0xFEE0).unwrap_or(c),
+        _ => c,
+    }
 }
 
 fn expression(query: &str, decimal: char) -> Option<Answer> {

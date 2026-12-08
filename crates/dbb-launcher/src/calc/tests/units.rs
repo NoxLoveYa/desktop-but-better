@@ -50,7 +50,33 @@ fn data() {
     conv("1 TiB to GiB", "1024");
     conv("1 TB to GB", "1000");
     conv("1 MB to KiB", "976.5625");
-    conv("1 kb to b", "1000");
+    conv("1 kB to B", "1000");
+    conv("1 KB to bytes", "1000");
+    conv("2 Bytes to byte", "2");
+}
+
+#[test]
+fn bits_and_bytes_are_not_confused() {
+    for q in [
+        "1 Mb to MB",
+        "1 MB to Mb",
+        "1 kb to b",
+        "1 kb to B",
+        "1 mb to gb",
+        "1 gb to GB",
+        "1 b to B",
+        "1 kib to KiB",
+        "1 MIB to KiB",
+    ] {
+        assert_eq!(evaluate(q, '.'), None, "query {q:?}");
+    }
+}
+
+#[test]
+fn celsius_and_fahrenheit_signs() {
+    conv("100 ℃ to ℉", "212");
+    conv("100℃ to k", "373.15");
+    conv("32 ℉ to ℃", "0");
 }
 
 #[test]
@@ -111,7 +137,7 @@ fn every_pair_round_trips() {
         &["mm", "cm", "m", "km", "in", "ft", "yd", "mi"],
         &["g", "kg", "oz", "lb"],
         &["c", "f", "k"],
-        &["b", "kb", "mb", "gb", "tb", "kib", "mib", "gib", "tib"],
+        &["B", "kB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB"],
         &["s", "min", "h", "d"],
     ];
     for group in groups {
@@ -133,7 +159,7 @@ fn every_pair_round_trips() {
 
 #[test]
 fn different_dimensions_never_convert() {
-    let all = ["mm", "g", "c", "b", "s"];
+    let all = ["mm", "g", "c", "B", "s"];
     for (i, x) in all.iter().enumerate() {
         for (j, y) in all.iter().enumerate() {
             assert_eq!(convert(1.0, x, y).is_some(), i == j, "{x} to {y}");

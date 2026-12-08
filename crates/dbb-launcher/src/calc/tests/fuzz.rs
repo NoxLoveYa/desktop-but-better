@@ -73,6 +73,9 @@ const PIECES: &[&str] = &[
     "999999999999999999999",
 ];
 
+/// ASCII digits, operators and the letters a number or a word can hold.
+const ASCII: &[u8] = b"0123456789+-*/^%()., eExX=";
+
 fn random_query(rng: &mut Rng) -> String {
     let pieces = rng.below(40);
     (0..pieces)
@@ -101,9 +104,16 @@ fn garbage_never_panics() {
 fn random_characters_never_panic() {
     let mut rng = Rng(0xD1B5_4A32_D192_ED03);
     for _ in 0..5_000 {
-        let len = rng.below(200);
+        // At most 128 characters, so `evaluate` gets past its length cap and reaches the lexer.
+        let len = rng.below(129);
         let q: String = (0..len)
-            .filter_map(|_| char::from_u32((rng.next() % 0x3000) as u32))
+            .filter_map(|_| {
+                if rng.below(2) == 0 {
+                    Some(ASCII[rng.below(ASCII.len())] as char)
+                } else {
+                    char::from_u32((rng.next() % 0x3000) as u32)
+                }
+            })
             .collect();
         let _ = evaluate(&q, '.');
         let _ = evaluate(&q, ',');

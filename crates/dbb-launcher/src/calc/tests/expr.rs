@@ -114,6 +114,27 @@ fn times_and_divide_signs() {
 }
 
 #[test]
+fn trailing_equals_is_ignored() {
+    is("1+1=", "2");
+    is("1+1 =", "2");
+    is("12 in to cm =", "30.48");
+    none("1+1==");
+    none("1=");
+    none("=1+1");
+}
+
+#[test]
+fn full_width_digits_and_operators() {
+    is("１+１", "2");
+    is("１２＋３＊（４－１）", "21");
+    is("９÷３", "3");
+    is("１．５＊２", "3");
+    is("１＋１＝", "2");
+    is("１２ in to cm", "30.48");
+    none("１");
+}
+
+#[test]
 fn answer_detail_and_value() {
     let a = evaluate("1.5*3", '.').unwrap();
     assert_eq!(a.text, "4.5");

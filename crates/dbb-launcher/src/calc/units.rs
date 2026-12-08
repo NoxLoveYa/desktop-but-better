@@ -1,5 +1,6 @@
 //! Local unit answers (§4.4): `<number> <unit> (to|in) <unit>` with fixed factors. No currency (it needs live rates).
-//! Unit words are case-insensitive. `KB`, `MB` … are powers of 1000 and `KiB`, `MiB` … powers of 1024.
+//! Unit words are case-insensitive, except the data symbols: they are case-sensitive on the final `B` (`Mb` is a bit
+//! unit and gives no answer). `KB`, `MB` … are powers of 1000 and `KiB`, `MiB` … powers of 1024.
 
 use super::{format, lex, Answer};
 
@@ -66,18 +67,18 @@ const UNITS: &[Unit] = &[
         453.592_37,
         "lb",
     ),
-    (&["c", "°c", "celsius"], Dim::Temp, 1.0, "°C"),
-    (&["f", "°f", "fahrenheit"], Dim::Temp, 1.0, "°F"),
+    (&["c", "°c", "℃", "celsius"], Dim::Temp, 1.0, "°C"),
+    (&["f", "°f", "℉", "fahrenheit"], Dim::Temp, 1.0, "°F"),
     (&["k", "kelvin"], Dim::Temp, 1.0, "K"),
-    (&["b", "byte", "bytes"], Dim::Data, 1.0, "B"),
-    (&["kb"], Dim::Data, 1e3, "KB"),
-    (&["mb"], Dim::Data, 1e6, "MB"),
-    (&["gb"], Dim::Data, 1e9, "GB"),
-    (&["tb"], Dim::Data, 1e12, "TB"),
-    (&["kib"], Dim::Data, 1024.0, "KiB"),
-    (&["mib"], Dim::Data, 1_048_576.0, "MiB"),
-    (&["gib"], Dim::Data, 1_073_741_824.0, "GiB"),
-    (&["tib"], Dim::Data, 1_099_511_627_776.0, "TiB"),
+    (&["B", "byte", "bytes"], Dim::Data, 1.0, "B"),
+    (&["KB", "kB"], Dim::Data, 1e3, "KB"),
+    (&["MB"], Dim::Data, 1e6, "MB"),
+    (&["GB"], Dim::Data, 1e9, "GB"),
+    (&["TB"], Dim::Data, 1e12, "TB"),
+    (&["KiB"], Dim::Data, 1024.0, "KiB"),
+    (&["MiB"], Dim::Data, 1_048_576.0, "MiB"),
+    (&["GiB"], Dim::Data, 1_073_741_824.0, "GiB"),
+    (&["TiB"], Dim::Data, 1_099_511_627_776.0, "TiB"),
     (
         &["s", "sec", "secs", "second", "seconds"],
         Dim::Time,
@@ -94,9 +95,19 @@ const UNITS: &[Unit] = &[
     (&["d", "day", "days"], Dim::Time, 86400.0, "d"),
 ];
 
+/// The unit for `word`. Data symbols match exactly, because the case of the final `B` tells bits from bytes: `Mb` and
+/// `kb` give no unit rather than a wrong one. Every other word, and `byte` or `bytes`, ignores case.
 fn find(word: &str) -> Option<&'static Unit> {
-    let word = word.to_lowercase();
-    UNITS.iter().find(|u| u.0.contains(&word.as_str()))
+    if let Some(unit) = UNITS.iter().find(|u| u.0.contains(&word)) {
+        return Some(unit);
+    }
+    let lower = word.to_lowercase();
+    if matches!(lower.as_str(), "byte" | "bytes") {
+        return find("B");
+    }
+    UNITS
+        .iter()
+        .find(|u| u.1 != Dim::Data && u.0.contains(&lower.as_str()))
 }
 
 fn to_kelvin(v: f64, label: &str) -> f64 {
