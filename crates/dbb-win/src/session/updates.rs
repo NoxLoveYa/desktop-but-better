@@ -18,6 +18,9 @@ use windows::Win32::{
 /// multithreaded apartment for the call and leaves it after; a thread that already is in a single-threaded apartment
 /// keeps it. Any failure (service disabled, access denied, any `HRESULT`) is an `Err` text; the caller counts it as
 /// "not pending".
+///
+/// There is **no timeout**: a stuck Windows Update service parks the call, and its thread with it. The caller keeps at
+/// most one call in flight: it does not start another while one has not returned.
 pub fn reboot_required() -> Result<bool, String> {
     // SAFETY: a plain call. `S_OK` and `S_FALSE` both add one apartment count that `CoUninitialize` gives back once;
     // `RPC_E_CHANGED_MODE` means the thread already has an apartment, which we leave alone.

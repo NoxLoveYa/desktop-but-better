@@ -420,24 +420,40 @@ dock width); a launcher grid holds 18 comfortably; Windows keeps Start pins and 
 - `reason` is `SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED`; `reason_updates` is
   `SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_MINOR_HOTFIX | SHTDN_REASON_FLAG_PLANNED` ("Operating System: Hot
   fix (Planned)") [V: system shutdown reason codes; a zero reason is logged as unplanned and can slow the shutdown].
-- The privilege is enabled on our own token right before the call (`OpenProcessToken`, `LookupPrivilegeValueW`,
-  `AdjustTokenPrivileges`) [V: "Changing Privileges in a Token"]. Ordinary users may enable `SE_SHUTDOWN_NAME` on the
+- The privilege is enabled on our own token right before the call (`OpenProcessToken` with `TOKEN_QUERY`,
+  `LookupPrivilegeValueW`, `AdjustTokenPrivileges`) and put back after it through the call's `PreviousState` (nothing
+  is put back when the privilege was already enabled) [V: "Changing Privileges in a Token"]. Ordinary users may enable `SE_SHUTDOWN_NAME` on the
   PC they are signed in to [V: InitiateShutdownW remarks]: no elevation, no admin helper, also for the update rows.
 - `InitiateShutdownW` returns `ERROR_SUCCESS` when Windows accepted the request; the shutdown is asynchronous and apps or
-  the system may still stop it [V]. `ERROR_SHUTDOWN_IN_PROGRESS` and `ERROR_SHUTDOWN_IS_SCHEDULED` are one `warn` line
-  each, nothing shown (the panel is already closed). No grace period, no message, no `SHUTDOWN_GRACE_OVERRIDE`.
-- The calls run on a short-lived worker after the panel closed; a failure is one `warn` line. The guard's end-session
-  path restores the taskbar as on any logoff (`shell-design.md` §3.4).
+  the system may still stop it [V]. `perform` returns `Result<(), PowerError>`
+  (`enum PowerError { OthersSignedIn, Scheduled, Other(String) }`, with `Display`): `ERROR_SHUTDOWN_IN_PROGRESS` is one
+  `warn` line and `Ok` (the shutdown is already on its way); `ERROR_SHUTDOWN_IS_SCHEDULED` is `Err(Scheduled)` (the
+  request was not made; one `warn` line, nothing shown, the panel is already closed); `ERROR_SHUTDOWN_USERS_LOGGED_ON`
+  (1191) is `Err(OthersSignedIn)`, see the next point. No grace period, no message, no `SHUTDOWN_GRACE_OVERRIDE`.
+- **Other users signed in.** The first attempt never forces. Restart and shut down (and the two update rows) without
+  `SHUTDOWN_FORCE_OTHERS` fail with `OthersSignedIn` when another user is signed in to the PC (fast user switching).
+  The launcher then reopens with an armed "... anyway" row for that action, with the text "Someone else is still signed
+  in to this PC." (`PowerError`'s `Display`); the second Enter acts, like every armed row. The "anyway" rows are
+  `PowerAction::{RestartAnyway, ShutDownAnyway, UpdateRestartAnyway, UpdateShutDownAnyway}`: own actions, not a flag on
+  `perform`, so each is its own row and a plain action can never force. Their flags are the plain action's plus
+  `SHUTDOWN_FORCE_OTHERS` [V: without it the call fails with `ERROR_SHUTDOWN_USERS_LOGGED_ON`; with it every session is
+  logged off]; `PowerAction::anyway()` gives the twin. They are never offered in a menu or search before the plain
+  action was refused.
+- The calls run on a short-lived worker after the panel closed; a failure is one `warn` line. **Sleep's call returns only
+  after the PC has resumed**, so its worker can be parked for hours. The guard's end-session path restores the taskbar
+  as on any logoff (`shell-design.md` §3.4).
 - **Confirmation rule:** search rows of sign out, restart, shut down, update and restart, update and shut down need
   Enter twice: the first arms the row (its text becomes "Press Enter again to shut down", "… to update and shut down",
   3 s), the second acts; any other key disarms. Lock and sleep act at once (harmless, reversible). The footer's power
   button opens a small menu level (Sleep; Update and restart, Update and shut down when pending; Restart, Shut down;
   then Sign out, Lock) where one pick acts: the menu is the confirmation.
 - **Account:** the footer shows a disc with the initials and the display name (`GetUserNameExW(NameDisplay)`, else
-  `GetUserNameW`) [V]; a click opens a menu level: Account settings (`ms-settings:yourinfo`), Lock, Sign out. No account
+  the local account's full name, `NetUserGetInfo` level 10 `usri10_full_name` for the `GetUserNameW` name, else
+  `GetUserNameW`) [V]. A local account has no `NameDisplay` (it returned nothing on the build PC), and its full name
+  may be empty too; then the user name shows. A click opens a menu level: Account settings (`ms-settings:yourinfo`), Lock, Sign out. No account
   picture in v1.
 - **Never in tests:** `session::perform` is not called by any test; only the pure flag and reason choice
-  (`session::shutdown_flags(action, fast_startup)`, `session::reason(action)`) is.
+  (`session::shutdown_flags(action, fast_startup)`, `session::reason(action)`) is, with the `PowerError` mapping.
 
 ### 7.1 Pending updates
 
@@ -445,7 +461,7 @@ dock width); a launcher grid holds 18 comfortably; Windows keeps Start pins and 
 |---|---|
 | What "pending" means | The Windows Update Agent's `ISystemInformation::get_RebootRequired` [V]: "a system restart is required to complete the installation or uninstallation of one or more updates". Object: `CoCreateInstance(CLSID_SystemInformation)` (`Microsoft.Update.SystemInfo`, in-process `wuapi.dll`, which asks the Windows Update service). No undocumented registry key and no Update Orchestrator call. |
 | What it may miss | Windows' own Start may show "Update and shut down" for updates that are downloaded and staged for install at shutdown but not yet installed, which `RebootRequired` may not count [U]. D15 compares ours with Windows' Start on the owner's PC over the next update cycle. If they differ, the rows stay as specified (a documented signal, never a guess) and a follow-up looks for another documented source. |
-| Rights and threads | A standard user can create the object and read the property [U: L7c live test as a standard user's process (dbb-shell is never elevated)]. The call is COM, blocking, made on a short-lived MTA worker (`dbb-launcher-wu`), never on the UI thread. Whether it starts the `wuauserv` service when it is stopped, and how long it takes, is [U]: the live test prints the service state before and after (`QueryServiceStatusEx`, read only) and the call's time. |
+| Rights and threads | A standard user can create the object and read the property [U: L7c live test as a standard user's process (dbb-shell is never elevated)]. The call is COM, blocking, made on a short-lived MTA worker (`dbb-launcher-wu`), never on the UI thread. `reboot_required` has no timeout: the caller keeps at most one call in flight (none while the last has not returned). Whether it starts the `wuauserv` service when it is stopped, and how long it takes, is [U]: the live test prints the service state before and after (`QueryServiceStatusEx`, read only) and the call's time. |
 | When it is asked | At a panel open, when the last answer is older than 10 minutes or there is none; the answer is cached with its time. Never on a timer, never while the panel is closed. A resume from sleep (`WM_POWERBROADCAST` `PBT_APMRESUMEAUTOMATIC`, already received by the app) drops the cache, so the next open asks again. An answer that arrives after the panel closed is kept for the next open. A failure (service disabled, `E_ACCESSDENIED`, any `HRESULT`) counts as "not pending" and is one `info` line per session. |
 | Showing | `updates_pending` is a fact of the session model (§10): true adds "Update and restart" and "Update and shut down" to the power menu (above Restart and Shut down, which stay) and to the searchable actions (synonyms "update", "install updates", "update and reboot"); a small accent dot sits on the footer's power glyph. False: neither exists. The rows appear in an open panel as soon as the answer arrives (no layout jump in the result list: the power menu is a separate level; a search for "update" gets its rows on the next keystroke). |
 | If nothing is pending at the call | The flag asks Windows to install "any updates" first [V]; with none, the result is a plain restart or full shutdown [U, harmless]. |
@@ -1012,12 +1028,15 @@ pub struct View {
 - **Inputs:** none beyond `windows`.
 - **Work:** §7 and §7.1. API:
   ```rust
-  pub enum PowerAction { Lock, Sleep, SignOut, Restart, ShutDown, UpdateRestart, UpdateShutDown }
+  pub enum PowerAction { Lock, Sleep, SignOut, Restart, ShutDown, UpdateRestart, UpdateShutDown,
+                         RestartAnyway, ShutDownAnyway, UpdateRestartAnyway, UpdateShutDownAnyway /* + SHUTDOWN_FORCE_OTHERS */ }
+  impl PowerAction { pub fn anyway(self) -> Option<PowerAction>; pub fn forces_others(self) -> bool; }
+  pub enum PowerError { OthersSignedIn, Scheduled, Other(String) }           // Display: the panel's text
   pub fn shutdown_flags(a: PowerAction, fast_startup: bool) -> Option<u32>;   // pure; None for Lock, Sleep, SignOut
   pub fn reason(a: PowerAction) -> u32;                                       // pure (§7 codes)
   pub fn fast_startup() -> bool;
   pub fn modern_standby() -> bool;
-  pub fn perform(a: PowerAction) -> Result<(), String>;                      // never in tests
+  pub fn perform(a: PowerAction) -> Result<(), PowerError>;                  // never in tests; Sleep returns after the resume
   pub fn user_display_name() -> Option<String>;
   pub fn updates::reboot_required() -> Result<bool, String>;                 // WUA; blocking; COM initialised by the caller's thread or here (MTA)
   ```
