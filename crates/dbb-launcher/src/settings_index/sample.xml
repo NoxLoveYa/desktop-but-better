@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PCSettings>
+  <SearchableContent ExcludeWithFeature="SettingsKeywordsCleanup">
+    <Filename>AAA_BatterySaver_UsagePage_AppsBreakdown-2</Filename>
+    <ApplicationInformation>
+      <FontFamily>Segoe Fluent Icons</FontFamily>
+    </ApplicationInformation>
+    <SettingIdentity>
+      <SettingPaths>
+        <Path>
+          <Node Type="Page">SettingsPagePowerAndBattery</Node>
+          <Node Type="Group">SettingsGroup_PowerAndBattery</Node>
+          <Node Type="Group">BatterySaver_UsagePage_AppsBreakdown</Node>
+        </Path>
+        </SettingPaths>
+    </SettingIdentity>
+    <SettingInformation>
+      <Description>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/BatterySaver_UsagePage_AppsBreakdown-2/Description}</Description>
+      <HighKeywords>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/BatterySaver_UsagePage_AppsBreakdown-2/HighKeywords}</HighKeywords>
+    </SettingInformation>
+  </SearchableContent>
+  <SearchableContent IncludeWithFeature="SettingsKeywordsCleanup">
+    <Filename>AAA_BatterySaver_UsagePage_AppsBreakdown</Filename>
+    <ApplicationInformation>
+      <FontFamily>Segoe Fluent Icons</FontFamily>
+    </ApplicationInformation>
+    <SettingIdentity>
+      <SettingPaths>
+        <Path>
+          <Node Type="Page">SettingsPagePowerAndBattery</Node>
+          <Node Type="Group">SettingsGroup_PowerAndBattery</Node>
+          <Node Type="Group">BatterySaver_UsagePage_AppsBreakdown</Node>
+        </Path>
+        </SettingPaths>
+    </SettingIdentity>
+    <SettingInformation>
+      <Description>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/BatterySaver_UsagePage_AppsBreakdown/Description}</Description>
+      <HighKeywords>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/BatterySaver_UsagePage_AppsBreakdown/HighKeywords}</HighKeywords>
+    </SettingInformation>
+  </SearchableContent>
+  <SearchableContent>
+    <Filename>AAA_CortanaSettingsPageGroupWindowsSearch_IndexerPerformance</Filename>
+    <ApplicationInformation>
+      <FontFamily>Settings Fluent Icons</FontFamily>
+      <FontFilePath>%WINDIR%\SystemResources\Windows.UI.SettingsAppThreshold\SystemSettings\Assets\Fonts\SettingsIcons.ttf</FontFilePath>
+    </ApplicationInformation>
+    <SettingIdentity>
+      <SettingPaths>
+        <Path>
+          <Node Type="Page">SettingsPageSearchIndex</Node>
+          <Node Type="Group">CortanaSettingsPageGroupWindowsSearch_IndexerPerformance</Node>
+        </Path>
+        <Path>
+          <Node Type="Page">SettingsPageRationalizedSearchSettings</Node>
+          <Node Type="Group">SettingsGroupSearch</Node>
+          <Node Type="Group">CortanaSettingsPageGroupWindowsSearch_IndexerPerformance</Node>
+        </Path>
+        </SettingPaths>
+    </SettingIdentity>
+    <SettingInformation>
+      <Description>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/CortanaSettingsPageGroupWindowsSearch_IndexerPerformance/Description}</Description>
+      <HighKeywords>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/CortanaSettingsPageGroupWindowsSearch_IndexerPerformance/HighKeywords}</HighKeywords>
+    </SettingInformation>
+  </SearchableContent>
+  <SearchableContent>
+    <Filename>Defender_AccountProtection</Filename>
+    <ApplicationInformation>
+      <DeepLink>AccountProtection</DeepLink>
+      <FontFamily>Segoe MDL2 Assets</FontFamily>
+    </ApplicationInformation>
+    <SettingIdentity>
+      <PageID>{6E6DDBCB-9C89-434B-A994-D5F22239523B}</PageID>
+      <HostID>{6E6DDBCB-9C89-434B-A994-D5F22239523B}</HostID>
+      <SettingsEnvironmentID>Defender_AccountProtection</SettingsEnvironmentID>
+    </SettingIdentity>
+    <SettingInformation>
+      <Description>@{Microsoft.SecHealthUI_8wekyb3d8bbwe?ms-resource://Microsoft.SecHealthUI/Resources/AccountTileMenuEntryAndTitle}</Description>
+      <HighKeywords>@{Microsoft.SecHealthUI_8wekyb3d8bbwe?ms-resource://Microsoft.SecHealthUI/Resources/AccountProtection_HighKeywords}</HighKeywords>
+    </SettingInformation>
+  </SearchableContent>
+  <SearchableContent>
+    <Filename>Classic_{1a4635ec-181d-45ae-b691-bc75bec02756}</Filename>
+    <ApplicationInformation>
+      <DeepLink>Microsoft.ActionCenter</DeepLink>
+      <Icon>%SystemRoot%\System32\ActionCenterCPL.dll,-1</Icon>
+    </ApplicationInformation>
+    <SettingIdentity>
+      <PageID>{BB64F8A7-BEE7-4E1A-AB8D-7D8273F7FDB6}</PageID>
+      <SettingID>{1a4635ec-181d-45ae-b691-bc75bec02756}</SettingID>
+      <HostID>{7E0522FC-1AC4-41CA-AFD0-3610417A9C41}</HostID>
+    </SettingIdentity>
+    <SettingInformation>
+      <Description>@shell32.dll,-24410</Description>
+      <Keywords>@shell32.dll,-25453</Keywords>
+    </SettingInformation>
+  </SearchableContent>
+  <SearchableContent>
+    <Filename>Classic_{030C20F0-E20B-417A-B7AD-CEC6EE955CD3}</Filename>
+    <ApplicationInformation>
+      <DeepLink>%windir%\system32\rundll32.exe shell32.dll,Control_RunDLL %windir%\system32\cscui.dll</DeepLink>
+      <Icon>%SystemRoot%\System32\SyncCenter.dll,-1000</Icon>
+    </ApplicationInformation>
+    <SettingIdentity>
+      <PageID>{9C73F5E5-7AE7-4E32-A8E8-8D23B85255BF}</PageID>
+      <SettingID>{030C20F0-E20B-417A-B7AD-CEC6EE955CD3}</SettingID>
+      <HostID>{12B1697E-D3A0-4DBC-B568-CCF64A3F934D}</HostID>
+      <Condition>shcond://v1#IsOfflineFilesEnabled;0</Condition>
+    </SettingIdentity>
+    <SettingInformation>
+      <Description>@shell32.dll,-24202</Description>
+      <Keywords>@@shell32.dll,-25070@shell32.dll,-25220</Keywords>
+    </SettingInformation>
+  </SearchableContent>
+  <SearchableContent IncludeWithFeature="SettingsKeywordsCleanup">
+    <Filename>AAA_BatterySaver_UsagePage_AppsBreakdown</Filename>
+    <ApplicationInformation>
+      <FontFamily>Segoe Fluent Icons</FontFamily>
+    </ApplicationInformation>
+    <SettingIdentity>
+      <SettingPaths>
+        <Path>
+          <PageID>SettingsPagePowerAndBattery</PageID>
+          <GroupID>BatterySaver_UsagePage_AppsBreakdown</GroupID>
+          <PolicyIds>batterysaver;batterysaver-settings;batterysaver-usagedetails;energyrecommendations;powersleep;presence;presence-onlookerdetection</PolicyIds>
+        </Path>
+        </SettingPaths>
+    </SettingIdentity>
+    <SettingInformation>
+      <Description>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/BatterySaver_UsagePage_AppsBreakdown/Description}</Description>
+      <HighKeywords>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/BatterySaver_UsagePage_AppsBreakdown/HighKeywords}</HighKeywords>
+    </SettingInformation>
+  </SearchableContent>
+  <SearchableContent>
+    <Filename>AAA_CortanaSettingsPageGroupWindowsSearch_IndexerPerformance</Filename>
+    <ApplicationInformation>
+      <FontFamily>Settings Fluent Icons</FontFamily>
+      <FontFilePath>%WINDIR%\SystemResources\Windows.UI.SettingsAppThreshold\SystemSettings\Assets\Fonts\SettingsIcons.ttf</FontFilePath>
+    </ApplicationInformation>
+    <SettingIdentity>
+      <SettingPaths>
+        <Path>
+          <PageID>SettingsPageRationalizedSearchSettings</PageID>
+          <GroupID>CortanaSettingsPageGroupWindowsSearch_IndexerPerformance</GroupID>
+          <PolicyIds>cortana-windowssearch;search</PolicyIds>
+        </Path>
+        <Path>
+          <PageID>SettingsPageSearchIndex</PageID>
+          <GroupID>CortanaSettingsPageGroupWindowsSearch_IndexerPerformance</GroupID>
+          <PolicyIds>cortana-windowssearch;search</PolicyIds>
+        </Path>
+        </SettingPaths>
+    </SettingIdentity>
+    <SettingInformation>
+      <Description>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/CortanaSettingsPageGroupWindowsSearch_IndexerPerformance/Description}</Description>
+      <HighKeywords>@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/CortanaSettingsPageGroupWindowsSearch_IndexerPerformance/HighKeywords}</HighKeywords>
+    </SettingInformation>
+  </SearchableContent>
+</PCSettings>
