@@ -32,6 +32,7 @@ mod preview;
 mod shared;
 mod slide;
 mod strip;
+mod tick;
 mod view;
 
 pub(crate) use shared::launch_done;
@@ -63,6 +64,8 @@ const PRESS: u64 = 1;
 const BOUNCE: u64 = 2;
 /// The sideways offset of a pinned icon from its place while icons are reordered (px).
 const SHIFT: u64 = 3;
+/// The run that holds the frame clock while a pinned icon is dragged (`Anim::Hold`; cancelled by `View::end_drag`).
+const DRAG: AnimId = AnimId(0x4452_4147_5F52_554E);
 /// The slide between monitors (W13): 0 at rest, 1 when the window is just below the monitor's bottom edge.
 const SLIDE: AnimId = AnimId(0x534C_4944_455F_5731);
 /// The slide of an auto-hiding dock (`dock.space = autohide`): 1 when hidden below the monitor's bottom edge, 0 when shown.

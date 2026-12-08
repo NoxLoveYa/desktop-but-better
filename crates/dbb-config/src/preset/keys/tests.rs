@@ -33,7 +33,7 @@ fn busy() -> Settings {
     s.dock.unpinned.push("y".into());
     s.dock.hover_effect = HoverEffect::Lift;
     s.top_bar.tray_expanded.set("\\\\.\\DISPLAY1", true);
-    s.motion.fps_ratio.set("\\\\.\\DISPLAY1", 0.5);
+    s.motion.fps_ratio.set("\\\\.\\DISPLAY1", 0.75);
     s
 }
 

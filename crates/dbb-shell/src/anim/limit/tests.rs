@@ -39,8 +39,6 @@ fn no_limit_draws_every_tick() {
     let t = ticks(279.0, 50);
     assert_eq!(drawn(&mut l, &t, P279).len(), 50);
     for (bad, hz) in [
-        (1.0, 279),
-        (1.5, 279),
         (0.0, 279),
         (-3.0, 279),
         (f32::NAN, 279),
@@ -53,6 +51,20 @@ fn no_limit_draws_every_tick() {
         assert!(l.is_off(), "{bad} {hz}");
         assert_eq!(drawn(&mut l, &t, P279).len(), 50, "{bad} {hz}");
     }
+}
+
+#[test]
+fn a_ratio_of_one_is_one_frame_per_refresh_not_no_limit() {
+    // On the monitor's own clock that is every tick; a ratio above 1 is 1.
+    for ratio in [1.0, 1.5] {
+        let mut l = limited(ratio, 279);
+        assert!(!l.is_off(), "{ratio}");
+        assert_eq!(drawn(&mut l, &ticks(279.0, 50), P279).len(), 50, "{ratio}");
+    }
+    // On a clock faster than the monitor (a 60 Hz monitor, a 279 Hz compositor) it is the monitor's rate.
+    let mut l = limited(1.0, 60);
+    let n = drawn(&mut l, &ticks(279.0, 2790), P279).len();
+    assert!((599..=601).contains(&n), "{n}");
 }
 
 #[test]
@@ -218,8 +230,8 @@ fn a_change_of_the_rate_keeps_the_plan() {
         .filter(|&(_, &x)| l.should_draw(x, P279, true))
         .map(|(i, _)| i + 6)
         .collect();
-    // Frame 4 was due at tick 6 under the old rate; from there the new interval (four ticks) applies.
-    assert_eq!(rest, [6, 10, 14, 18]);
+    // The credit kept (half a frame after tick 5) grows by a quarter a tick from tick 6: due at 7, then every fourth.
+    assert_eq!(rest, [7, 11, 15, 19]);
 }
 
 #[test]

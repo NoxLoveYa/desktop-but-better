@@ -20,9 +20,20 @@ fn a_file_without_the_key_gets_half_and_no_warning() {
 }
 
 #[test]
-fn the_default_is_written_as_the_star_object() {
+fn the_default_is_written_without_a_star_so_a_later_default_reaches_the_file() {
     let v = to_value(&Settings::default());
-    assert_eq!(v["motion"]["fps_ratio"], json!({"*": 0.5}));
+    assert_eq!(v["motion"]["fps_ratio"], json!({}));
+    let mut s = Settings::default();
+    s.motion.fps_ratio.default = 0.75;
+    assert_eq!(
+        to_value(&s)["motion"]["fps_ratio"],
+        json!({"*": 0.75}),
+        "a star that differs from the code default is kept"
+    );
+    // An empty object reads as the default.
+    let p = motion("{}");
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert_eq!(p.settings.motion.fps_ratio, FpsRatio::default());
 }
 
 #[test]
@@ -106,6 +117,6 @@ fn an_edit_is_one_changed_key_and_the_object_is_one_value() {
     apply_changes(&mut root, &old, &new, &[]);
     assert_eq!(
         Value::Object(root),
-        json!({"motion": {"fps_ratio": {"*": 0.5, "\\\\.\\DISPLAY1": 0.75}}})
+        json!({"motion": {"fps_ratio": {"\\\\.\\DISPLAY1": 0.75}}})
     );
 }

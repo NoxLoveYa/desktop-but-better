@@ -42,10 +42,13 @@ fn tray_expanded_value(t: &TrayExpanded) -> Value {
     Value::Object(m)
 }
 
-/// `motion.fps_ratio` as the file shows it: an object, `"*"` first (the default stays visible, so the file shows the key).
+/// `motion.fps_ratio` as the file shows it: an object, `"*"` first and only when it differs from the code's default (a
+/// star that repeated today's default would freeze it in the file, and a later change of the default would not reach it).
 fn fps_ratio_value(f: &FpsRatio) -> Value {
     let mut m = Obj::new();
-    m.insert(ALL_MONITORS.into(), float(f.default));
+    if f.default != FpsRatio::default().default {
+        m.insert(ALL_MONITORS.into(), float(f.default));
+    }
     for (device, ratio) in &f.monitors {
         m.insert(device.clone(), float(*ratio));
     }

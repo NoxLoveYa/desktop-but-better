@@ -75,7 +75,7 @@ pub fn ratio_of_percent(percent: f64) -> f32 {
 }
 
 /// The value next to the slider: `50 % · 140 fps of 279 Hz`. A display that does not report its rate is taken as 60 Hz,
-/// as the shell does: `50 % · 30 fps of 60 Hz (assumed)`.
+/// as the shell does: `50 % · 60 fps of 60 Hz (assumed)`.
 pub fn value_text(ratio: f32, refresh_hz: u32) -> String {
     let pct = percent(ratio);
     let hz = refresh_or_assumed(refresh_hz);

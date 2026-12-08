@@ -416,7 +416,7 @@ secondary monitor. That look covers Clear glass and Minimal applied, Undo, and o
   They are short and not ours to time.
 - **`motion.fps_ratio`** (the frame-rate limit per monitor, 2026-12-07) is a local key, in `LOCAL_KEYS`, and an object
   of device names, so `preset::tree` and the settings diff treat `motion.fps_ratio` as one leaf (as
-  `top_bar.tray_expanded`). It is not in the release defaults either; its default is half (`{"*": 0.5}`), which a file without the key gets (owner, 2026-12-08). It is not in the row table: Appearance > Motion
+  `top_bar.tray_expanded`). It is not in the release defaults either; its default is half (written as `{}`: the `"*"` appears only when it differs from the code default), which a file without the key gets (owner, 2026-12-08). It is not in the row table: Appearance > Motion
   draws the "Animation frame rate" card from the connected monitors.
 - **System accent read** through `UISettings::GetColorValue(UIColorType::Accent)` is untested here [U]. If it fails, the
   default is used and a warning is logged once.

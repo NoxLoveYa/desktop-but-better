@@ -78,6 +78,9 @@ pub enum Anim {
     /// The launch bounce: the value is the height of the hop, 0 to 1, and 0 at rest. `hops`: how many
     /// 0.8 s hops, or `None` to repeat until `cancel`.
     Bounce { hops: Option<u32> },
+    /// No motion: a run that holds the clock until `cancel`, so the frames of something that changes outside the
+    /// animator (a drag that follows the cursor) come from the clock and its frame limit. The value is 0.
+    Hold,
 }
 
 impl Anim {
@@ -142,6 +145,7 @@ enum Run {
         /// `motion.speed` when it started: the hop lasts `BOUNCE_HOP / speed`.
         speed: f32,
     },
+    Hold,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -295,6 +299,7 @@ impl<C: ClockControl> Animator<C> {
                     speed: self.speed,
                 }
             }
+            Anim::Hold => Run::Hold,
         };
         Some(run)
     }
@@ -315,7 +320,7 @@ impl<C: ClockControl> Animator<C> {
         let value = match run {
             Run::Tween { from, .. } => from,
             Run::Spring { spring, .. } => spring.value,
-            Run::Bounce { .. } => 0.0,
+            Run::Bounce { .. } | Run::Hold => 0.0,
         };
         let was_running = previous.is_some_and(|s| s.run.is_some());
         self.slots.insert(
@@ -414,7 +419,7 @@ fn end_value(run: &Run) -> f32 {
     match run {
         Run::Tween { to, .. } => *to,
         Run::Spring { spring, .. } => spring.target,
-        Run::Bounce { .. } => 0.0,
+        Run::Bounce { .. } | Run::Hold => 0.0,
     }
 }
 
@@ -453,6 +458,7 @@ fn advance(run: &mut Run, now: i64) -> (f32, bool) {
             let elapsed = ((now - start).max(0) as f64 / UNITS_PER_SECOND) as f32;
             bounce_height(elapsed * *speed, *hops)
         }
+        Run::Hold => (0.0, false),
     }
 }
 

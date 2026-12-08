@@ -1,16 +1,13 @@
 //! The dock's magnification against the frame limit at its default (`motion.fps_ratio` = half). The hover is the heaviest
 //! dock animation: every icon follows the cursor with a spring that `View::retarget` restarts on each mouse move, so a
-//! tick never finds the run over while the cursor moves. The dock needs a window, so this runs the same steps on the same
-//! pieces as `View::on_frame`: the animator advances on every tick, then the limit decides whether the tick draws.
+//! tick never finds the run over while the cursor moves. The dock needs a window, so this runs the real animator, limit
+//! and `draws` and nothing else.
 
 use dbb_config::{effective_ratio, FpsRatio};
 
-use super::slide_tests::Clock;
 use super::*;
 use crate::anim::{Anim, AnimId, Animator};
 
-/// The tick period of the owner's 279 Hz display (100 ns).
-const P279: i64 = 35_842;
 const ICONS: u64 = 6;
 const DEVICE: &str = r"\\.\DISPLAY1";
 
@@ -24,20 +21,11 @@ struct Dock<'a> {
 impl<'a> Dock<'a> {
     /// A dock on a display of `hz` with the default setting.
     fn new(clock: &'a Clock, hz: u32) -> Self {
-        let mut limit = FrameLimit::default();
-        limit.set(effective_ratio(FpsRatio::default().get(DEVICE), hz), hz);
+        let limit = limited(effective_ratio(FpsRatio::default().get(DEVICE), hz), hz);
         // Each icon has its scale at rest, as the dock's items do once they are laid out.
         let mut animator = Animator::new(clock);
         for i in 0..ICONS {
-            animator.start(
-                AnimId(i),
-                Anim::Spring {
-                    from: Some(1.0),
-                    to: 1.0,
-                    stiffness: crate::anim::curves::SPRING_STIFFNESS,
-                    damping_ratio: crate::anim::curves::SPRING_DAMPING_RATIO,
-                },
-            );
+            animator.start(AnimId(i), Anim::follow(1.0));
         }
         Self {
             animator,
@@ -55,11 +43,11 @@ impl<'a> Dock<'a> {
         }
     }
 
-    /// `View::on_frame`: the animator, then the limit. Returns whether the animation goes on.
+    /// `View::on_frame`: the animator, then `draws`. Returns whether the animation goes on.
     fn tick(&mut self, n: usize, period: i64) -> bool {
-        let now = (n as f64 * period as f64).round() as i64;
+        let now = at(n, period);
         let running = self.animator.on_frame(now);
-        if self.limit.should_draw(now, period, running) {
+        if draws(&mut self.limit, now, period, running, Phases::default()) {
             self.drawn.push(n);
         }
         running
@@ -81,7 +69,7 @@ fn a_moving_hover_on_279_hz_draws_about_140_frames_a_second_and_ends_at_rest() {
     }
     let during = dock.drawn.len();
     assert!(
-        (136..=142).contains(&during),
+        (139..=140).contains(&during),
         "{during} draws in {moving} ticks (an unlimited dock draws {moving})"
     );
     // The cursor leaves: every icon settles to rest, and the tick that ends the run draws (the clock parks with it).
@@ -103,7 +91,7 @@ fn a_moving_hover_on_279_hz_draws_about_140_frames_a_second_and_ends_at_rest() {
 fn the_first_frame_of_a_hover_after_a_rest_is_not_delayed() {
     let clock = Clock::default();
     let mut dock = Dock::new(&clock, 279);
-    // A long rest (the limit's plan is old), then the cursor enters: the very first tick draws.
+    // A long rest, then the cursor enters: the very first tick draws.
     let first = 5 * 279;
     dock.aim(1.0);
     assert!(dock.tick(first, P279));
@@ -119,16 +107,16 @@ fn the_first_frame_of_a_hover_after_a_rest_is_not_delayed() {
 }
 
 #[test]
-fn a_60_hz_display_is_not_limited_at_the_default() {
+fn a_60_hz_display_draws_once_per_refresh_at_the_default() {
     let clock = Clock::default();
     let mut dock = Dock::new(&clock, 60);
-    assert!(dock.limit.is_off(), "half of 60 is below the 60 fps floor");
+    assert!(!dock.limit.is_off(), "one frame per refresh, not unlimited");
     let period = 166_667;
     for n in 0..60 {
         dock.aim(2.0 + (n as f32 / 7.0).sin());
         dock.tick(n, period);
     }
-    assert_eq!(dock.drawn.len(), 60, "every tick draws");
+    assert_eq!(dock.drawn.len(), 60, "every tick of its own clock draws");
 }
 
 #[test]
@@ -140,10 +128,6 @@ fn a_144_hz_display_draws_72_frames_a_second() {
         dock.aim(2.0 + 2.0 * (n as f32 / 20.0).sin());
         dock.tick(n, period);
     }
-    // Half of 144 Hz is 72 fps, above the 60 fps floor.
-    assert!(
-        (70..=74).contains(&dock.drawn.len()),
-        "{}",
-        dock.drawn.len()
-    );
+    // Half of 144 Hz is 72 fps, above the 60 fps floor: every second tick.
+    assert_eq!(dock.drawn.len(), 72);
 }

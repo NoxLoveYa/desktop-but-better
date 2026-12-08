@@ -7,7 +7,7 @@ use windows::Win32::{
 };
 
 use super::shared::{launch_done, Drag, Label, Shared};
-use super::{anim_id, run_start, View, PRESS, SHIFT};
+use super::{anim_id, run_start, View, DRAG, PRESS, SHIFT};
 use crate::actions::reorder_app;
 use crate::anim::{Anim, Curve, PRESS_DURATION, REORDER_DURATION};
 use crate::apps::{
@@ -174,6 +174,9 @@ impl View {
             targets: vec![0.0; keys.len()],
             keys,
         });
+        // The dragged icon follows the cursor outside the animator: a run keeps the frame clock going, so the draws come
+        // from the clock and its frame limit, not from every mouse message (`on_mouse` draws only while nothing runs).
+        self.animator.start(DRAG, Anim::Hold);
         self.arm_escape(true);
     }
 
@@ -257,6 +260,8 @@ impl View {
             self.animator
                 .start(anim_id(items::key_hash(key), PRESS), Anim::press(false));
         }
+        // After the settling tweens started, so the clock is not given back and taken again.
+        self.animator.cancel(DRAG);
         new_pins
     }
 

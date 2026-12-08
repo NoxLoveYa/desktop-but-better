@@ -96,7 +96,7 @@ pub mod range {
     pub const DOCK_MAGNIFY_SPREAD: Num = Num::new(1.5, 4.0, 2.5);
     /// Speed of the dock and menu animations (`motion.speed`).
     pub const MOTION_SPEED: Num = Num::new(0.5, 2.0, 1.0);
-    /// Share of a monitor's refresh rate the animations may draw (`motion.fps_ratio`, per monitor); 1 is no limit, the default is half.
+    /// Share of a monitor's refresh rate the animations may draw (`motion.fps_ratio`, per monitor); 1 is one frame per refresh of that monitor, the default is half.
     pub const MOTION_FPS_RATIO: Num = Num::new(0.25, 1.0, 0.5);
 }
 

@@ -4,15 +4,26 @@
 use dbb_win::frame_clock::Frame as ClockFrame;
 
 use super::shared::Shared;
-use super::{anim_id, View, PRESS, SCALE, SHIFT};
+use super::tick::{self, Phases};
+use super::{anim_id, View, HIDE, PRESS, SCALE, SHIFT, SLIDE};
 use crate::bar::window::BarWindow;
 use crate::dock::items::Slot;
 use crate::monitors::MonitorDesc;
 
 impl View {
+    /// The state of the two slides after the animator advanced, for [`tick::draws`].
+    fn phases(&self) -> Phases {
+        Phases {
+            slide: self.slide.is_some(),
+            slide_running: self.animator.is_running(SLIDE),
+            hide: self.is_sliding(),
+            hide_running: self.animator.is_running(HIDE),
+        }
+    }
+
     /// One frame of the clock (the clock was acknowledged by `DockUi`): advance the animations and draw. A dock with a
-    /// frame-rate limit (`motion.fps_ratio`, [`View::limit`]) draws on some ticks only; the tick that ends the run always
-    /// draws (the clock parks with it).
+    /// frame-rate limit (`motion.fps_ratio`, [`View::limit`]) draws on some ticks only; the tick that ends the run
+    /// always draws (the clock parks with it), and so does one on which a slide changes phase ([`tick::draws`]).
     pub(super) fn on_frame(
         &mut self,
         sh: &mut Shared,
@@ -22,7 +33,8 @@ impl View {
     ) {
         let sliding = self.is_sliding();
         let running = self.animator.on_frame(frame.target);
-        if !self.limit.should_draw(frame.target, frame.period, running) {
+        let phases = self.phases();
+        if !tick::draws(&mut self.limit, frame.target, frame.period, running, phases) {
             // Not drawn, but the animation is on: the refraction keeps deferring its backdrop frames to the next draw
             // (below 20 fps the grace period would otherwise run out between two draws and they would present alone).
             bar.glass().set_animating(true);
