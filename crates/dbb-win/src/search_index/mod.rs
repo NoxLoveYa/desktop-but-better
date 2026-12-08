@@ -1,4 +1,4 @@
-//! The Windows Search index worker: file queries over OLE DB (start-launcher.md A4.2).
+//! The Windows Search index worker: file queries over OLE DB (start-launcher.md §4.2).
 //!
 //! One thread, `dbb-launcher-files` (MTA), started at the first [`Index::query`] and parked on a condvar. One query
 //! runs at a time. A new request replaces any waiting one (latest wins); each carries a generation, and a finished
@@ -8,7 +8,9 @@
 //! The OLE DB session (`ISearchManager` to the catalog's connection string, `IDataInitialize`, one session) opens at
 //! the first query after [`Index::release`] and stays until the next release. A failed query (the `WSearch` service
 //! stopped, the provider missing) drops the session and answers `Err`; the next query opens it again. One `info` line
-//! per session says why. No cancel call and no command timeout is relied on: a running query is left to finish.
+//! per session says why. No cancel call is relied on: a running query is left to finish. Each command asks the provider
+//! for a 2 s `DBPROP_COMMANDTIMEOUT` (optional: a provider that refuses it keeps working), and a query that takes
+//! longer than that is logged at `debug`.
 //!
 //! [`Index`] never blocks its owner: dropping it tells the thread to end, which it does after the query in flight.
 
@@ -44,35 +46,60 @@ trait Backend {
 }
 
 type Notify = Box<dyn Fn(u64, Result<Vec<FileHit>, String>) + Send>;
-type Launch = Box<dyn FnOnce(Arc<Mailbox>) + Send>;
+/// The worker's body, handed to a [`Spawn`].
+type Body = Box<dyn FnOnce() + Send>;
+/// Runs a body on a new thread; the real one is `spawn_thread`, tests may refuse.
+type Spawn = Box<dyn FnMut(Body) -> std::io::Result<()> + Send>;
+/// Starts the worker for the query of the given generation; false when no thread could be made.
+type Launch = Box<dyn FnMut(Arc<Mailbox>, u64) -> bool + Send>;
+/// What the worker thread takes when it starts: the callback and the backend maker. It stays in its slot until a
+/// thread has really started, so a refused spawn can be tried again.
+type Parts<B> = Arc<Mutex<Option<(Notify, Box<dyn FnOnce() -> B + Send>)>>>;
+
+fn spawn_thread(body: Body) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("dbb-launcher-files".into())
+        .spawn(body)
+        .map(drop)
+}
 
 /// Handle on the files worker.
 pub struct Index {
     mailbox: Arc<Mailbox>,
-    /// The thread spawner, taken by the first query.
+    /// The thread starter; dropped once a thread runs, kept while spawning fails so the next query tries again.
     launch: Mutex<Option<Launch>>,
 }
 
 impl Index {
     /// Makes the handle; no thread and no COM yet. `notify(generation, answer)` runs on the worker thread (the shell
-    /// posts a message to its window there).
+    /// posts a message to its window there); when the worker thread cannot be made it runs on the caller's thread
+    /// inside [`Index::query`] with an `Err`, so it must not call `query`.
     pub fn start(notify: impl Fn(u64, Result<Vec<FileHit>, String>) + Send + 'static) -> Self {
-        Self::with_backend(Box::new(notify), oledb::OleDb::new)
+        Self::with_backend(Box::new(notify), oledb::OleDb::new, Box::new(spawn_thread))
     }
 
     fn with_backend<B: Backend + 'static>(
         notify: Notify,
         make: impl FnOnce() -> B + Send + 'static,
+        mut spawn: Spawn,
     ) -> Self {
-        let launch: Launch = Box::new(move |mailbox| {
-            let spawned = std::thread::Builder::new()
-                .name("dbb-launcher-files".into())
-                .spawn(move || {
+        let parts: Parts<B> = Arc::new(Mutex::new(Some((notify, Box::new(make)))));
+        let launch: Launch = Box::new(move |mailbox, generation| {
+            let slot = Arc::clone(&parts);
+            let body: Body = Box::new(move || {
+                let taken = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some((notify, make)) = taken {
                     run(&mailbox, &notify, make());
-                });
-            if let Err(e) = spawned {
-                log::warn!("launcher files worker did not start: {e}");
+                }
+            });
+            let Err(e) = spawn(body) else {
+                return true;
+            };
+            log::warn!("launcher files worker did not start: {e}");
+            if let Some((notify, _)) = parts.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                notify(generation, Err(format!("file search did not start ({e})")));
             }
+            false
         });
         Self {
             mailbox: Arc::new(Mailbox::default()),
@@ -81,12 +108,20 @@ impl Index {
     }
 
     /// Asks for the files matching `sql` (built by `dbb_launcher::index_sql::build`). Replaces a query that has not
-    /// started yet; one that runs is left to finish. An older generation than one already sent is ignored.
+    /// started yet; one that runs is left to finish.
+    ///
+    /// Generations increase for the life of the process and never restart, not even per panel session (the caller
+    /// keeps one counter): a request older than one already sent is ignored, also after [`Index::release`], and the
+    /// caller drops an answer whose generation is not its latest. If the worker thread cannot be made, `notify` gets
+    /// `Err` for this generation and the next query tries again.
     pub fn query(&self, generation: u64, sql: String) {
         self.mailbox.post_query(generation, sql);
-        let launch = self.launch.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(launch) = launch {
-            launch(Arc::clone(&self.mailbox));
+        let mut launch = self.launch.lock().unwrap_or_else(|e| e.into_inner());
+        if launch
+            .as_mut()
+            .is_some_and(|start| start(Arc::clone(&self.mailbox), generation))
+        {
+            *launch = None;
         }
     }
 

@@ -17,7 +17,8 @@ pub(super) enum Work {
 #[derive(Default)]
 struct State {
     pending: Option<(u64, String)>,
-    /// The highest generation accepted since the last release; an older request is dropped.
+    /// The highest generation accepted for the life of the mailbox (a release keeps it: generations never restart, so
+    /// an answer of an old panel session can never pass for a new one); an older request is dropped.
     latest: u64,
     release: bool,
     stop: bool,
@@ -47,11 +48,11 @@ impl Mailbox {
         self.wake.notify_one();
     }
 
-    /// Cancels the waiting query (nobody wants its answer) and asks for the session to be dropped.
+    /// Cancels the waiting query (nobody wants its answer) and asks for the session to be dropped. The generation
+    /// floor stays.
     pub(super) fn post_release(&self) {
         let mut s = self.lock();
         s.pending = None;
-        s.latest = 0;
         s.release = true;
         self.wake.notify_one();
     }

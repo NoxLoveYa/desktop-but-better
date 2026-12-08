@@ -1,20 +1,30 @@
 //! The OLE DB session on the Windows Search provider (the documented route: "Querying the Index Programmatically").
 //! Everything here runs on the worker thread, in its multithreaded apartment.
 
+use std::time::{Duration, Instant};
+
 use windows::core::{Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Search::{
-    CSearchManager, ICommand, ICommandText, IDBCreateCommand, IDBCreateSession, IDBInitialize,
-    IDataInitialize, IRowset, ISearchManager, MSDAINITIALIZE,
+    CSearchManager, ICommand, ICommandProperties, ICommandText, IDBCreateCommand, IDBCreateSession,
+    IDBInitialize, IDataInitialize, IRowset, ISearchManager, DBPROP, DBPROPOPTIONS_OPTIONAL,
+    DBPROPSET, DBPROPSTATUS_OK, DBPROP_COMMANDTIMEOUT, MSDAINITIALIZE,
 };
+use windows::Win32::System::Variant::VARIANT;
 
 use super::{rows, Backend, FileHit};
 
 /// `DBGUID_DEFAULT`: the provider's own SQL dialect (the Windows Search SQL syntax).
 const DBGUID_DEFAULT: GUID = GUID::from_u128(0xc8b521fb_5cf3_11ce_ade5_00aa0044773d);
+
+/// `DBPROPSET_ROWSET`: the property set that holds `DBPROP_COMMANDTIMEOUT` (the `windows` crate does not export it).
+const DBPROPSET_ROWSET: GUID = GUID::from_u128(0xc8b522be_5cf3_11ce_ade5_00aa0044773d);
+
+/// The command timeout asked of the provider, and the length above which a query is logged as slow.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The most rows one query may return (the SQL carries `TOP 6`; this only bounds a bad string).
 const MAX_ROWS: usize = 32;
@@ -66,8 +76,17 @@ impl OleDb {
 
     fn run(&mut self, sql: &str) -> Result<Vec<FileHit>, String> {
         let session = self.session()?;
+        let started = Instant::now();
         // SAFETY: COM calls on the worker's apartment, on objects this thread made.
-        unsafe { execute(session, sql) }.map_err(|e| format!("file search failed: {e}"))
+        let answer = unsafe { execute(session, sql) };
+        if started.elapsed() > COMMAND_TIMEOUT {
+            log::debug!(
+                "launcher files: a query took {} ms (over the {} s command timeout)",
+                started.elapsed().as_millis(),
+                COMMAND_TIMEOUT.as_secs()
+            );
+        }
+        answer.map_err(|e| format!("file search failed: {e}"))
     }
 }
 
@@ -147,6 +166,38 @@ fn at(step: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("{step}: {e}")
 }
 
+/// Asks the provider to stop the command after [`COMMAND_TIMEOUT`] (`DBPROP_COMMANDTIMEOUT`, optional). A provider that
+/// refuses the property, or does not have it, keeps working: the outcome only goes to the `debug` log.
+///
+/// # Safety
+/// Must run in the COM apartment that made `command`.
+unsafe fn set_timeout(command: &ICommandText) {
+    let Ok(properties) = command.cast::<ICommandProperties>() else {
+        log::debug!("launcher files: the command has no ICommandProperties; no timeout set");
+        return;
+    };
+    let seconds = i32::try_from(COMMAND_TIMEOUT.as_secs()).unwrap_or(i32::MAX);
+    let mut timeout = DBPROP {
+        dwPropertyID: DBPROP_COMMANDTIMEOUT.0 as u32,
+        dwOptions: DBPROPOPTIONS_OPTIONAL.0 as u32,
+        vValue: VARIANT::from(seconds),
+        ..Default::default()
+    };
+    let set = DBPROPSET {
+        rgProperties: &mut timeout,
+        cProperties: 1,
+        guidPropertySet: DBPROPSET_ROWSET,
+    };
+    match properties.SetProperties(&[set]) {
+        Ok(()) if timeout.dwStatus == DBPROPSTATUS_OK.0 as u32 => {}
+        Ok(()) => log::debug!(
+            "launcher files: the provider did not take the command timeout (status {})",
+            timeout.dwStatus
+        ),
+        Err(e) => log::debug!("launcher files: the command timeout was refused: {e}"),
+    }
+}
+
 /// One command on the session: set the text, execute, read the rowset.
 ///
 /// # Safety
@@ -157,6 +208,7 @@ unsafe fn execute(session: &Session, sql: &str) -> windows::core::Result<Vec<Fil
         .CreateCommand(None::<&windows::core::IUnknown>, &ICommandText::IID)?
         .cast()?;
     text.SetCommandText(&DBGUID_DEFAULT, &HSTRING::from(sql))?;
+    set_timeout(&text);
     let command: ICommand = text.cast()?;
     let mut rowset = None;
     command.Execute(

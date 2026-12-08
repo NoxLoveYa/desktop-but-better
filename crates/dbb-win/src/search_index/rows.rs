@@ -12,9 +12,14 @@ use windows::Win32::System::Search::{
     DBMEMOWNER_PROVIDEROWNED, DBPARAMIO_NOTPARAM, DBPART_STATUS, DBPART_VALUE, DBSTATUS_S_OK,
     DBTYPE_BYREF, DBTYPE_FILETIME, DBTYPE_VARIANT, DBTYPE_WSTR, HACCESSOR,
 };
-use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BSTR, VT_TYPEMASK, VT_VARIANT};
+use windows::Win32::System::Variant::{
+    VARIANT, VT_ARRAY, VT_BSTR, VT_BYREF, VT_TYPEMASK, VT_VARIANT,
+};
 
 use super::FileHit;
+
+#[cfg(test)]
+mod tests;
 
 /// Rows fetched per `GetNextRows` call.
 const BATCH: usize = 8;
@@ -125,22 +130,44 @@ pub(super) unsafe fn read(rowset: &IRowset, limit: usize) -> windows::core::Resu
         if got == 0 {
             break;
         }
-        for &hrow in &hrows[..got.min(BATCH)] {
+        let rows = &hrows[..got.min(BATCH)];
+        // Released on every exit of this pass, including a failed `fetch`.
+        let _release = RowsGuard { rowset, rows };
+        for &hrow in rows {
             if hits.len() < limit {
                 hits.push(fetch(rowset, hrow, guard.handle)?);
             }
         }
-        rowset.ReleaseRows(
-            got,
-            hrows.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )?;
     }
     Ok(hits)
 }
 
+/// Releases a batch of row handles on every exit.
+struct RowsGuard<'a> {
+    rowset: &'a IRowset,
+    rows: &'a [usize],
+}
+
+impl Drop for RowsGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the handles came from `GetNextRows` on this rowset and are released once.
+        unsafe {
+            _ = self.rowset.ReleaseRows(
+                self.rows.len(),
+                self.rows.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+    }
+}
+
+/// Reads one row into a [`FileHit`].
+///
+/// # Safety
+/// Must run in the COM apartment that made `rowset`; `hrow` is a live row handle of `rowset` (not yet released) and
+/// `handle` an accessor of `rowset` made from [`bindings`].
 unsafe fn fetch(
     rowset: &IRowset,
     hrow: usize,
@@ -160,6 +187,9 @@ unsafe fn fetch(
 }
 
 /// A provider-owned NUL-terminated string (empty when null).
+///
+/// # Safety
+/// `p` is null, or points at a NUL-terminated UTF-16 string that stays valid for the call (the row is not released).
 unsafe fn text(p: *const u16, ok: bool) -> String {
     if !ok || p.is_null() {
         return String::new();
@@ -172,13 +202,17 @@ fn is_folder_word(word: &str) -> bool {
     word.eq_ignore_ascii_case("folder")
 }
 
-/// `System.Kind` as the provider hands it: a string, or an array of strings or of variants.
+/// `System.Kind` as the provider hands it: a string, or an array of strings or of variants. A by-reference array
+/// (`VT_ARRAY | VT_BYREF`) keeps a pointer to the array pointer, not the array pointer, so it counts as no folder.
+///
+/// # Safety
+/// `v` is an initialised VARIANT; when it holds an array, `parray` is null or a live SAFEARRAY of `v`'s element type.
 unsafe fn kind_is_folder(v: &VARIANT) -> bool {
     let vt = v.vt().0;
     if vt == VT_BSTR.0 {
         return BSTR::try_from(v).is_ok_and(|b| is_folder_word(&b.to_string()));
     }
-    if vt & VT_ARRAY.0 == 0 {
+    if vt & VT_ARRAY.0 == 0 || vt & VT_BYREF.0 != 0 {
         return false;
     }
     let psa = v.Anonymous.Anonymous.Anonymous.parray;
@@ -192,6 +226,11 @@ unsafe fn kind_is_folder(v: &VARIANT) -> bool {
     (lo..=hi).any(|i| array_item_is_folder(psa, i, element))
 }
 
+/// Whether element `index` of a one-dimensional array of `element`-typed items is the word "folder".
+///
+/// # Safety
+/// `psa` is a live SAFEARRAY whose elements are of the type `element` (`VT_BSTR` or `VT_VARIANT` are read; others
+/// count as no folder), and `index` lies inside its bounds.
 unsafe fn array_item_is_folder(psa: *const SAFEARRAY, index: i32, element: u16) -> bool {
     if element == VT_BSTR.0 {
         let mut raw: *const u16 = std::ptr::null();
