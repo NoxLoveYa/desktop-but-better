@@ -11,7 +11,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::ui::COUNTERS;
 use super::winmask::{mask_inputs, send_balanced};
-use crate::switcher::keys::MASK_VK;
 use crate::switcher::rules::Physical;
 
 /// The mask key, down and up (`docs/window-switching.md` 3.3): the app in front saw Alt go down and gets no Tab, so
@@ -19,7 +18,7 @@ use crate::switcher::rules::Physical;
 /// from the procedure itself, not after it: Alt's release may be the next event the system takes. `true`: both events
 /// were taken.
 pub fn send_mask_key() -> bool {
-    let inputs = mask_inputs(MASK_VK);
+    let inputs = mask_inputs();
     send_counted(&inputs) as usize == inputs.len()
 }
 

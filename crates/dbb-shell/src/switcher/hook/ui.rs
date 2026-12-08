@@ -91,8 +91,6 @@ pub(super) static LAUNCHER_PANEL: AtomicBool = AtomicBool::new(false);
 pub(super) static LAUNCHER_ACKED: AtomicU32 = AtomicU32::new(0);
 /// The newest open number the Win machine produced: a machine of a restarted thread numbers above it.
 pub(super) static LAST_OPEN: AtomicU32 = AtomicU32::new(0);
-/// A mask key was sent for the Win press the machine took last (the diagnostic line of an open reads it).
-static PRESS_MASKED: AtomicBool = AtomicBool::new(false);
 /// The hook thread's id while it runs (0 otherwise): where [`flush_typeahead`] posts.
 pub(super) static HOOK_TID: AtomicU32 = AtomicU32::new(0);
 
@@ -111,14 +109,6 @@ pub fn set_launcher_active(on: bool) {
     if LAUNCHER_ACTIVE.swap(on, Ordering::AcqRel) != on {
         super::post_thread(HOOK_TID.load(Ordering::Acquire), super::MSG_SYNC, 0);
     }
-}
-
-pub(super) fn set_press_masked(masked: bool) {
-    PRESS_MASKED.store(masked, Ordering::Release);
-}
-
-pub(super) fn press_masked() -> bool {
-    PRESS_MASKED.load(Ordering::Acquire)
 }
 
 pub(super) fn launcher_active() -> bool {

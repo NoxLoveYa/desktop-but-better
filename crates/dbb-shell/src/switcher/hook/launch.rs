@@ -22,8 +22,7 @@ use super::decide::Part;
 use super::keyio::{read_physical, send_counted, send_inputs};
 use super::replay::{Batch, Held};
 use super::ui::{
-    front_fullscreen, launcher_active, launcher_facts, launcher_in_fullscreen, press_masked,
-    set_press_masked, COUNTERS, LAST_OPEN,
+    front_fullscreen, launcher_active, launcher_facts, launcher_in_fullscreen, COUNTERS, LAST_OPEN,
 };
 use super::winmask::{self, WinKey};
 use super::winstate::{Stepped, TimerAct, WinState};
@@ -50,8 +49,6 @@ pub(super) fn with_state<R>(f: impl FnOnce(&mut WinState) -> R) -> Option<R> {
 /// A fresh machine for a thread that starts: its numbers continue above the last open any earlier thread produced.
 pub(super) fn reset() {
     with_state(|s| *s = WinState::new(LAST_OPEN.load(Ordering::Acquire)));
-    // Reads `DBB_WIN_MASK` and logs the strategy now, so the procedure never reads the environment.
-    winmask::strategy();
 }
 
 /// Runs the Win machine for one raw event and does what its verdict says (post, mask request, timer, mouse hook, replay).
@@ -79,20 +76,11 @@ pub(super) fn key_part(app: isize, vk: u32, scan: u32, flags: u32, time: u32) ->
     })
 }
 
-/// Sends what the strategy (`winmask`) wants for this Win event (`winmask::send_win_mask`). `true`: the real up was
-/// replaced (all three injected events were taken) and the caller swallows it. When the system takes less, or the
-/// launcher is not in charge any more at the up, nothing is swallowed and the real up passes: no Win key is left down.
+/// Sends what the mask wants for this Win event (`winmask::send_win_mask`). `true`: the real up was replaced (all three
+/// injected events were taken) and the caller swallows it. When the system takes less, or the launcher is not in charge
+/// any more at the up, nothing is swallowed and the real up passes: no Win key is left down.
 fn send_win_mask(key: WinKey, v: Verdict) -> bool {
-    let sent = winmask::send_win_mask(
-        winmask::strategy(),
-        key,
-        v,
-        press_masked(),
-        up_allowed,
-        send_counted,
-    );
-    set_press_masked(sent.press_masked);
-    sent.swallow
+    winmask::send_win_mask(key, v, up_allowed, send_counted)
 }
 
 /// The launcher may replace a Win up: it is still active (the machine saw the down, but the launcher may have been
@@ -100,9 +88,8 @@ fn send_win_mask(key: WinKey, v: Verdict) -> bool {
 fn up_allowed() -> bool {
     launcher_active() && (!front_fullscreen() || launcher_in_fullscreen())
 }
-/// What the verdict asks of the thread, in the order the spec gives: the mask key (before the post, so the UI's line of
-/// an open reads the final state), the post and its result, the timer, the mouse hook, the type-ahead. `event` is the
-/// raw key and `tick` its time. The machine never swallows a Win key; only a replaced Win up is swallowed, here.
+/// What the verdict asks of the thread, in the order the spec gives: the mask key, the post and its result, the timer,
+/// the mouse hook, the type-ahead. `key` is the raw key and `tick` its time. The machine never swallows a Win key; only a replaced Win up is swallowed, here.
 fn carry_out(app: isize, key: WinKey, tick: u32, st: Stepped) -> Part {
     let v = st.verdict;
     let replaced = send_win_mask(key, v);
@@ -124,7 +111,7 @@ fn carry_out(app: isize, key: WinKey, tick: u32, st: Stepped) -> Part {
     send_held(st.held, false);
     Part {
         swallow: v.swallow || replaced,
-        mask: false, // sent above, with the strategy's key
+        mask: false, // sent above
     }
 }
 

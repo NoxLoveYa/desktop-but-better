@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use dbb_launcher::winkey::{Cmd, Trigger};
+use dbb_launcher::winkey::Cmd;
 use dbb_win::backdrop::Rect;
 
 use super::switch::now_tick;
@@ -107,12 +107,8 @@ impl App {
     /// up on one the UI does not take) and toggles the panel on the cursor's monitor; a `Close` closes it.
     pub(super) fn on_launcher(&mut self, wparam: usize, lparam: isize) {
         let (cmd, tick) = hook::decode_launcher(wparam, lparam);
-        if let Cmd::Open { seq, trigger } = cmd {
+        if let Cmd::Open { seq, .. } = cmd {
             hook::ack_launcher(seq);
-            if trigger == Trigger::WinKey {
-                // The A/B diagnostic of the Win mask strategy (`docs/start-launcher.md` 2.1).
-                log::info!("{}", hook::win_open_line(seq));
-            }
         }
         let open = self.launcher.is_open();
         match plan_command(cmd, self.quitting, self.launcher_keys_wanted(), open) {
