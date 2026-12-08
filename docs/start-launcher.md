@@ -446,7 +446,7 @@ In v1 (decision 7). Control Panel items are shell items like the apps folder's, 
   bytes by `dbb_win::recent` (reparse points and directories are not listed; each file is read through a 64 KB + 1 byte
   limit and dropped when longer, so a file that grew since the listing costs 64 KB at most) and parsed in the shell by the existing pure reader `actions::lnk::parse` (it reads target
   path and arguments with no COM and no access to the target; it stays where it is). The name is the link's file name without `.lnk`. Five are shown with the
-  folder and "2 h ago". Targets are **not** checked for existence (a network path could hang); a click on a gone
+  folder only in v1 (no "2 h ago": `Doc` carries the modified time, the row does not show it). Targets are **not** checked for existence (a network path could hang); a click on a gone
   target shows Windows' own error.
 - **When:** read on a worker every time the panel opens; the panel shows the last list at once and swaps in the new one
   (cost: one directory listing and 12 small file reads).
@@ -502,8 +502,11 @@ dock width); a launcher grid holds 18 comfortably; Windows keeps Start pins and 
   (1191) is `Err(OthersSignedIn)`, see the next point. No grace period, no message, no `SHUTDOWN_GRACE_OVERRIDE`.
 - **Other users signed in.** The first attempt never forces. Restart and shut down (and the two update rows) without
   `SHUTDOWN_FORCE_OTHERS` fail with `OthersSignedIn` when another user is signed in to the PC (fast user switching).
-  The launcher then reopens with an armed "... anyway" row for that action, with the text "Someone else is still signed
-  in to this PC." (`PowerError`'s `Display`); the second Enter acts, like every armed row. The "anyway" rows are
+  The launcher then reopens with the "... anyway" row for that action selected, with the text "Someone else is still
+  signed in to this PC." (`PowerError`'s `Display`), but **not armed**: forcing signs the other users out and their
+  unsaved work is lost, so it takes two fresh actions of the user. One Enter or click arms the row, a second one after
+  the confirm delay (§8.3) forces; an Enter that was already on its way as the panel opened can never do both. The
+  "anyway" rows are
   `PowerAction::{RestartAnyway, ShutDownAnyway, UpdateRestartAnyway, UpdateShutDownAnyway}`: own actions, not a flag on
   `perform`, so each is its own row and a plain action can never force. Their flags are the plain action's plus
   `SHUTDOWN_FORCE_OTHERS` [V: without it the call fails with `ERROR_SHUTDOWN_USERS_LOGGED_ON`; with it every session is
@@ -674,8 +677,19 @@ Decisions on the selection (L4, `dbb_launcher::nav`):
 - **Home / End** move the caret in a query: a selected row stays put. With an empty query they go to the first / last
   tile, row or footer item of the area the selection is in.
 - **Any key ends an arming** (Enter excepted), whether or not the selection moved; only a mouse hover on the same row
-  keeps it. The armed row is held by its key, not its index: rows arriving above it (§8.5) leave the arming and the
-  selection on the same row (`Nav::rows_changed`), and a second Enter acts only on the row with the armed key.
+  keeps it. Modifiers alone (Shift, Ctrl, Alt), a repeated Enter and a repeated Esc (auto-repeat) do not disarm, and a
+  typed control character (the `WM_CHAR` after Enter or Tab) is not text and does not either. The armed row is held by
+  its key, not its index: rows arriving above it (§8.5) leave the arming and the selection on the same row
+  (`Nav::rows_changed`), and a second Enter acts only on the row with the armed key.
+- **Confirm delay:** a second Enter or click on an armed row acts only `min(max(600 ms, double-click time + 100 ms),
+  2 s)` after the arming (the cap keeps it inside the 3 s arming window, whatever the user's double-click time), so a
+  double-click only arms. The shell passes the user's double-click time (`GetDoubleClickTime()`). The "... anyway" row
+  after a refusal is not armed at reopen (§7): its first Enter or click arms it, its second one forces.
+- **A mouse move onto another item** (the selection moves) ends the "ignore the next Enter" of a vanished armed row,
+  like any key.
+- **The armed row disappears** (a late change such as `updates_pending` turning false): the selection moves to the top
+  hit (row 0 with an empty query) and the next Enter is ignored, so it cannot act on whatever took the row's place.
+- **A repeated Esc** is ignored: a held Esc clears the query but does not close the panel.
 - At most 18 pinned tiles count for the grid and the selection.
 
 Opening an item: `allow_foreground()` on the UI thread, the panel closes with `gives_foreground() == true`, then the
@@ -1340,7 +1354,7 @@ pub struct View {
 
 #### L14 session model (M to L, about 650 lines)
 
-- **Owns:** `crates/dbb-launcher/src/session/**` (`mod.rs`, `menu.rs`, `tests/…`).
+- **Owns:** `crates/dbb-launcher/src/session/**`.
 - **Inputs:** L0 types; L2 `fold`, `rank::rank`, `results::sections`, `actions`, `Usage`; L3 `calc::evaluate`; L4
   `Field`, `Nav`; L5 `index_sql::build`.
 - **Work:** the panel's whole behaviour without a window: the query (field), instant results on every change
@@ -1348,32 +1362,62 @@ pub struct View {
   generation; stale answers dropped), selection and arming (nav), the menu levels (context menu per kind, power menu
   with the update rows only when `updates_pending`, account menu), and `View` for painting. API:
   ```rust
+  pub const CALC_KEY: &str = "calc";                 // the calculator row's key
+  pub const FILES_DEBOUNCE_MS: u64 = 100;            // typing pause before the files request
+  pub const FILES_ANSWER_TIMEOUT_MS: u64 = 5_000;    // safety net: no answer, stop waiting
+  pub const CLICK_CONFIRM_MS: u64 = 600;             // a second click or Enter on an armed row acts after this
+                                                     // (longer when the double-click time + 100 ms is more, 2 s at most)
+
   pub struct Session { .. }
-  pub struct Outcome { pub redraw: bool, pub close: bool, pub intents: Vec<Intent>, pub timer_ms: Option<u32> }
-  pub enum EditKey { .. } // from L4
+  pub enum Refusal { OthersSignedIn }                // why the system refused a power action (L7c's error)
+  pub enum Timer { Keep, Start(u32), Stop }          // one-shot: the shell kills its timer on WM_TIMER, calls
+                                                     // `timer`, then applies the new value
+  pub struct Outcome { pub redraw: bool, pub close: bool, pub intents: Vec<Intent>, pub timer_ms: Timer,
+                       pub forced_power: Option<Power> /* second Enter on an "... anyway" row; never in intents */ }
   impl Session {
       pub fn new(catalog: Arc<Catalog>, pins: Vec<Tile>, recent: Vec<Doc>, user: String, facts: Facts) -> Self;
-      pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome;      // keeps query and, when possible, the selection
-      pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome;
+      // The panel reopens after a refused power action: the "... anyway" row selected, NOT armed (empty query
+      // only); no timer. One Enter or click arms it, a second one after the confirm delay forces. Actions that
+      // cannot be refused: unchanged session, empty outcome.
+      pub fn with_refusal(self, power: Power, refusal: Refusal, now_ms: u64) -> (Self, Outcome);
+      pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome;      // keeps query and, when possible, the selection; closes a menu
+      pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome;            // closes a menu
       pub fn set_recent(&mut self, r: Vec<Doc>) -> Outcome;
-      pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome;   // older generation: ignored
-      pub fn set_facts(&mut self, f: Facts) -> Outcome;
+      pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome;   // other generation: ignored; the
+                                                      // worker always answers, even with an empty list
+      pub fn set_facts(&mut self, f: Facts) -> Outcome;               // closes a menu; file_search turned on during a query asks for files
+                                                      // (the one call without a clock that may return Timer::Start)
       pub fn set_usage(&mut self, u: &Usage);
-      pub fn text(&mut self, decomposed: &str, raw: &str) -> Outcome; // typed or pasted text
-      pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, now_ms: u64) -> Outcome;
+      pub fn set_dock_keys(&mut self, keys: Vec<String>);             // catalog keys on the dock, for the menu's dock row
+      pub fn set_viewport(&mut self, work: RectI, dpi: u32);          // page keys and scroll-into-view
+      pub fn set_double_click_ms(&mut self, ms: u32);                 // GetDoubleClickTime(); default 500
+      // Typed (one character) or pasted text. `decompose` is nls::decompose of one character; the session calls
+      // it once per distinct character of the query and folds from the results.
+      pub fn text(&mut self, raw: &str, decompose: &dyn Fn(char) -> String, now_ms: u64) -> Outcome;
+      // `repeat` is bit 30 of WM_KEYDOWN's lParam; a repeated Enter or Esc is ignored (no arming, no acting, no
+      // close). A typed control character in `text` is ignored.
+      pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, repeat: bool, now_ms: u64) -> Outcome;
       pub fn hover(&mut self, f: Option<Focus>) -> Outcome;
-      pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome;
+      pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome;   // a power row arms; a second click acts after CLICK_CONFIRM_MS
+      pub fn scroll(&mut self, rows: i32) -> Outcome;                 // the wheel; positive: down
+      pub fn menu_hover(&mut self, item: Option<usize>) -> Outcome;
+      pub fn menu_click(&mut self, item: usize) -> Outcome;
       pub fn move_pin(&mut self, from: usize, to: usize) -> Outcome;
-      pub fn timer(&mut self, now_ms: u64) -> Outcome;              // files debounce, arming timeout
+      pub fn timer(&mut self, now_ms: u64) -> Outcome;                // files debounce, files safety net, arming timeout
       pub fn view(&self) -> &View;
   }
   ```
-  The query's folded form needs `nls::decompose`, which is not pure: the caller passes both the decomposed and the raw
-  text.
+  The query's folded form needs `nls::decompose`, which is not pure: the caller passes its per-character form in
+  `text` (a paste needs no alignment of two strings). Every call that takes a clock restates the timer (`Start` or
+  `Stop`); the others leave it (`Keep`). A files request that gets no answer within `FILES_ANSWER_TIMEOUT_MS` stops
+  the Files section's wait (the timer drives it); a late answer to that request still counts. `set_files` (an accepted
+  answer) restates the timer too, so no wake comes 5 s later. The caller must pass `repeat` from bit 30 of
+  `WM_KEYDOWN`'s `lParam`: the popup host's key event must carry it (L15 owns that change in `popup/`), and the shell
+  calls `set_double_click_ms(GetDoubleClickTime())` when it opens a session.
 - **Check:** scenario tests over a fixed catalog: typing "note" puts Notepad as top hit; "device m" finds the Control
   Panel item Device Manager by name, and "manager" finds it by its canonical-name keyword; "2+3*4" shows the calculator row first and Enter gives
   `Copy`; "restart" Enter arms, a second Enter gives `Power(Restart)` and `close`; "update" shows no update row with
-  `updates_pending` false and both with true; Esc clears, Esc closes; Tab reaches the three footer items; the power
+  `updates_pending` false and both with true; a held (repeated) Enter never arms, acts or forces; a double-click on a power row only arms; the "anyway" row shows only with an empty query; Esc clears, Esc closes; Tab reaches the three footer items; the power
   menu lists the update rows only when pending; a files answer of an old generation changes nothing (the session's
   generation counter lives for the process and is never reset when the panel closes and opens again, so an answer
   that arrives in a later panel session is old too); `Picked` is emitted
