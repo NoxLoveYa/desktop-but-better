@@ -60,13 +60,20 @@ impl Session {
     pub(super) fn query_changed(&mut self) {
         self.rank_query();
         self.files.reset();
-        if self.facts.file_search {
-            let words: Vec<&str> = self.field.text().split_whitespace().collect();
-            if let Some(sql) = index_sql::build(&words, MAX_FILES as u32) {
-                self.files.schedule(sql, self.now_ms);
-            }
-        }
+        self.schedule_files();
         self.rebuild(true);
+    }
+
+    /// Asks for the files of the current text, due `FILES_DEBOUNCE_MS` after the last clock (file search on and the
+    /// text has a word the index can search).
+    pub(super) fn schedule_files(&mut self) {
+        if !self.facts.file_search {
+            return;
+        }
+        let words: Vec<&str> = self.field.text().split_whitespace().collect();
+        if let Some(sql) = index_sql::build(&words, MAX_FILES as u32) {
+            self.files.schedule(sql, self.now_ms);
+        }
     }
 
     /// Builds the rows again. `reset`: the query changed, the selection goes to its initial place and the list to its
@@ -101,8 +108,10 @@ impl Session {
     }
 
     fn build_rows(&self) -> Vec<Row> {
-        let mut rows: Vec<Row> = self.refusal.iter().map(|r| r.row()).collect();
+        let mut rows = Vec::new();
         if self.field.is_empty() {
+            // The refusal row only shows with nothing typed: with a query it would be the default selection.
+            rows.extend(self.refusal.iter().map(|r| r.row()));
             rows.extend(self.recent_rows());
         } else {
             let calc = self.answer.as_ref().map(calc_row);
@@ -138,10 +147,9 @@ impl Session {
         if self.field.is_empty() {
             return self.pins.is_empty().then_some(Hint::NoPins);
         }
-        let own = self.rows.len() - usize::from(self.refusal.is_some());
         if !self.facts.apps_loaded {
             Some(Hint::LoadingApps)
-        } else if own == 0 && !self.files.waiting() {
+        } else if self.rows.is_empty() && !self.files.waiting() {
             Some(Hint::NoResults)
         } else {
             None

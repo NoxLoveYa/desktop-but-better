@@ -3,10 +3,10 @@
 use crate::field::EditKey;
 use crate::intent::Intent;
 use crate::layout;
-use crate::nav::{EscResult, Move};
+use crate::nav::{EscResult, Move, ARM_MS};
 use crate::view::Focus;
 
-use super::{Outcome, Session};
+use super::{Outcome, Session, CLICK_CONFIRM_MS};
 
 pub(super) const VK_BACK: u32 = 0x08;
 pub(super) const VK_TAB: u32 = 0x09;
@@ -33,31 +33,37 @@ fn is_modifier(vk: u32) -> bool {
 }
 
 impl Session {
-    /// Typed or pasted text: `raw` as the user wrote it and `decomposed` as `nls::decompose` made it. More than one
-    /// character counts as a paste (line breaks become spaces, 256 characters at most); one character is typed.
+    /// Typed or pasted text, `raw` as the user wrote it. `decompose` is `nls::decompose` of one character (called at
+    /// most once per distinct character of the query; the query folds from the characters' decompositions). More than
+    /// one character counts as a paste (line breaks become spaces, 256 characters at most); one character is typed.
     /// The selection goes to the top hit, and the files request is due `FILES_DEBOUNCE_MS` after `now_ms`.
-    pub fn text(&mut self, decomposed: &str, raw: &str, now_ms: u64) -> Outcome {
+    pub fn text(&mut self, raw: &str, decompose: &dyn Fn(char) -> String, now_ms: u64) -> Outcome {
         self.run(|s, _| {
             s.at(now_ms);
             s.nav.disarm();
             s.close_menu();
-            s.decomp.learn(raw, decomposed);
             let before = s.field.text().to_owned();
             if raw.chars().nth(1).is_some() {
                 s.field.paste(raw);
             } else {
                 s.field.insert(raw);
             }
+            s.decomp.learn(s.field.text(), decompose);
             if s.field.text() != before {
                 s.query_changed();
             }
         })
     }
 
-    /// A key down. `vk` is the Windows virtual-key code. Ctrl+V is the shell's (it reads the clipboard on a worker
-    /// and calls [`Session::text`]); every other key of §8.3 is handled here.
-    pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, now_ms: u64) -> Outcome {
+    /// A key down. `vk` is the Windows virtual-key code; `repeat` is bit 30 of `WM_KEYDOWN`'s `lParam` (the key was
+    /// already down). A repeated Enter is ignored entirely: holding it never arms, acts or forces. Ctrl+V is the
+    /// shell's (it reads the clipboard on a worker and calls [`Session::text`]); every other key of §8.3 is handled
+    /// here.
+    pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, repeat: bool, now_ms: u64) -> Outcome {
         self.run(|s, o| {
+            if repeat && vk == VK_RETURN {
+                return;
+            }
             s.at(now_ms);
             if is_modifier(vk) {
                 return;
@@ -102,7 +108,7 @@ impl Session {
             VK_DELETE => self.edit(EditKey::Delete { word: ctrl }),
             VK_A if ctrl => self.field.select_all(),
             VK_C if ctrl => self.copy_selection(o),
-            VK_X if ctrl => {
+            VK_X if ctrl && !self.field.selected().is_empty() => {
                 self.copy_selection(o);
                 self.edit(EditKey::Backspace { word: false });
             }
@@ -160,18 +166,22 @@ impl Session {
 
     /// The mouse moved onto `f` (`layout::hit`): the selection follows. The field and nothing do not move it.
     pub fn hover(&mut self, f: Option<Focus>) -> Outcome {
-        self.run(|s, _| {
-            let Some(f) = f.filter(|f| *f != Focus::Field && s.exists(*f)) else {
-                return;
-            };
-            if s.view.menu.is_none() {
-                s.nav.select(f);
-            }
-        })
+        let moves = f.is_some_and(|f| {
+            f != Focus::Field
+                && self.exists(f)
+                && self.view.menu.is_none()
+                && self.view.focus != Some(f)
+        });
+        match f {
+            // The mouse moves all the time: a move that changes nothing returns before `run` copies the view.
+            Some(f) if moves => self.run(|s, _| s.nav.select(f)),
+            _ => Outcome::default(),
+        }
     }
 
-    /// A mouse click on `f`. Left opens it (a power row arms first, like Enter), right opens its menu. A click with a
-    /// menu open closes the menu and does nothing else.
+    /// A mouse click on `f`. Left opens it (a power row arms first, like Enter; a second click acts only
+    /// `CLICK_CONFIRM_MS` after the arming, so a double-click only arms), right opens its menu. A click with a menu
+    /// open closes the menu and does nothing else.
     pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome {
         self.run(|s, o| {
             s.at(now_ms);
@@ -181,10 +191,21 @@ impl Session {
             s.nav.select(f);
             if right {
                 s.open_menu(f);
-            } else if f != Focus::Field {
+            } else if f != Focus::Field && !s.confirms_too_soon(f, now_ms) {
                 s.activate(now_ms, o);
             }
         })
+    }
+
+    /// Whether a click on `f` would be the second click of a double-click on the armed row: it came less than
+    /// `CLICK_CONFIRM_MS` after the arming.
+    fn confirms_too_soon(&self, f: Focus, now_ms: u64) -> bool {
+        let Focus::Row(i) = f else {
+            return false;
+        };
+        let armed_at = self.arm_until.map(|until| until.saturating_sub(ARM_MS));
+        self.nav.armed_row(&self.rows) == Some(i)
+            && armed_at.is_some_and(|at| now_ms < at.saturating_add(CLICK_CONFIRM_MS))
     }
 
     /// The wheel: scrolls the rows by `rows` (positive: down). The selection stays.

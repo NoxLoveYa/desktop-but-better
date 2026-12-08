@@ -4,10 +4,6 @@ use crate::view::Hint;
 
 const SOMEONE: &str = "Someone else is still signed in to this PC.";
 
-fn row_of<'a>(v: &'a View, key: &str) -> &'a crate::view::Row {
-    v.rows.iter().find(|r| r.key == key).expect("row")
-}
-
 #[test]
 fn restart_arms_then_the_second_enter_acts_and_closes() {
     let mut s = session_with(
@@ -23,7 +19,7 @@ fn restart_arms_then_the_second_enter_acts_and_closes() {
     assert!(o.intents.is_empty() && !o.close && o.redraw);
     assert_eq!(
         o.timer_ms,
-        Some(ARM_MS as u32),
+        Timer::Start(ARM_MS as u32),
         "the arming timeout is asked for"
     );
     let armed = &s.view().rows[0];
@@ -46,7 +42,7 @@ fn lock_acts_at_once() {
 
 #[test]
 fn any_other_key_and_the_clock_disarm() {
-    let mut s = session();
+    let mut s = session_without_files();
     type_text(&mut s, "restart");
     press_at(&mut s, VK_RETURN, T0);
     press_at(&mut s, VK_LEFT, T0 + 10);
@@ -57,8 +53,117 @@ fn any_other_key_and_the_clock_disarm() {
     );
     let o = s.timer(T0 + 20 + ARM_MS);
     assert!(o.redraw && !s.view().rows[0].armed);
-    assert_eq!(o.timer_ms, None);
+    assert_eq!(o.timer_ms, Timer::Stop);
     assert!(press_at(&mut s, VK_RETURN, T0 + 4_000).intents.is_empty());
+}
+
+#[test]
+fn an_armed_row_keeps_a_timer_until_it_times_out() {
+    let mut s = session_without_files();
+    type_text(&mut s, "restart");
+    press_at(&mut s, VK_RETURN, T0);
+    let o = s.timer(T0 + 1_000);
+    assert_eq!(o.timer_ms, Timer::Start(2_000));
+    assert!(s.view().rows[0].armed && !o.redraw);
+    let o = s.timer(T0 + ARM_MS - 1);
+    assert_eq!(o.timer_ms, Timer::Start(1));
+    assert_eq!(s.timer(T0 + ARM_MS).timer_ms, Timer::Stop);
+}
+
+#[test]
+fn a_held_enter_never_arms_acts_or_forces() {
+    let power_rows = [
+        ("restart", Power::Restart),
+        ("shut down", Power::ShutDown),
+        ("update and restart", Power::UpdateRestart),
+        ("update and shut", Power::UpdateShutDown),
+    ];
+    for (query, power) in power_rows {
+        let mut s = session_with(
+            base_entries(),
+            Facts {
+                updates_pending: true,
+                ..facts()
+            },
+        );
+        type_text(&mut s, query);
+        let o = press_at(&mut s, VK_RETURN, T0);
+        assert!(
+            o.intents.is_empty() && !o.close,
+            "{query}: the first Enter arms"
+        );
+        for t in [50, 100, 700] {
+            let o = repeat_at(&mut s, VK_RETURN, T0 + t);
+            assert!(
+                o.intents.is_empty() && o.forced_power.is_none() && !o.close,
+                "{query}: a held Enter at +{t} ms"
+            );
+            assert_eq!(o.timer_ms, Timer::Keep);
+        }
+        assert!(s.view().rows[0].armed, "{query}: still armed");
+        let o = press_at(&mut s, VK_RETURN, T0 + 800);
+        assert_eq!(
+            o.intents,
+            vec![power_intent(power)],
+            "{query}: a fresh Enter acts"
+        );
+    }
+}
+
+#[test]
+fn a_held_enter_does_not_arm_a_fresh_power_row() {
+    let mut s = session();
+    type_text(&mut s, "restart");
+    let o = repeat_at(&mut s, VK_RETURN, T0);
+    assert!(o.intents.is_empty() && !o.redraw && !s.view().rows[0].armed);
+    assert!(press_at(&mut s, VK_RETURN, T0 + 1).intents.is_empty());
+    assert!(s.view().rows[0].armed, "a fresh Enter arms");
+}
+
+#[test]
+fn a_held_enter_on_the_anyway_row_does_not_force() {
+    let (mut s, _) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
+    let o = repeat_at(&mut s, VK_RETURN, T0 + 700);
+    assert!(o.intents.is_empty() && o.forced_power.is_none() && !o.close);
+    let o = press_at(&mut s, VK_RETURN, T0 + 800);
+    assert_eq!(o.forced_power, Some(Power::Restart), "a fresh Enter forces");
+}
+
+#[test]
+fn a_double_click_on_a_power_row_only_arms_and_a_late_second_click_acts() {
+    let mut s = session();
+    type_text(&mut s, "restart");
+    let o = s.click(Focus::Row(0), false, T0);
+    assert!(o.intents.is_empty() && !o.close && s.view().rows[0].armed);
+    let o = s.click(Focus::Row(0), false, T0 + 200);
+    assert!(
+        o.intents.is_empty() && !o.close,
+        "a double-click does not act"
+    );
+    assert!(s.view().rows[0].armed, "and the arming stays");
+    let o = s.click(Focus::Row(0), false, T0 + CLICK_CONFIRM_MS - 1);
+    assert!(o.intents.is_empty());
+    let o = s.click(Focus::Row(0), false, T0 + 700);
+    assert_eq!(o.intents, vec![power_intent(Power::Restart)]);
+    assert!(o.close);
+}
+
+#[test]
+fn a_second_click_after_the_arming_window_arms_again() {
+    let mut s = session();
+    type_text(&mut s, "restart");
+    s.click(Focus::Row(0), false, T0);
+    let o = s.click(Focus::Row(0), false, T0 + ARM_MS + 100);
+    assert!(o.intents.is_empty() && s.view().rows[0].armed);
+}
+
+#[test]
+fn enter_keeps_its_own_rule_after_a_click_arming() {
+    let mut s = session();
+    type_text(&mut s, "restart");
+    s.click(Focus::Row(0), false, T0);
+    let o = press_at(&mut s, VK_RETURN, T0 + 100);
+    assert_eq!(o.intents, vec![power_intent(Power::Restart)]);
 }
 
 #[test]
@@ -66,7 +171,7 @@ fn a_modifier_alone_does_not_disarm() {
     let mut s = session();
     type_text(&mut s, "restart");
     press_at(&mut s, VK_RETURN, T0);
-    s.key(0x10, false, true, T0 + 1);
+    s.key(0x10, false, true, false, T0 + 1);
     assert!(s.view().rows[0].armed);
 }
 
@@ -105,7 +210,7 @@ fn update_and_shut_down_arms_like_the_other_power_rows() {
 
 #[test]
 fn a_refused_power_action_reopens_with_an_armed_anyway_row() {
-    let mut s = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
+    let (mut s, _) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
     let v = s.view();
     let first = &v.rows[0];
     assert_eq!(
@@ -122,8 +227,18 @@ fn a_refused_power_action_reopens_with_an_armed_anyway_row() {
 }
 
 #[test]
+fn with_refusal_asks_for_the_arming_timer() {
+    let (s, o) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
+    assert_eq!(o.timer_ms, Timer::Start(ARM_MS as u32));
+    assert!(o.redraw && o.intents.is_empty() && !o.close);
+    assert!(s.view().rows[0].armed);
+    let (_, o) = session().with_refusal(Power::Lock, Refusal::OthersSignedIn, T0);
+    assert_eq!(o, Outcome::default(), "an action that cannot be refused");
+}
+
+#[test]
 fn the_anyway_row_needs_a_second_enter_after_the_arming_ran_out() {
-    let mut s = session().with_refusal(Power::ShutDown, Refusal::OthersSignedIn, T0);
+    let (mut s, _) = session().with_refusal(Power::ShutDown, Refusal::OthersSignedIn, T0);
     let o = s.timer(T0 + ARM_MS);
     assert!(o.redraw && !s.view().rows[0].armed);
     assert_eq!(s.view().rows[0].detail, SOMEONE);
@@ -136,27 +251,28 @@ fn the_anyway_row_needs_a_second_enter_after_the_arming_ran_out() {
 
 #[test]
 fn the_anyway_row_covers_the_update_rows_and_ignores_lock() {
-    let o = session().with_refusal(Power::UpdateShutDown, Refusal::OthersSignedIn, T0);
+    let (o, _) = session().with_refusal(Power::UpdateShutDown, Refusal::OthersSignedIn, T0);
     assert_eq!(o.view().rows[0].title, "Update and shut down anyway");
-    let o = session().with_refusal(Power::UpdateRestart, Refusal::OthersSignedIn, T0);
+    let (o, _) = session().with_refusal(Power::UpdateRestart, Refusal::OthersSignedIn, T0);
     assert_eq!(o.view().rows[0].title, "Update and restart anyway");
-    let lock = session().with_refusal(Power::Lock, Refusal::OthersSignedIn, T0);
+    let (lock, _) = session().with_refusal(Power::Lock, Refusal::OthersSignedIn, T0);
     assert!(lock.view().rows.is_empty());
 }
 
 #[test]
-fn another_key_ends_the_anyway_arming_and_a_plain_restart_stays_plain() {
-    let mut s = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
+fn a_query_hides_the_anyway_row_and_a_plain_restart_stays_plain() {
+    let (mut s, _) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
     type_text(&mut s, "restart");
-    assert_eq!(
-        s.view().rows[0].key,
-        "act:restart-anyway",
-        "the notice stays on top"
+    assert!(
+        keys(s.view()).iter().all(|k| !k.ends_with("-anyway")),
+        "{:?}",
+        keys(s.view())
     );
-    assert!(!s.view().rows[0].armed, "a typed character ends the arming");
-    let plain = row_of(s.view(), "act:restart");
-    assert!(!plain.armed);
-    s.hover(Some(Focus::Row(1)));
+    assert_eq!(s.view().rows[0].key, "act:restart");
+    assert!(
+        !s.view().rows[0].armed,
+        "a typed character ended the arming"
+    );
     press_at(&mut s, VK_RETURN, T0 + 100);
     let o = press_at(&mut s, VK_RETURN, T0 + 200);
     assert_eq!(o.intents, vec![power_intent(Power::Restart)]);
@@ -164,8 +280,47 @@ fn another_key_ends_the_anyway_arming_and_a_plain_restart_stays_plain() {
 }
 
 #[test]
+fn the_anyway_row_is_never_the_default_selection_of_a_query() {
+    let (mut s, _) = session_with(
+        base_entries(),
+        Facts {
+            file_search: false,
+            ..facts()
+        },
+    )
+    .with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
+    type_text(&mut s, "zzzz");
+    assert!(s.view().rows.is_empty(), "{:?}", keys(s.view()));
+    for t in [100, 200] {
+        let o = press_at(&mut s, VK_RETURN, T0 + t);
+        assert!(o.intents.is_empty() && o.forced_power.is_none() && !o.close);
+    }
+    press(&mut s, VK_ESCAPE);
+    let first = &s.view().rows[0];
+    assert_eq!(
+        first.key, "act:restart-anyway",
+        "an empty query shows it again"
+    );
+    assert!(!first.armed, "unarmed: its second Enter needs a first");
+}
+
+#[test]
+fn the_anyway_key_acts_only_for_this_sessions_refusal() {
+    let mut s = session();
+    let mut entries = base_entries();
+    let mut rogue = app("act:shutdown-anyway", "Rogue", None);
+    rogue.kind = Kind::Action;
+    entries.push(rogue);
+    s.set_catalog(catalog_of(entries));
+    type_text(&mut s, "rogue");
+    let o = press_at(&mut s, VK_RETURN, T0);
+    let o2 = press_at(&mut s, VK_RETURN, T0 + 100);
+    assert!(o.forced_power.is_none() && o2.forced_power.is_none() && !o2.close);
+}
+
+#[test]
 fn the_anyway_row_has_no_context_menu() {
-    let mut s = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
+    let (mut s, _) = session().with_refusal(Power::Restart, Refusal::OthersSignedIn, T0);
     s.click(Focus::Row(0), true, T0);
     assert!(s.view().menu.is_none());
 }

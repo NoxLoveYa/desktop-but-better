@@ -433,7 +433,7 @@ In v1 (decision 7). Control Panel items are shell items like the apps folder's, 
   bytes by `dbb_win::recent` (reparse points and directories are not listed; each file is read through a 64 KB + 1 byte
   limit and dropped when longer, so a file that grew since the listing costs 64 KB at most) and parsed in the shell by the existing pure reader `actions::lnk::parse` (it reads target
   path and arguments with no COM and no access to the target; it stays where it is). The name is the link's file name without `.lnk`. Five are shown with the
-  folder and "2 h ago". Targets are **not** checked for existence (a network path could hang); a click on a gone
+  folder only in v1 (no "2 h ago": `Doc` carries the modified time, the row does not show it). Targets are **not** checked for existence (a network path could hang); a click on a gone
   target shows Windows' own error.
 - **When:** read on a worker every time the panel opens; the panel shows the last list at once and swaps in the new one
   (cost: one directory listing and 12 small file reads).
@@ -1327,32 +1327,54 @@ pub struct View {
   generation; stale answers dropped), selection and arming (nav), the menu levels (context menu per kind, power menu
   with the update rows only when `updates_pending`, account menu), and `View` for painting. API:
   ```rust
+  pub const CALC_KEY: &str = "calc";                 // the calculator row's key
+  pub const FILES_DEBOUNCE_MS: u64 = 100;            // typing pause before the files request
+  pub const FILES_ANSWER_TIMEOUT_MS: u64 = 5_000;    // safety net: no answer, stop waiting
+  pub const CLICK_CONFIRM_MS: u64 = 600;             // a second click on an armed power row acts after this
+
   pub struct Session { .. }
-  pub struct Outcome { pub redraw: bool, pub close: bool, pub intents: Vec<Intent>, pub timer_ms: Option<u32> }
-  pub enum EditKey { .. } // from L4
+  pub enum Refusal { OthersSignedIn }                // why the system refused a power action (L7c's error)
+  pub enum Timer { Keep, Start(u32), Stop }          // one-shot: the shell kills its timer on WM_TIMER, calls
+                                                     // `timer`, then applies the new value
+  pub struct Outcome { pub redraw: bool, pub close: bool, pub intents: Vec<Intent>, pub timer_ms: Timer,
+                       pub forced_power: Option<Power> /* second Enter on an "... anyway" row; never in intents */ }
   impl Session {
       pub fn new(catalog: Arc<Catalog>, pins: Vec<Tile>, recent: Vec<Doc>, user: String, facts: Facts) -> Self;
-      pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome;      // keeps query and, when possible, the selection
-      pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome;
+      // The panel reopens after a refused power action: an armed "... anyway" row (empty query only); the
+      // outcome's timer is the arming timeout. Actions that cannot be refused: unchanged session, empty outcome.
+      pub fn with_refusal(self, power: Power, refusal: Refusal, now_ms: u64) -> (Self, Outcome);
+      pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome;      // keeps query and, when possible, the selection; closes a menu
+      pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome;            // closes a menu
       pub fn set_recent(&mut self, r: Vec<Doc>) -> Outcome;
-      pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome;   // older generation: ignored
-      pub fn set_facts(&mut self, f: Facts) -> Outcome;
+      pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome;   // other generation: ignored; the
+                                                      // worker always answers, even with an empty list
+      pub fn set_facts(&mut self, f: Facts) -> Outcome;               // closes a menu; file_search turned on during a query asks for files
       pub fn set_usage(&mut self, u: &Usage);
-      pub fn text(&mut self, decomposed: &str, raw: &str) -> Outcome; // typed or pasted text
-      pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, now_ms: u64) -> Outcome;
+      pub fn set_dock_keys(&mut self, keys: Vec<String>);             // catalog keys on the dock, for the menu's dock row
+      pub fn set_viewport(&mut self, work: RectI, dpi: u32);          // page keys and scroll-into-view
+      // Typed (one character) or pasted text. `decompose` is nls::decompose of one character; the session calls
+      // it once per distinct character of the query and folds from the results.
+      pub fn text(&mut self, raw: &str, decompose: &dyn Fn(char) -> String, now_ms: u64) -> Outcome;
+      // `repeat` is bit 30 of WM_KEYDOWN's lParam; a repeated Enter is ignored (no arming, no acting).
+      pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, repeat: bool, now_ms: u64) -> Outcome;
       pub fn hover(&mut self, f: Option<Focus>) -> Outcome;
-      pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome;
+      pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome;   // a power row arms; a second click acts after CLICK_CONFIRM_MS
+      pub fn scroll(&mut self, rows: i32) -> Outcome;                 // the wheel; positive: down
+      pub fn menu_hover(&mut self, item: Option<usize>) -> Outcome;
+      pub fn menu_click(&mut self, item: usize) -> Outcome;
       pub fn move_pin(&mut self, from: usize, to: usize) -> Outcome;
-      pub fn timer(&mut self, now_ms: u64) -> Outcome;              // files debounce, arming timeout
+      pub fn timer(&mut self, now_ms: u64) -> Outcome;                // files debounce, files safety net, arming timeout
       pub fn view(&self) -> &View;
   }
   ```
-  The query's folded form needs `nls::decompose`, which is not pure: the caller passes both the decomposed and the raw
-  text.
+  The query's folded form needs `nls::decompose`, which is not pure: the caller passes its per-character form in
+  `text` (a paste needs no alignment of two strings). Every call that takes a clock restates the timer (`Start` or
+  `Stop`); the others leave it (`Keep`). A files request that gets no answer within `FILES_ANSWER_TIMEOUT_MS` stops
+  the Files section's wait (the timer drives it); a late answer to that request still counts.
 - **Check:** scenario tests over a fixed catalog: typing "note" puts Notepad as top hit; "device m" finds the Control
   Panel item Device Manager by name, and "manager" finds it by its canonical-name keyword; "2+3*4" shows the calculator row first and Enter gives
   `Copy`; "restart" Enter arms, a second Enter gives `Power(Restart)` and `close`; "update" shows no update row with
-  `updates_pending` false and both with true; Esc clears, Esc closes; Tab reaches the three footer items; the power
+  `updates_pending` false and both with true; a held (repeated) Enter never arms, acts or forces; a double-click on a power row only arms; the "anyway" row shows only with an empty query; Esc clears, Esc closes; Tab reaches the three footer items; the power
   menu lists the update rows only when pending; a files answer of an old generation changes nothing (the session's
   generation counter lives for the process and is never reset when the panel closes and opens again, so an answer
   that arrives in a later panel session is old too); `Picked` is emitted

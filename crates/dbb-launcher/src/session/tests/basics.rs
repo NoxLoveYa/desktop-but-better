@@ -140,7 +140,7 @@ fn tab_walks_the_footer_and_enter_on_windows_start_hands_over() {
             Some(Focus::Footer(FooterItem::Power)),
         ]
     );
-    s.key(VK_TAB, false, true, T0);
+    s.key(VK_TAB, false, true, false, T0);
     let o = press(&mut s, VK_RETURN);
     assert_eq!(o.intents, vec![Intent::WindowsStart]);
     assert!(o.close);
@@ -152,7 +152,7 @@ fn left_right_home_end_edit_the_caret_in_a_query() {
     type_text(&mut s, "note");
     press(&mut s, VK_LEFT);
     assert_eq!(s.view().caret, 3);
-    s.key(VK_HOME, false, true, T0);
+    s.key(VK_HOME, false, true, false, T0);
     assert_eq!((s.view().caret, s.view().anchor), (0, 3), "Shift extends");
     press(&mut s, VK_END);
     assert_eq!(s.view().caret, 4);
@@ -167,14 +167,14 @@ fn left_right_home_end_edit_the_caret_in_a_query() {
 fn backspace_and_decomposed_text_fold_like_the_catalog() {
     let mut s = session();
     type_text(&mut s, "caf");
-    s.text("e\u{301}", "\u{e9}", T0);
+    s.text("\u{e9}", &decompose, T0);
     assert_eq!(s.view().query, "caf\u{e9}");
     assert_eq!(
         s.view().rows[0].key,
         "app:cafe",
         "an accent does not matter"
     );
-    s.text("x", "x", T0);
+    s.text("x", &decompose, T0);
     press(&mut s, VK_BACK);
     assert_eq!(
         s.view().rows[0].key,
@@ -195,17 +195,62 @@ fn a_whitespace_query_finds_nothing_and_enter_does_nothing() {
 #[test]
 fn a_paste_turns_line_breaks_into_spaces() {
     let mut s = session();
-    s.text("a\r\nb", "a\r\nb", T0);
+    s.text("a\r\nb", &decompose, T0);
     assert_eq!(s.view().query, "a b");
+}
+
+#[test]
+fn a_paste_that_decomposes_to_other_clusters_still_leaves_the_next_typing_findable() {
+    // Hangul decomposes to two jamo and "e" plus a mark stays two characters: the old count alignment of the
+    // decomposed text against the raw text failed on exactly this paste.
+    let mut s = session();
+    s.text("\u{ac00}e\u{301}", &decompose, T0);
+    s.key(VK_A, true, false, false, T0);
+    type_text(&mut s, "notepad");
+    assert_eq!(s.view().query, "notepad");
+    assert_eq!(s.view().rows[0].key, "app:notepad");
+    let mut s = session();
+    s.text("\u{ac00}e\u{301}", &decompose, T0);
+    assert_eq!(s.view().query, "\u{ac00}e\u{301}");
+    press(&mut s, VK_ESCAPE);
+    type_text(&mut s, "notepad");
+    assert_eq!(s.view().rows[0].key, "app:notepad");
+}
+
+#[test]
+fn a_pasted_hangul_word_folds_like_the_catalogs_decomposed_name() {
+    let mut hangul = app("app:hangul", "\u{ac00}\u{b098}", None);
+    hangul.folded = fold("\u{1100}\u{1161}\u{1102}\u{1161}");
+    let mut entries = base_entries();
+    entries.push(hangul);
+    let mut s = session_with(entries, facts());
+    s.text("\u{ac00}\u{b098}", &decompose, T0);
+    assert_eq!(s.view().rows[0].key, "app:hangul", "{:?}", keys(s.view()));
+    let mut s = session();
+    s.text("caf\u{e9}", &decompose, T0);
+    assert_eq!(
+        s.view().rows[0].key,
+        "app:cafe",
+        "a pasted accent folds too"
+    );
+}
+
+#[test]
+fn ctrl_x_with_nothing_selected_does_nothing() {
+    let mut s = session();
+    type_text(&mut s, "note");
+    let o = s.key(VK_X, true, false, false, T0);
+    assert!(o.intents.is_empty() && !o.redraw);
+    assert_eq!(s.view().query, "note", "no character is cut");
 }
 
 #[test]
 fn ctrl_a_c_x_select_copy_and_cut_the_query() {
     let mut s = session();
     type_text(&mut s, "note");
-    s.key(VK_A, true, false, T0);
+    s.key(VK_A, true, false, false, T0);
     assert_eq!((s.view().anchor, s.view().caret), (0, 4));
-    let o = s.key(VK_C, true, false, T0);
+    let o = s.key(VK_C, true, false, false, T0);
     assert_eq!(
         o.intents,
         vec![Intent::Copy {
@@ -213,7 +258,7 @@ fn ctrl_a_c_x_select_copy_and_cut_the_query() {
         }]
     );
     assert!(!o.close);
-    let o = s.key(VK_X, true, false, T0);
+    let o = s.key(VK_X, true, false, false, T0);
     assert_eq!(o.intents.len(), 1);
     assert!(s.view().query.is_empty());
 }
@@ -314,6 +359,11 @@ fn hover_moves_the_selection_and_the_field_does_not() {
     s.hover(None);
     s.hover(Some(Focus::Row(99)));
     assert_eq!(s.view().focus, Some(Focus::Row(1)));
+    assert_eq!(
+        s.hover(Some(Focus::Row(1))),
+        Outcome::default(),
+        "the mouse resting on the selection changes nothing"
+    );
 }
 
 #[test]

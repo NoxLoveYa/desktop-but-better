@@ -88,12 +88,16 @@ impl Session {
         o.close = true;
     }
 
-    /// A power row's second Enter. The "anyway" twin is the forced action, reported on its own.
+    /// A power row's second Enter. The "anyway" twin is the forced action, reported on its own; its key counts only
+    /// while it is this session's refusal row.
     fn act_power(&self, key: &str, o: &mut Outcome) {
         let Some(power) = refusal::power_of(key) else {
             return;
         };
         if refusal::anyway_power(key).is_some() {
+            if !self.refusal.is_some_and(|r| r.row().key == key) {
+                return;
+            }
             o.forced_power = Some(power);
         } else {
             o.intents.push(Intent::Power(power));

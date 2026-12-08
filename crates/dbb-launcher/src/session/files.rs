@@ -3,13 +3,17 @@
 //! The generation counter lives for the process and never restarts: a request or an answer of an earlier panel
 //! session can never pass for the current one. A session accepts exactly the answer to the last request it made;
 //! after the query changes it accepts none until the next request goes out.
+//!
+//! The files worker always answers, even with an empty list, and that answer ends the wait. As a safety net for a
+//! worker that died or hung, a request with no answer after `FILES_ANSWER_TIMEOUT_MS` stops the wait too (the
+//! session's timer drives it); an answer that comes later still counts.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::catalog::Doc;
 use crate::intent::Intent;
 
-use super::FILES_DEBOUNCE_MS;
+use super::{FILES_ANSWER_TIMEOUT_MS, FILES_DEBOUNCE_MS};
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -26,6 +30,8 @@ pub(super) struct Files {
     due: Option<u64>,
     /// The generation of the request in flight.
     asked: Option<u64>,
+    /// When the wait for the answer to `asked` ends.
+    give_up: Option<u64>,
     /// A request is waiting or in flight: the Files section is on its way.
     waiting: bool,
 }
@@ -35,9 +41,10 @@ impl Files {
         &self.hits
     }
 
-    /// When the debounce ends, in the caller's clock.
+    /// The next moment the files need the clock (the debounce's end or the answer's safety net), in the caller's
+    /// clock.
     pub(super) fn due(&self) -> Option<u64> {
-        self.due
+        [self.due, self.give_up].into_iter().flatten().min()
     }
 
     pub(super) fn waiting(&self) -> bool {
@@ -65,7 +72,17 @@ impl Files {
         let generation = next_generation();
         self.due = None;
         self.asked = Some(generation);
+        self.give_up = Some(now_ms.saturating_add(FILES_ANSWER_TIMEOUT_MS));
         Some(Intent::FileQuery { generation, sql })
+    }
+
+    /// The safety net: no answer in time, so the section is no longer on its way. The generation stays asked: a late
+    /// answer is still the right one.
+    pub(super) fn expire(&mut self, now_ms: u64) {
+        if self.give_up.is_some_and(|g| g <= now_ms) {
+            self.give_up = None;
+            self.waiting = false;
+        }
     }
 
     /// An answer: kept only when it is for the request in flight. `true` when it was.
@@ -74,6 +91,7 @@ impl Files {
             return false;
         }
         self.asked = None;
+        self.give_up = None;
         self.waiting = false;
         self.hits = hits;
         true

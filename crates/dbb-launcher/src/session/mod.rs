@@ -5,16 +5,21 @@
 //! `now_ms` is the caller's monotonic millisecond clock.
 //!
 //! Decisions of this module:
-//! - The query's folded form needs `nls::decompose`, which is not pure. `text` takes both forms of what was typed;
-//!   [`decomp`] remembers how each character decomposes, so a Backspace needs no second call.
+//! - The query's folded form needs `nls::decompose`, which is not pure. `text` takes the caller's per-character
+//!   `decompose`; [`decomp`] asks it once for each character the query ever held, so a Backspace or a paste needs
+//!   no alignment and no second call.
 //! - Rows that arrive late (apps, Control Panel items, files, recent, facts) go through `Nav::rows_changed`: the
 //!   selection and the arming stay on their row. Only a changed query resets the selection.
 //! - The initial selection is the top hit, else the calculator row, else the first row.
 //! - File answers carry a generation from a process-wide counter; only the answer to the last request of this session
 //!   counts ([`files`]).
-//! - A power row's second Enter acts. After the system refused a power action ([`Refusal`]) the session starts with an
-//!   armed "... anyway" row; its second Enter sets [`Outcome::forced_power`] (never an `Intent::Power`, so a plain
-//!   action can never force).
+//! - A power row's second Enter acts; a held Enter (auto-repeat) is ignored. A click arms like Enter, and a second
+//!   click acts only `CLICK_CONFIRM_MS` after the arming, so a double-click never acts.
+//! - After the system refused a power action ([`Refusal`]) the session starts with an armed "... anyway" row; its
+//!   second Enter sets [`Outcome::forced_power`] (never an `Intent::Power`, so a plain action can never force). The
+//!   row is shown only while the query is empty, so it is never the default selection of a query.
+//! - One timer ([`Timer`]): the files debounce, the files answer's safety net and the arming timeout, whichever is
+//!   first.
 
 mod act;
 mod decomp;
@@ -48,10 +53,32 @@ pub use refusal::Refusal;
 pub const CALC_KEY: &str = "calc";
 /// How long a typing pause waits before the files query goes out, in milliseconds (§4.1).
 pub const FILES_DEBOUNCE_MS: u64 = 100;
+/// How long a files request waits for its answer before the Files section stops being "on its way" (the worker
+/// always answers, even with an empty list; this only covers a worker that died or hung). A late answer still counts.
+pub const FILES_ANSWER_TIMEOUT_MS: u64 = 5_000;
+/// A second click on an armed power row acts only this long after the arming: beyond the default double-click time
+/// (500 ms), so a double-click arms and never acts.
+pub const CLICK_CONFIRM_MS: u64 = 600;
 /// Rows a page key moves before the first layout is known.
 const DEFAULT_PAGE: usize = 8;
 /// Recent rows shown (§5).
 const RECENT_SHOWN: usize = 5;
+
+/// What the shell does with its one timer after a call.
+///
+/// The timer is one-shot: when it fires (`WM_TIMER`) the shell kills it first, then calls [`Session::timer`] and
+/// applies the new value of that call's outcome.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Timer {
+    /// Leave the timer as it is (the call took no clock). A timer that fires with nothing due changes nothing.
+    #[default]
+    Keep,
+    /// Call [`Session::timer`] in this many milliseconds (the files debounce, the answer's safety net or the arming
+    /// timeout, whichever is first); this replaces a timer that was running.
+    Start(u32),
+    /// Nothing is due: kill the timer.
+    Stop,
+}
 
 /// What one call did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -62,10 +89,8 @@ pub struct Outcome {
     pub close: bool,
     /// What the shell does, in order.
     pub intents: Vec<Intent>,
-    /// Start the one timer: call [`Session::timer`] in this many milliseconds (the files debounce or the arming
-    /// timeout, whichever is first; it replaces the timer that was running). Every call that takes a clock restates
-    /// it. `None`: leave the timer as it is (a timer that fires with nothing due changes nothing).
-    pub timer_ms: Option<u32>,
+    /// The timer. Every call that takes a clock restates it (`Start` or `Stop`); the others leave it (`Keep`).
+    pub timer_ms: Timer,
     /// The second Enter on an "... anyway" row: run this power action with `SHUTDOWN_FORCE_OTHERS` (L7c's
     /// `PowerAction::*Anyway`). It is never also in `intents`. Stands in for forced variants of `intent::Power`.
     pub forced_power: Option<Power>,
@@ -143,32 +168,37 @@ impl Session {
 
     /// The panel reopens after the system refused `power`: the first row is the armed "... anyway" twin with the
     /// reason, its second Enter acts. Other actions are ignored (only restart, shut down and the update rows can be
-    /// refused for this reason). `now_ms` starts the 3 s arming.
-    pub fn with_refusal(mut self, power: Power, refusal: Refusal, now_ms: u64) -> Self {
+    /// refused for this reason; the session comes back unchanged and the outcome empty). `now_ms` starts the 3 s
+    /// arming: the outcome's `timer_ms` is the timer the shell must start for it.
+    pub fn with_refusal(mut self, power: Power, refusal: Refusal, now_ms: u64) -> (Self, Outcome) {
         if !refusal::can_refuse(power) {
-            return self;
+            return (self, Outcome::default());
         }
-        self.now_ms = now_ms;
-        self.refusal = Some(Refused { power, refusal });
-        self.rebuild(true);
-        self.nav.select(Focus::Row(0));
-        self.activate(now_ms, &mut Outcome::default());
-        self.sync_view();
-        self
+        let o = self.run(|s, o| {
+            s.at(now_ms);
+            s.refusal = Some(Refused { power, refusal });
+            s.rebuild(true);
+            s.nav.select(Focus::Row(0));
+            s.activate(now_ms, o);
+        });
+        (self, o)
     }
 
-    /// The catalog changed (apps or Control Panel items arrived): the query and the selection stay.
+    /// The catalog changed (apps or Control Panel items arrived): the query and the selection stay. An open menu
+    /// closes (its rows may be gone).
     pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome {
         self.run(|s, _| {
+            s.close_menu();
             s.catalog = c;
             s.rank_query();
             s.rebuild(false);
         })
     }
 
-    /// The launcher pins changed (a pin, an unpin, a reorder).
+    /// The launcher pins changed (a pin, an unpin, a reorder). An open menu closes.
     pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome {
         self.run(|s, _| {
+            s.close_menu();
             s.pins = p;
             s.rebuild(false);
         })
@@ -183,7 +213,8 @@ impl Session {
     }
 
     /// The files worker answered. Only the answer to the last request this session made counts; every other
-    /// generation (older, or from an earlier panel session) changes nothing.
+    /// generation (older, or from an earlier panel session) changes nothing. The worker always answers, even with an
+    /// empty list: that is what ends the Files section's "on its way".
     pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome {
         self.run(|s, _| {
             if s.files.accept(generation, hits) {
@@ -192,14 +223,22 @@ impl Session {
         })
     }
 
-    /// A fact changed (updates pending, apps loaded, settings, the day).
+    /// A fact changed (updates pending, apps loaded, settings, the day). An open menu closes. Turning
+    /// `file_search` on during a query asks for the files at once (due `FILES_DEBOUNCE_MS` after the last clock, and
+    /// the outcome starts the timer); turning it off drops them.
     pub fn set_facts(&mut self, f: Facts) -> Outcome {
         self.run(|s, _| {
+            s.close_menu();
             let old = std::mem::replace(&mut s.facts, f);
             if old.file_search && !f.file_search {
                 s.files.reset();
             }
             s.rank_query();
+            if !old.file_search && f.file_search && !s.field.is_empty() {
+                s.files.reset();
+                s.schedule_files();
+                s.clocked = true;
+            }
             s.rebuild(false);
         })
     }
@@ -219,11 +258,13 @@ impl Session {
         self.viewport = Some((work, dpi));
     }
 
-    /// The clock: ends an arming older than 3 s and sends the files query once the typing pause is over.
+    /// The timer fired (the shell killed it first; see [`Timer`]): ends an arming older than 3 s, gives up waiting for
+    /// a files answer after `FILES_ANSWER_TIMEOUT_MS` and sends the files query once the typing pause is over.
     pub fn timer(&mut self, now_ms: u64) -> Outcome {
         self.run(|s, o| {
             s.at(now_ms);
             s.nav.tick(now_ms);
+            s.files.expire(now_ms);
             if let Some(intent) = s.files.fire(now_ms) {
                 o.intents.push(intent);
             }
@@ -256,15 +297,21 @@ impl Session {
         self.clocked = true;
     }
 
-    fn timer_ms(&self) -> Option<u32> {
+    /// The timer for the earliest thing due, `Stop` when nothing is.
+    fn timer_ms(&self) -> Timer {
         let due = [self.files.due(), self.arm_until]
             .into_iter()
             .flatten()
-            .min()?;
-        let ms = due
-            .saturating_sub(self.now_ms)
-            .clamp(1, u64::from(u32::MAX));
-        Some(ms as u32)
+            .min();
+        match due {
+            Some(due) => {
+                let ms = due
+                    .saturating_sub(self.now_ms)
+                    .clamp(1, u64::from(u32::MAX));
+                Timer::Start(ms as u32)
+            }
+            None => Timer::Stop,
+        }
     }
 
     /// Scrolls the list so the selected row shows (`to_selection`), else only keeps `first_row` in range.

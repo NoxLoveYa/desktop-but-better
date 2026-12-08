@@ -24,8 +24,7 @@ fn the_power_menu_lists_the_update_rows_only_when_pending() {
         updates_pending: true,
         ..facts()
     });
-    assert!(s.view().menu.is_some(), "an open menu stays open");
-    press(&mut s, VK_ESCAPE);
+    assert!(s.view().menu.is_none(), "a changed fact closes the menu");
     open_power_menu(&mut s);
     let menu = s.view().menu.clone().expect("menu");
     assert_eq!(
@@ -40,6 +39,24 @@ fn the_power_menu_lists_the_update_rows_only_when_pending() {
             "Lock"
         ]
     );
+}
+
+#[test]
+fn new_catalog_pins_or_facts_close_an_open_menu() {
+    let mut s = session();
+    type_text(&mut s, "notepad");
+    let reopen = |s: &mut Session| {
+        s.click(Focus::Row(0), true, T0);
+        assert!(s.view().menu.is_some());
+    };
+    reopen(&mut s);
+    assert!(s.set_catalog(catalog()).redraw && s.view().menu.is_none());
+    reopen(&mut s);
+    s.set_pins(vec![tile("app:notepad")]);
+    assert!(s.view().menu.is_none());
+    reopen(&mut s);
+    s.set_facts(facts());
+    assert!(s.view().menu.is_none());
 }
 
 #[test]
@@ -157,13 +174,13 @@ fn pinning_keeps_the_panel_open_and_a_pinned_app_offers_unpin() {
 fn an_app_without_a_path_has_the_path_rows_disabled() {
     let mut s = session();
     type_text(&mut s, "cafe");
-    s.key(VK_F10, false, true, T0);
+    s.key(VK_F10, false, true, false, T0);
     let menu = s.view().menu.clone().expect("Shift+F10 opens the menu");
     let enabled: Vec<bool> = menu.items.iter().map(|i| i.enabled).collect();
     assert_eq!(enabled, [true, false, false, true, true]);
     assert_eq!(menu.selected, Some(0));
     press(&mut s, VK_ESCAPE);
-    s.key(VK_APPS, false, false, T0);
+    s.key(VK_APPS, false, false, false, T0);
     assert!(s.view().menu.is_some());
 }
 
@@ -225,7 +242,7 @@ fn typing_with_a_menu_open_closes_it_and_edits_the_query() {
 fn run_as_admin_and_locate_keys_need_an_app_path_and_skip_control_panel_items() {
     let mut s = session();
     type_text(&mut s, "notepad");
-    let o = s.key(VK_RETURN, true, true, T0);
+    let o = s.key(VK_RETURN, true, true, false, T0);
     assert_eq!(
         o.intents,
         vec![Intent::RunAsAdmin {
@@ -233,7 +250,7 @@ fn run_as_admin_and_locate_keys_need_an_app_path_and_skip_control_panel_items() 
         }]
     );
     assert!(o.close);
-    let o = s.key(VK_RETURN, true, false, T0);
+    let o = s.key(VK_RETURN, true, false, false, T0);
     assert_eq!(
         o.intents,
         vec![Intent::Locate {
@@ -242,8 +259,8 @@ fn run_as_admin_and_locate_keys_need_an_app_path_and_skip_control_panel_items() 
     );
     let mut s = session();
     type_text(&mut s, "devmgmt");
-    assert!(s.key(VK_RETURN, true, true, T0).intents.is_empty());
-    assert!(s.key(VK_RETURN, true, false, T0).intents.is_empty());
+    assert!(s.key(VK_RETURN, true, true, false, T0).intents.is_empty());
+    assert!(s.key(VK_RETURN, true, false, false, T0).intents.is_empty());
 }
 
 #[test]
@@ -256,7 +273,7 @@ fn a_tile_with_a_path_runs_as_admin() {
         facts(),
     );
     press(&mut s, VK_DOWN);
-    let o = s.key(VK_RETURN, true, true, T0);
+    let o = s.key(VK_RETURN, true, true, false, T0);
     assert_eq!(
         o.intents,
         vec![Intent::RunAsAdmin {

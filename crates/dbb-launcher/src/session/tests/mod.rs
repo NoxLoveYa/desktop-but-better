@@ -131,11 +131,31 @@ pub(super) fn session() -> Session {
     session_with(base_entries(), facts())
 }
 
+/// A session with file search off: no files request, so the arming is the only thing due on the timer.
+pub(super) fn session_without_files() -> Session {
+    session_with(
+        base_entries(),
+        Facts {
+            file_search: false,
+            ..facts()
+        },
+    )
+}
+
+/// The tests' stand-in for `nls::decompose` of one character: nothing decomposes except the few below.
+pub(super) fn decompose(c: char) -> String {
+    match c {
+        '\u{e9}' => "e\u{301}".to_owned(),
+        '\u{ac00}' => "\u{1100}\u{1161}".to_owned(),
+        '\u{b098}' => "\u{1102}\u{1161}".to_owned(),
+        other => other.to_string(),
+    }
+}
+
 /// Types `text` one character at a time at `now`, as the keyboard does.
 pub(super) fn type_at(s: &mut Session, text: &str, now: u64) {
     for c in text.chars() {
-        let c = c.to_string();
-        s.text(&c, &c, now);
+        s.text(&c.to_string(), &decompose, now);
     }
 }
 
@@ -144,11 +164,16 @@ pub(super) fn type_text(s: &mut Session, text: &str) {
 }
 
 pub(super) fn press(s: &mut Session, vk: u32) -> Outcome {
-    s.key(vk, false, false, T0)
+    s.key(vk, false, false, false, T0)
 }
 
 pub(super) fn press_at(s: &mut Session, vk: u32, now: u64) -> Outcome {
-    s.key(vk, false, false, now)
+    s.key(vk, false, false, false, now)
+}
+
+/// A key held down: the auto-repeat of the key at `now`.
+pub(super) fn repeat_at(s: &mut Session, vk: u32, now: u64) -> Outcome {
+    s.key(vk, false, false, true, now)
 }
 
 pub(super) fn keys(v: &View) -> Vec<&str> {
