@@ -332,6 +332,11 @@ ranked by us). `launcher.history` off: nothing recorded, the file deleted at the
 - **Launch rule.** Only a URI that starts with `ms-settings:` is passed to `ShellExecuteExW` or any other launcher,
   on the launch thread, as the dbb menu's "Windows Settings" row. A `RawPage.uri` that does not (every one on build
   26300) is never opened: it is a match key and nothing else, and a `rundll32` command line is never run.
+- **Resolving strings.** `dbb_win::settings_pages::resolve` takes strings from this index only (the call loads the
+  module a string names) and refuses `@<file>,-id` unless the file is a bare name or an absolute path under the Windows
+  directory (read with `GetWindowsDirectoryW`, never from an environment variable; a leading `%windir%` or
+  `%SystemRoot%` is replaced by it, any other `%` variable is refused). One string holds one reference: the caller
+  splits a multi-reference string (`@@a,-1@b,-2`) and resolves each part.
 - **Loading:** read, parsed and resolved on a worker of the launcher core (L11) once the app list is in, at background
   priority, kept for the session (about 1,900 pages per file, under 1 MB of keywords [U]).
 
@@ -383,7 +388,8 @@ In v1 (decision 7). Control Panel items are shell items like the apps folder's, 
 
 - **Source:** `FOLDERID_Recent` (`%APPDATA%\Microsoft\Windows\Recent`) [V], Windows' own list of recently opened items.
   `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)` over `*.lnk`, newest 12 by last write time, read as
-  bytes by `dbb_win::recent` and parsed in the shell by the existing pure reader `actions::lnk::parse` (it reads target
+  bytes by `dbb_win::recent` (reparse points and directories are not listed; each file is read through a 64 KB + 1 byte
+  limit and dropped when longer, so a file that grew since the listing costs 64 KB at most) and parsed in the shell by the existing pure reader `actions::lnk::parse` (it reads target
   path and arguments with no COM and no access to the target; it stays where it is). The name is the link's file name without `.lnk`. Five are shown with the
   folder and "2 h ago". Targets are **not** checked for existence (a network path could hang); a click on a gone
   target shows Windows' own error.
