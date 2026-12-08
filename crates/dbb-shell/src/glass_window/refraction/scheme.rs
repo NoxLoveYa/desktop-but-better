@@ -151,6 +151,8 @@ impl GlassWindow {
     /// Gives up the luma read in flight (the source stops, the window is suspended or leaves refraction). A hand-over
     /// that waited for it never happens.
     pub(super) fn abandon_luma(&mut self) {
+        // Rule 3 of the scheme hold (start-launcher.md §8.2.2): every way out of live passes here, so the next live
+        // period gets its first read again. Keep this call if the function moves.
         self.refraction.left_live();
         self.refraction.read_due = None;
         self.refraction.read_shapes.clear();
