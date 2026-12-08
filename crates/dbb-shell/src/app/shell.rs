@@ -107,6 +107,8 @@ impl App {
         let now: Vec<bool> = by.iter().map(Option::is_some).collect();
         // The Alt+Tab hook is off while a fullscreen app is in front (unless `switcher.in_fullscreen`).
         self.feed_switcher(&now);
+        // The admin helper's automatic update waits while a fullscreen app is in front (its UAC prompt would pull it out).
+        crate::apps::admin::fullscreen_changed(now.contains(&true));
         let (mut start_timer, mut hide) = (false, false);
         let at = Instant::now();
         for ((m, now), by) in self.monitors.iter().zip(now).zip(by) {

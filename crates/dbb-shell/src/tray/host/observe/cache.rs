@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
-use super::sha256::sha256;
+use crate::sha256::sha256;
 
 /// The DLL's file name as it ships.
 pub const DLL_FILE: &str = "dbb_trayhook.dll";

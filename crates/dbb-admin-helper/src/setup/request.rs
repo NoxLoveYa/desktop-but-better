@@ -1,14 +1,17 @@
 //! Asking for the setup: the unelevated side. One `ShellExecuteExW` with the `runas` verb starts the helper's own
 //! `--install` or `--uninstall`, which shows one UAC prompt; this waits for the run (as long as it takes: the caller keeps its
 //! "busy" state until this returns) and reads its exit code. Blocks: call it from a worker thread.
+//!
+//! Two programs ask: the settings window (its toggle) and dbb-shell (the automatic update of an outdated helper). Only one
+//! request runs at a time on the machine for this user: a named mutex, held for the length of the request, says so.
 
-use std::path::Path;
+use std::{fmt, path::Path};
 
 use windows::{
     core::{w, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0},
-        System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE},
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, WAIT_OBJECT_0},
+        System::Threading::{CreateMutexW, GetExitCodeProcess, WaitForSingleObject, INFINITE},
         UI::{
             Shell::{
                 ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -24,17 +27,60 @@ use crate::{
     winproc::{self, Handle},
 };
 
+/// Why a request did not end well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestError {
+    /// Another request (from this program or the other one) is running: nothing was started.
+    Busy,
+    /// The UAC prompt was dismissed.
+    Cancelled,
+    /// Anything else, in a sentence for the user.
+    Failed(String),
+}
+
+impl fmt::Display for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Busy => f.write_str("Another request for the admin helper is running."),
+            Self::Cancelled => f.write_str("The administrator prompt was cancelled."),
+            Self::Failed(text) => f.write_str(text),
+        }
+    }
+}
+
+/// Claims the one request: a mutex in the session's namespace that exists as long as a request runs (an existing one is
+/// somebody's running request; a process that ends takes its handle with it, so no request can leave it behind).
+fn claim() -> Result<Handle, RequestError> {
+    claim_named(w!("Local\\desktop-but-better.admin-helper-request"))
+}
+
+fn claim_named(name: PCWSTR) -> Result<Handle, RequestError> {
+    // SAFETY: plain calls; `GetLastError` is read right after the create, on the same thread.
+    unsafe {
+        let mutex = CreateMutexW(None, false, name)
+            .map_err(|e| RequestError::Failed(format!("Could not start a request: {e}")))?;
+        let mutex = Handle(mutex);
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Err(RequestError::Busy);
+        }
+        Ok(mutex)
+    }
+}
+
 /// Runs `helper --install --sid <this user>` (`on`) or `helper --uninstall` elevated and waits. `helper` is the
 /// `dbb-admin-helper.exe` that ships next to the running program. `Ok` when the run exited 0.
-pub fn request(helper: &Path, on: bool) -> Result<(), String> {
+pub fn request(helper: &Path, on: bool) -> Result<(), RequestError> {
+    let _one_at_a_time = claim()?;
     let args = if on {
-        let sid = winproc::current_user_sid().ok_or("could not read your user")?;
+        let sid = winproc::current_user_sid()
+            .ok_or_else(|| RequestError::Failed("could not read your user".into()))?;
         format!("--install --sid {sid}")
     } else {
         "--uninstall".to_string()
     };
     // The elevated process starts in the system folder, not in whatever folder this program was started in.
-    let system = system_dir().ok_or("could not find the Windows folder")?;
+    let system = system_dir()
+        .ok_or_else(|| RequestError::Failed("could not find the Windows folder".into()))?;
     let (file, params, start_in) = (
         HSTRING::from(helper.as_os_str()),
         HSTRING::from(args),
@@ -53,23 +99,28 @@ pub fn request(helper: &Path, on: bool) -> Result<(), String> {
     // SAFETY: `info` and the strings it points at live across the call.
     if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
         return Err(if e.code() == ERROR_CANCELLED.to_hresult() {
-            "The administrator prompt was cancelled.".into()
+            RequestError::Cancelled
         } else {
-            format!("Could not ask for administrator rights: {e}")
+            RequestError::Failed(format!("Could not ask for administrator rights: {e}"))
         });
     }
     let process = Handle(info.hProcess);
     // SAFETY: a plain wait on the process handle we own. No time limit: the user may leave the prompt open, and giving up
     // would let a second request start while the first one is still running elevated.
     if unsafe { WaitForSingleObject(process.raw(), INFINITE) } != WAIT_OBJECT_0 {
-        return Err("The helper's setup could not be waited for.".into());
+        return Err(RequestError::Failed(
+            "The helper's setup could not be waited for.".into(),
+        ));
     }
     let mut code = 0u32;
     // SAFETY: `code` is a live local.
     unsafe { GetExitCodeProcess(process.raw(), &mut code) }
-        .map_err(|e| format!("Could not read the helper's result: {e}"))?;
+        .map_err(|e| RequestError::Failed(format!("Could not read the helper's result: {e}")))?;
     match code as i32 {
         exit::OK => Ok(()),
-        other => Err(message_for_exit(other, on)),
+        other => Err(RequestError::Failed(message_for_exit(other, on))),
     }
 }
+
+#[cfg(test)]
+mod tests;

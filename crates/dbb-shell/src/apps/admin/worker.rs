@@ -111,6 +111,21 @@ pub fn sync(enabled: bool) {
     }
 }
 
+/// Whether `apps.admin_windows` is on now.
+pub(super) fn enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
+/// The helper was installed again (the automatic update): the old connection goes (its helper was ended by the install)
+/// and the new helper is started and connected at once, the way a setting change does it.
+pub(super) fn reconnect() {
+    if enabled() {
+        state::set(HelperState::Starting);
+        send(Msg::Stop);
+        send(Msg::Start { force: true });
+    }
+}
+
 /// A display or session change: a helper that is gone is started again.
 pub fn environment_changed() {
     if ENABLED.load(Ordering::Acquire) && state::state() == HelperState::Failed {

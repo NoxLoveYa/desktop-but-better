@@ -32,6 +32,7 @@ mod popup;
 mod reentry;
 mod refraction_triggers;
 mod settings_watch;
+mod sha256;
 mod switcher;
 mod top_bar;
 mod trace;
