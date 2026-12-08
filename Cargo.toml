@@ -105,6 +105,8 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_Services", "Win32_UI_Input_Ime", "Win32_Security_Authentication_Identity", "ApplicationModel",
     # Start launcher L7c: the local account's full name (NetUserGetInfo level 10) when GetUserNameExW has no display name.
     "Win32_NetworkManagement_NetManagement",
+    # dbb-win search_index (the 2 s command timeout: DBPROP and ICommandProperties::SetProperties are gated by it).
+    "Win32_Storage_IndexServer",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

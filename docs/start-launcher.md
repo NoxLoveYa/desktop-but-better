@@ -297,10 +297,17 @@ ranked by us). `launcher.history` off: nothing recorded, the file deleted at the
   '.lnk' ORDER BY System.Search.Rank DESC`. At most 5 words; a word keeps letters, digits, `.`, `-`, `_` and nothing
   else (quotes, `*`, `'`, parentheses and SQL words cannot reach the text: the sanitiser is a whitelist, unit-tested
   with hostile input). `SCOPE='file:'` keeps mail and other stores out.
-- **Thread.** `dbb-launcher-files`, MTA, started at the first query, parked on a channel. One query at a time; a new
+- **Thread.** `dbb-launcher-files`, MTA, started at the first query, parked on a condvar. One query at a time; a new
   request replaces any waiting one (latest wins); each carries a generation and the UI drops an answer whose generation
-  is not the latest. No cancel call is relied on [U: `ICommand::Cancel` support by this provider]; a running query is
-  left to finish (`DBPROP_COMMANDTIMEOUT` 2 s [U]).
+  is not the latest. **Generations increase for the life of the process and never restart**, not per panel session
+  (the shell keeps one counter): `release` keeps the floor, so a request or answer of an earlier panel session can never
+  pass for a new one. If the thread cannot be spawned, that query's generation gets an `Err` answer and the next query
+  tries again. No cancel call is relied on [U: `ICommand::Cancel` support by this provider]; a running query is left to
+  finish. Each command asks for `DBPROP_COMMANDTIMEOUT` = 2 s (`VT_I4`, `DBPROPSET_ROWSET`, optional, through
+  `ICommandProperties::SetProperties`; a provider that refuses it keeps working) and a query over 2 s is logged at
+  `debug`. Windows Search accepts the property (L7a live run: `SetProperties` Ok, status `DBPROPSTATUS_OK`); that it
+  stops a query at 2 s is not verified [U: no slow query was available, and the `WSearch` service is not stopped to
+  make one].
 - **Failure.** The `WSearch` service stopped, the provider missing or an error: the Files section is not shown, one
   `info` line per session. `launcher.file_search` off: the thread never starts.
 - **Ctrl+Enter** on a file: `SHOpenFolderAndSelectItems` through the existing "Show in Explorer" action.
@@ -776,7 +783,7 @@ pub enum Intent {
     SetPin { list: PinList, tile: Tile, on: bool },
     MovePin { from: usize, to: usize },
     Picked { query: String, key: String },           // usage record (§4.1); never for files
-    FileQuery { generation: u64, sql: String },      // for the files worker (§4.2)
+    FileQuery { generation: u64, sql: String },      // for the files worker (§4.2); generations only grow, never reset per panel session
 }
 
 // dbb-launcher::view
@@ -1049,7 +1056,8 @@ pub struct View {
   impl Index { pub fn start(notify: impl Fn(u64, Result<Vec<FileHit>, String>) + Send + 'static) -> Self;
                pub fn query(&self, generation: u64, sql: String); pub fn release(&self); }   // Drop ends the thread
   ```
-- **Check:** pure: generation handling (an older answer is dropped, the latest request wins); `#[ignore]` live test runs
+- **Check:** pure: generation handling (an older answer is dropped, also after a release, since generations never
+  restart; the latest request wins; a spawn failure answers `Err` and the next query retries); `#[ignore]` live test runs
   one query for a word the builder picks, prints hit count and ms (cold, warm).
 
 #### L7b system (M, about 400 lines)
@@ -1272,7 +1280,9 @@ pub struct View {
   Panel item Device Manager by name, and "manager" finds it by its canonical-name keyword; "2+3*4" shows the calculator row first and Enter gives
   `Copy`; "restart" Enter arms, a second Enter gives `Power(Restart)` and `close`; "update" shows no update row with
   `updates_pending` false and both with true; Esc clears, Esc closes; Tab reaches the three footer items; the power
-  menu lists the update rows only when pending; a files answer of an old generation changes nothing; `Picked` is emitted
+  menu lists the update rows only when pending; a files answer of an old generation changes nothing (the session's
+  generation counter lives for the process and is never reset when the panel closes and opens again, so an answer
+  that arrives in a later panel session is old too); `Picked` is emitted
   for apps, settings and Control Panel items, never for files; `set_catalog` during a query keeps the query. `cargo test
   -p dbb-launcher`, clippy.
 
