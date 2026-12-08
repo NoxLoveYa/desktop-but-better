@@ -143,3 +143,62 @@ fn events_of_an_unknown_kind_or_an_old_generation_do_nothing() {
     s.stop();
     pump_to_end(&mut s, &rx);
 }
+
+#[test]
+fn the_log_words_name_the_launcher_too() {
+    let g = |wanted, fullscreen, in_fullscreen| Gate {
+        wanted,
+        fullscreen,
+        in_fullscreen,
+    };
+    let l = |on, fullscreen| LauncherGate {
+        on,
+        fullscreen,
+        sticky: false,
+    };
+    assert_eq!(
+        describe_hook(&g(false, false, false), &l(true, false)),
+        "installed (launcher only)"
+    );
+    assert_eq!(
+        describe_hook(&g(true, false, false), &l(true, false)),
+        "installed (switcher and launcher)"
+    );
+    // Without the launcher in it, the switcher's words.
+    assert_eq!(
+        describe_hook(&g(true, true, false), &l(true, true)),
+        "uninstalled (fullscreen front)"
+    );
+    assert_eq!(
+        describe_hook(&g(true, false, false), &l(false, false)),
+        "installed"
+    );
+}
+
+#[test]
+fn the_launcher_command_id_is_the_one_of_the_spec() {
+    assert_eq!(WM_APP_LAUNCHER, WM_APP + 0x82);
+}
+
+#[test]
+fn the_launcher_alone_starts_one_thread_and_ends_it_with_one_ended() {
+    let (mut s, rx) = hookless();
+    s.set_launcher(true);
+    assert!(s.running());
+    assert_eq!(pump(&mut s, &rx), (1, EV_READY));
+    s.set_launcher(false);
+    assert_eq!(pump_to_end(&mut s, &rx), vec![(1, EV_ENDED)]);
+    assert!(!s.running());
+}
+
+#[test]
+fn the_thread_stays_while_either_feature_wants_it() {
+    let (mut s, rx) = hookless();
+    s.set_wanted(true);
+    s.set_launcher(true);
+    s.set_wanted(false);
+    assert!(s.running(), "the launcher still wants it");
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_ok(), "ready");
+    s.set_launcher(false);
+    assert_eq!(pump_to_end(&mut s, &rx).last(), Some(&(1, EV_ENDED)));
+}

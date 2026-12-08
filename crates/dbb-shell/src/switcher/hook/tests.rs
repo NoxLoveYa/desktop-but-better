@@ -231,6 +231,52 @@ fn the_mask_key_follows_a_swallow_only() {
 }
 
 #[test]
+fn a_session_left_in_the_switcher_machine_is_forgotten_when_its_flag_turns_on_again() {
+    // Thread-local state: this test's thread starts with its own idle machine and an unseen flag.
+    let mut m = Machine::new(0);
+    let alt_tab = Key {
+        vk: 0x09,
+        alt: true,
+        now: 100,
+        ..Key::default()
+    };
+    assert!(m.step(alt_tab, UiState { acked: 0, ended: 0 }).swallow);
+    MACHINE.set(m);
+    note_switcher_flag(false);
+    assert!(
+        MACHINE.get().is_open(),
+        "turning off leaves it (it does not run)"
+    );
+    note_switcher_flag(true);
+    assert!(!MACHINE.get().is_open(), "turning on starts from idle");
+    // The numbering goes on: the next session is not a number the UI already saw.
+    assert_eq!(MACHINE.get().session(), 1);
+    // A flag that stays on changes nothing.
+    MACHINE.set(m);
+    note_switcher_flag(true);
+    assert!(MACHINE.get().is_open());
+}
+
+#[test]
+fn a_session_open_when_the_flag_is_read_again_is_not_reset() {
+    // Thread-local state: this test's thread starts with its own idle machine and an unseen flag.
+    note_switcher_flag(true);
+    let mut m = MACHINE.get();
+    let alt_tab = Key {
+        vk: 0x09,
+        alt: true,
+        now: 100,
+        ..Key::default()
+    };
+    assert!(m.step(alt_tab, UiState { acked: 0, ended: 0 }).swallow);
+    MACHINE.set(m);
+    // Every event of the procedure reads the flag: still on, the open session stays.
+    note_switcher_flag(true);
+    note_switcher_flag(true);
+    assert!(MACHINE.get().is_open());
+}
+
+#[test]
 fn the_default_options_install_the_hook_and_post_to_the_app() {
     let o = Options::default();
     assert!(o.hook);

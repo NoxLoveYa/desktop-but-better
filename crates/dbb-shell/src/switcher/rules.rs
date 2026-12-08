@@ -2,6 +2,7 @@
 //! means "Windows saw an Alt+Tab we did not take", and how a raw keyboard event becomes a [`Key`].
 
 use dbb_activate::LADDER_TAG;
+use dbb_launcher::winkey::{KeyIn, Mouse, REPLAY_TAG, SYNTH_TAG};
 
 use super::keys::{Key, VK_TAB};
 
@@ -21,14 +22,19 @@ const LLKHF_UP: u32 = 0x80;
 
 /// `LLKHF_INJECTED` of `KBDLLHOOKSTRUCT::flags`.
 const LLKHF_INJECTED: u32 = 0x10;
-/// `dwExtraInfo` of the keys the hook sends itself ("DBMK"): the machine skips these and only these.
+/// `dwExtraInfo` of the keys the hook sends itself ("DBMK"): the machines skip these and only these.
 pub const MASK_TAG: usize = 0x4442_4D4B;
 
-/// Whether an event is one of our own injected keys, which the machine skips: injected, and tagged with the hook's mask
-/// key tag ([`MASK_TAG`]) or the activation ladder's ([`LADDER_TAG`]: the Alt tap of dbb-shell's ladder and of the admin
-/// helper's). Only those keys: another program's injected key is input like any other, even while an activation runs.
+/// The tags of our own injected keys (`docs/start-launcher.md` 2.8): the mask key, the activation ladder's Alt tap, the
+/// launcher's replayed type-ahead, the top bar's synthetic Win taps.
+pub const OWN_TAGS: [usize; 4] = [MASK_TAG, LADDER_TAG, REPLAY_TAG, SYNTH_TAG];
+
+/// Whether an event is one of our own injected keys, which both machines skip: injected, and tagged with one of
+/// [`OWN_TAGS`]: the hook's mask key ([`MASK_TAG`]), the activation ladder's Alt tap ([`LADDER_TAG`]: dbb-shell's ladder
+/// and the admin helper's), the replayed type-ahead ([`REPLAY_TAG`]) or a synthetic key of the top bar ([`SYNTH_TAG`]).
+/// Only those keys: another program's injected key is input like any other, even while an activation runs.
 pub fn is_own_key(flags: u32, extra: usize) -> bool {
-    flags & LLKHF_INJECTED != 0 && (extra == MASK_TAG || extra == LADDER_TAG)
+    flags & LLKHF_INJECTED != 0 && OWN_TAGS.contains(&extra)
 }
 
 /// What the thread does to its keyboard hook.
@@ -82,6 +88,65 @@ pub fn key_of(vk: u32, flags: u32, time: u32, mods: (bool, bool, bool)) -> Key {
         injected: false,
     }
 }
+
+/// Whether a foreground change is Windows' own Start coming up while the launcher is active: our keyboard hook may have
+/// been removed silently, so it is installed again (`start_in_front`: the foreground window is Start's host; the
+/// caller asks only for the foreground event of an active launcher).
+pub fn start_reinstalls(event: u32, launcher_active: bool, start_in_front: bool) -> bool {
+    event == EVENT_SYSTEM_FOREGROUND && launcher_active && start_in_front
+}
+
+/// The physical key states the Win machine needs for a key down, read before the event is processed
+/// (`GetAsyncKeyState(..) & 0x8000`; inside a low-level hook they are still the states before the event).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Physical {
+    /// The key of this event was already down.
+    pub repeat: bool,
+    /// Bit 1: `VK_LWIN` down, bit 2: `VK_RWIN` down.
+    pub wins_down: u8,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+/// The Win machine's input for one raw event. `physical` is read by the caller for a down only: an up's are not read
+/// and the machine ignores them there.
+pub fn win_key_in(vk: u32, scan: u32, flags: u32, time: u32, physical: Physical) -> KeyIn {
+    KeyIn {
+        vk,
+        scan,
+        flags,
+        up: flags & LLKHF_UP != 0,
+        repeat: physical.repeat,
+        own: false,
+        alt: flags & LLKHF_ALTDOWN != 0,
+        ctrl: physical.ctrl,
+        shift: physical.shift,
+        wins_down: physical.wins_down,
+        time,
+    }
+}
+
+/// Whether the hook reads the [`Physical`] states for this event: every down.
+pub fn needs_physical(flags: u32) -> bool {
+    flags & LLKHF_UP == 0
+}
+
+/// The scoped mouse hook's event: a button down (left, right, middle, X) or a wheel turn (vertical or horizontal).
+/// Moves and button releases are not reported.
+pub fn mouse_event(message: u32) -> Option<Mouse> {
+    match message {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => Some(Mouse::Button),
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => Some(Mouse::Wheel),
+        _ => None,
+    }
+}
+
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_RBUTTONDOWN: u32 = 0x0204;
+const WM_MBUTTONDOWN: u32 = 0x0207;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_XBUTTONDOWN: u32 = 0x020B;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
 
 /// Whether the hook needs the Shift, Ctrl and Windows key states for this event (two syscalls each: only a Tab press
 /// uses them).

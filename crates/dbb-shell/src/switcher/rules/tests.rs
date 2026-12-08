@@ -108,3 +108,86 @@ fn only_a_tab_press_needs_the_modifier_states() {
     assert!(!needs_modifiers(VK_TAB, 0x80));
     assert!(!needs_modifiers(0x41, 0x20));
 }
+
+#[test]
+fn all_four_tags_are_own_keys_when_injected_and_only_then() {
+    assert_eq!(OWN_TAGS, [MASK_TAG, LADDER_TAG, REPLAY_TAG, SYNTH_TAG]);
+    for (i, a) in OWN_TAGS.iter().enumerate() {
+        for b in &OWN_TAGS[i + 1..] {
+            assert_ne!(a, b, "the tags tell the keys apart");
+        }
+    }
+    for tag in OWN_TAGS {
+        assert!(is_own_key(0x10, tag), "{tag:#x}");
+        assert!(is_own_key(0x10 | 0x80, tag), "{tag:#x}, the key up");
+        assert!(!is_own_key(0, tag), "{tag:#x} without the injected flag");
+        assert!(
+            !is_own_key(0x80, tag),
+            "{tag:#x} up without the injected flag"
+        );
+        assert!(
+            !is_own_key(0x10, tag + 1),
+            "{tag:#x} + 1 is another program's"
+        );
+    }
+    assert!(!is_own_key(0x10, 0));
+}
+
+#[test]
+fn the_launcher_tags_equal_the_ones_the_rest_of_the_shell_uses() {
+    // The mask key and the ladder's Alt tap are defined in two places (`dbb_launcher` cannot see dbb-shell or
+    // dbb-activate); a drift would make one machine take our own key for the user's.
+    assert_eq!(dbb_launcher::winkey::MASK_TAG, MASK_TAG);
+    assert_eq!(dbb_launcher::winkey::LADDER_TAG, dbb_activate::LADDER_TAG);
+    assert_eq!(dbb_launcher::winkey::LADDER_TAG, LADDER_TAG);
+    assert_eq!(dbb_launcher::winkey::REPLAY_TAG, REPLAY_TAG);
+    assert_eq!(dbb_launcher::winkey::SYNTH_TAG, SYNTH_TAG);
+}
+
+#[test]
+fn windows_start_in_front_reinstalls_only_for_an_active_launcher_and_a_foreground_event() {
+    assert!(start_reinstalls(EVENT_SYSTEM_FOREGROUND, true, true));
+    assert!(!start_reinstalls(EVENT_SYSTEM_FOREGROUND, false, true));
+    assert!(!start_reinstalls(EVENT_SYSTEM_FOREGROUND, true, false));
+    assert!(!start_reinstalls(EVENT_SYSTEM_SWITCHSTART, true, true));
+}
+
+#[test]
+fn the_win_machines_input_carries_the_flags_and_the_physical_states() {
+    let phys = Physical {
+        repeat: true,
+        wins_down: 2,
+        ctrl: true,
+        shift: false,
+    };
+    let k = win_key_in(0x5B, 0x15B, 0x01 | 0x20, 900, phys);
+    assert_eq!((k.vk, k.scan, k.flags, k.time), (0x5B, 0x15B, 0x21, 900));
+    assert_eq!((k.up, k.alt, k.own), (false, true, false));
+    assert_eq!(
+        (k.repeat, k.wins_down, k.ctrl, k.shift),
+        (true, 2, true, false)
+    );
+    let up = win_key_in(0x41, 0x1E, 0x80, 5, Physical::default());
+    assert!(up.up && !up.alt && !up.repeat && up.wins_down == 0);
+}
+
+#[test]
+fn the_physical_states_are_read_for_a_down_only() {
+    assert!(needs_physical(0));
+    assert!(needs_physical(0x20));
+    assert!(!needs_physical(0x80));
+}
+
+#[test]
+fn the_scoped_mouse_hook_reports_button_downs_and_wheel_turns_only() {
+    for down in [0x0201, 0x0204, 0x0207, 0x020B] {
+        assert_eq!(mouse_event(down), Some(Mouse::Button), "{down:#x}");
+    }
+    for wheel in [0x020A, 0x020E] {
+        assert_eq!(mouse_event(wheel), Some(Mouse::Wheel), "{wheel:#x}");
+    }
+    // A move, and the releases of the buttons.
+    for other in [0x0200, 0x0202, 0x0205, 0x0208, 0x020C] {
+        assert_eq!(mouse_event(other), None, "{other:#x}");
+    }
+}

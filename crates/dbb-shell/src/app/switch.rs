@@ -31,6 +31,12 @@ pub(super) fn wanted(enabled: bool, locked: bool) -> bool {
     enabled && !locked
 }
 
+/// `launcher.enabled` and `launcher.win_key` and the session is not locked: the launcher's Win key machine is wanted (it
+/// is active unless a fullscreen app is in front or Sticky Keys is on, `switcher::LauncherGate`).
+pub(super) fn launcher_wanted(setting: bool, locked: bool) -> bool {
+    setting && !locked
+}
+
 /// What a session change does to the switcher.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct SessionEffect {
@@ -75,6 +81,8 @@ pub(super) struct SwitchState {
     enabled: bool,
     /// The session is locked (the hook thread is not wanted then).
     locked: bool,
+    /// `launcher.enabled && launcher.win_key`.
+    launcher: bool,
 }
 
 impl SwitchState {
@@ -87,7 +95,16 @@ impl SwitchState {
             hook,
             enabled: false,
             locked: false,
+            launcher: false,
         }
+    }
+
+    /// The settings `launcher.enabled && launcher.win_key`: the one keyboard hook also serves the launcher's Win key
+    /// machine, which is not active over a fullscreen app, with the session locked or with Sticky Keys on.
+    pub(super) fn set_launcher(&mut self, setting: bool) {
+        self.launcher = setting;
+        self.hook
+            .set_launcher(launcher_wanted(setting, self.locked));
     }
 
     /// The settings: `switcher.enabled` and `switcher.in_fullscreen` (which counts only with the switcher on).
@@ -102,6 +119,8 @@ impl SwitchState {
     pub(super) fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
         self.hook.set_wanted(wanted(self.enabled, locked));
+        self.hook
+            .set_launcher(launcher_wanted(self.launcher, locked));
     }
 
     /// A session change message.
@@ -134,6 +153,11 @@ impl SwitchState {
     /// Resume from sleep, a display change: Windows may have dropped the hook.
     pub(super) fn reinstall(&mut self) {
         self.hook.reinstall();
+    }
+
+    /// Sticky Keys was switched on or off (`WM_SETTINGCHANGE`, `SPI_SETSTICKYKEYS`): the launcher's gate reads it again.
+    pub(super) fn refresh_sticky(&mut self) {
+        self.hook.refresh_sticky();
     }
 
     /// The app ends: the thread is asked to end (nothing waits).

@@ -1053,7 +1053,7 @@ possible; not by agents):
 5. Switcher on: quick tap swaps the last two windows without a flash; hold shows the glass; Tab, Shift+Tab, arrows,
    mouse, Esc, Delete/W; Alt release in Notepad and Firefox opens no menu bar.
 6. An elevated window in front (an admin terminal): Alt+Tab shows Windows' switcher; then a normal window: ours.
-7. VALORANT (or any fullscreen game) in front: Alt+Tab is Windows'; the log shows `switcher hook: uninstalled
+7. VALORANT (or any fullscreen game) in front: Alt+Tab is Windows'; the log shows `keyboard hook: uninstalled
    (fullscreen front)`; after leaving the game it is installed again.
 8. Kill the UI process during a held Alt: the next Tab opens Windows' switcher. Lock and unlock: ours again.
 9. Idle cost: with the switcher on and nothing typed, the hook thread uses no CPU (Process Explorer, 60 s); with the

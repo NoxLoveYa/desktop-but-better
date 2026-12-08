@@ -5,7 +5,10 @@
 /// - `vk`, `scan`, `flags`: from `KBDLLHOOKSTRUCT` (`scan` and `flags` also feed the replay).
 /// - `repeat`: the key was **already down before this event**, as read with `GetAsyncKeyState(vk) & 0x8000` before
 ///   the event is processed (inside a low-level hook that state is still the one before the event). It follows the
-///   physical key, so a lost up costs nothing: the next press has `repeat == false` and starts over.
+///   physical key, so a lost up costs nothing: the next press has `repeat == false` and starts over. A swallowed down
+///   never reaches that state, so the hook overrides `repeat` for the key it swallowed last: a down of that key within
+///   1100 ms of its previous down is a repeat (the tick refreshes on each), and the next other key's down, its up or
+///   the end of the launcher's turn clears the rule.
 /// - `own`: injected with one of our tags.
 /// - `alt` is `LLKHF_ALTDOWN`; `ctrl` and `shift` are `GetAsyncKeyState(VK_CONTROL / VK_SHIFT) & 0x8000` before the
 ///   event. The caller fills all three for **every down** (an up's are not read). What the machine does with them:
