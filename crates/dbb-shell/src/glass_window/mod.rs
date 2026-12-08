@@ -298,6 +298,13 @@ impl GlassWindow {
         &self.look
     }
 
+    /// Refraction with `glass.scheme = auto`: `true` stops every luma read after the first one that follows the window
+    /// going live (the hand-over's own read still runs), so content moving over a bright window never flips the inks.
+    /// The hold ends with `false`, and when the popup is hidden ([`hide_popup`](Self::hide_popup)). Draws nothing.
+    pub fn hold_scheme(&mut self, hold: bool) {
+        self.refraction.set_scheme_held(hold);
+    }
+
     /// Glass piece `i` (a rounded rectangle in window pixels): its sprite and its overlay, changed in one `draw`.
     pub fn set_glass(&mut self, i: usize, rect: RectF, radius: f32) {
         self.dirty |= self.content.set_piece(i, rect, radius);

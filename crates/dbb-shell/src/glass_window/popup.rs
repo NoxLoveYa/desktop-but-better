@@ -186,6 +186,8 @@ impl GlassWindow {
             let _ = ShowWindow(self.pair.visible, SW_HIDE);
         }
         self.shown = false;
+        // A parked window never carries a scheme hold to the next popup.
+        self.hold_scheme(false);
         // Off the screen: a running source is suspended (it is stopped when the window is dropped).
         self.set_refraction_hidden(true);
     }
