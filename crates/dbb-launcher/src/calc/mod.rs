@@ -1,1 +1,60 @@
-//! The calculator and quick answers: expressions, units, temperatures (§4.4).
+//! The calculator and quick answers: expressions, units, temperatures (§4.4). Pure: no I/O, no clock, no variables, and
+//! nothing the parser builds can run. `evaluate` is the one entry point.
+
+mod format;
+mod lex;
+mod parse;
+mod units;
+
+#[cfg(test)]
+mod tests;
+
+/// Longest query (in characters) that is evaluated.
+const MAX_CHARS: usize = 128;
+
+/// One calculator row's content.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    /// The result as a number: the expression's value, or the converted value of a unit answer.
+    pub value: f64,
+    /// The result as shown and copied: up to 12 significant digits in the user's decimal separator, without a unit.
+    pub text: String,
+    /// The second line: `"= 4.5"` for an expression, `"12 in → 30.48 cm"` for a unit answer.
+    pub detail: String,
+}
+
+/// Answers `query` when it is an arithmetic expression or a unit conversion, else `None` (the query is a search).
+///
+/// `decimal` is the user's decimal separator (`.` or `,`). With `,` a comma is never a thousands separator; with `.`
+/// a comma between groups of exactly three digits (`1,000`) is one. Needs a digit and at least one operator, function
+/// or parenthesis (a bare number is a search). Refused: over 128 characters, nesting deeper than 32, division by zero
+/// and any step that is not finite. `sin`, `cos` and `tan` take radians; `log` is base 10; `mod` is the remainder of
+/// the division, with the sign of the left operand.
+pub fn evaluate(query: &str, decimal: char) -> Option<Answer> {
+    let query = query.trim();
+    if query.chars().count() > MAX_CHARS || !query.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    units::answer(query, decimal).or_else(|| expression(query, decimal))
+}
+
+fn expression(query: &str, decimal: char) -> Option<Answer> {
+    let chars: Vec<char> = query.chars().collect();
+    let toks = lex::lex(&chars, decimal)?;
+    if is_bare_number(&toks) {
+        return None;
+    }
+    let value = parse::eval(&toks)?;
+    let text = format::number(value, decimal);
+    Some(Answer {
+        value,
+        detail: format!("= {text}"),
+        text,
+    })
+}
+
+/// A number alone, with at most one leading sign: "2024", "-5", "1e3", "0xFF".
+fn is_bare_number(toks: &[lex::Tok]) -> bool {
+    use lex::Tok::{Num, Op};
+    matches!(toks, [Num(_)] | [Op('+' | '-'), Num(_)])
+}
