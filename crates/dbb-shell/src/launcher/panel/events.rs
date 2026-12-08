@@ -23,6 +23,9 @@ impl Panel {
         if self.motion.closing() {
             return self.while_closing(event);
         }
+        if matches!(event, Event::Key(_) | Event::KeyRepeat(_) | Event::Char(_)) {
+            crate::trace::launcher::input();
+        }
         match event {
             Event::Key(vk) => self.key(vk, false),
             Event::KeyRepeat(vk) => self.key(vk, true),

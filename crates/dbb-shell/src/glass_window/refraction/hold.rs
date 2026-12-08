@@ -155,6 +155,9 @@ impl GlassWindow {
     pub(super) fn note_session(&mut self, why: u32) {
         self.refraction.stats.sessions += 1;
         crate::trace::count("sessions", why);
+        if self.refraction.popup {
+            crate::trace::launcher::session();
+        }
     }
 
     /// The machine stopped the source: parked when the setting left refraction ([`should_park`]), ended otherwise.

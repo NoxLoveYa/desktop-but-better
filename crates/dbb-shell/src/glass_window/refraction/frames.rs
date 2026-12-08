@@ -105,6 +105,10 @@ impl GlassWindow {
     pub(super) fn present_first(&mut self) {
         self.draw_frame();
         log::info!("refraction {:#x}: live", self.hwnd());
+        if self.refraction.popup {
+            let stats = self.refraction.stats;
+            crate::trace::launcher::liquid(stats.sessions, stats.reused);
+        }
     }
 
     /// The first refraction frame is on screen: the DWM sprites go now (see `draw_frame`). They are left for one

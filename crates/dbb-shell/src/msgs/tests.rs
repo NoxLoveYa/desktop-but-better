@@ -60,6 +60,41 @@ fn a_reveal_request_carries_the_monitor_point_or_none() {
 }
 
 #[test]
+fn a_launcher_start_carries_the_monitor_centre_or_none() {
+    for p in [(0, 0), (2_560, 40), (-1_920, 1_000)] {
+        assert_eq!(
+            decode_launcher_start(1, dbb_taskbar::supervise::pack_point(p)),
+            Some(p)
+        );
+    }
+    assert_eq!(decode_launcher_start(0, 0), None, "the cursor's monitor");
+    // No app window exists in a test: nothing is posted.
+    assert!(!post_launcher_start(None));
+    assert!(!post_launcher_start(Some(dbb_win::backdrop::Rect {
+        left: 0,
+        top: 0,
+        right: 100,
+        bottom: 50
+    })));
+}
+
+#[test]
+fn the_launcher_messages_are_listed_and_the_popup_frame_message_is_not_one_of_the_app_window() {
+    let id = |name: &str| {
+        APP_MESSAGES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|&(_, v)| v)
+    };
+    assert_eq!(id("switcher::WM_APP_LAUNCHER"), Some(WM_APP + 0x82));
+    assert_eq!(id("launcher::WM_APP_LAUNCHER_DATA"), Some(WM_APP + 0x83));
+    assert_eq!(id("WM_APP_LAUNCHER_START"), Some(WM_APP + 0x17));
+    assert_eq!(id("WM_APP_STICKY_KEYS"), Some(WM_APP + 0x18));
+    // The popup input windows' `WM_FRAME` (`popup::frame`) is their own: it must not equal an id the app window handles.
+    assert!(APP_MESSAGES.iter().all(|&(_, v)| v != WM_APP + 0x50));
+}
+
+#[test]
 fn the_reveal_point_is_the_menu_anchor_else_the_cursor() {
     assert_eq!(
         reveal_point(Some((10, 20)), || panic!("the cursor is not read")),
@@ -94,6 +129,8 @@ fn the_app_messages_are_distinct() {
         WM_APP_TRAY_HOST,
         WM_APP_EXPLORER_ANSWERED,
         WM_APP_MEDIA,
+        WM_APP_LAUNCHER_START,
+        WM_APP_STICKY_KEYS,
     ];
     for (i, a) in all.iter().enumerate() {
         assert!(all[i + 1..].iter().all(|b| a != b));

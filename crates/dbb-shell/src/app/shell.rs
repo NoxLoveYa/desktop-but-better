@@ -461,6 +461,9 @@ impl App {
         if hooks.switcher {
             self.sync_switcher();
         }
+        if hooks.launcher {
+            self.sync_launcher();
+        }
         if hooks.admin_windows {
             self.sync_admin();
         }

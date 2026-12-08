@@ -37,6 +37,7 @@ impl Launcher {
             Msg::Apps { epoch, event } => self.apps_event(epoch, event, rebuild),
             Msg::Cpl { epoch, event } => self.cpl_event(epoch, event, rebuild),
             Msg::Words { epoch, words } if epoch == self.words_epoch && self.cfg.enabled => {
+                crate::trace::mark("launcher: Settings words read");
                 self.words = words;
                 *rebuild = true;
             }
@@ -69,6 +70,7 @@ impl Launcher {
                 Arc::default()
             }
         };
+        crate::trace::mark("launcher: apps listed");
         self.apps_list = Some(list);
         *rebuild = true;
         // The Settings index is read once the app list is in.
@@ -86,6 +88,7 @@ impl Launcher {
         }
         match event {
             CplEvent::List(list) => {
+                crate::trace::mark("launcher: Control Panel items listed");
                 self.cpl_list = Some(list);
                 *rebuild = true;
             }
@@ -108,6 +111,7 @@ impl Launcher {
                 Vec::new()
             }
         };
+        crate::trace::launcher::files_answered(generation);
         self.files = Some((generation, docs));
         true
     }

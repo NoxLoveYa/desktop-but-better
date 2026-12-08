@@ -249,6 +249,7 @@ impl Launcher {
     /// Starts or stops the apps thread. Whether the list went away.
     fn sync_apps(&mut self, want: bool) -> bool {
         if want && self.apps.is_none() {
+            crate::trace::mark("launcher: apps thread starts");
             self.apps_epoch = self.next_epoch();
             self.apps = Some(self.os.start_apps(Arc::clone(&self.mail), self.apps_epoch));
         } else if !want {
@@ -264,6 +265,7 @@ impl Launcher {
     /// Starts or stops the Control Panel thread. Whether the list went away.
     fn sync_cpl(&mut self, want: bool) -> bool {
         if want && self.cpl.is_none() {
+            crate::trace::mark("launcher: Control Panel thread starts");
             self.cpl_epoch = self.next_epoch();
             self.cpl = Some(self.os.start_cpl(Arc::clone(&self.mail), self.cpl_epoch));
         } else if !want {
