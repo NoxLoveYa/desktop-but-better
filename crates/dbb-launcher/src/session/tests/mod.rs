@@ -13,6 +13,7 @@ use crate::view::View;
 
 mod basics;
 mod files;
+mod guard;
 mod late;
 mod menus;
 mod power;

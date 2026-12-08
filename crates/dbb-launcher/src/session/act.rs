@@ -2,7 +2,7 @@
 
 use crate::catalog::{Entry, Kind};
 use crate::intent::{Intent, Target};
-use crate::nav::{EnterResult, ARM_MS};
+use crate::nav::EnterResult;
 use crate::view::{Focus, FooterItem, Row};
 
 use super::refusal;
@@ -15,7 +15,18 @@ fn is_pick_key(key: &str) -> bool {
 
 impl Session {
     /// Enter, with Ctrl (open the file's location) and Shift (run as administrator) already told apart.
+    ///
+    /// Two guards come first. The Enter right after the armed row vanished is ignored. A plain Enter on the armed row
+    /// before the confirm delay has passed is ignored too, whatever the row: it is the Enter that opened the panel
+    /// or a double press, not a decision.
     pub(super) fn enter_key(&mut self, ctrl: bool, shift: bool, now_ms: u64, o: &mut Outcome) {
+        if std::mem::take(&mut self.ignore_enter) {
+            return;
+        }
+        let selected = self.nav.focus();
+        if !ctrl && selected.is_some_and(|f| self.confirms_too_soon(f, now_ms)) {
+            return;
+        }
         if !ctrl {
             // `Nav::enter` finds the arming the second Enter needs: it is not ended before.
             self.activate(now_ms, o);
@@ -28,7 +39,7 @@ impl Session {
     /// Enter or a click on the selection. A power row that needs a second Enter is armed by the first one.
     pub(super) fn activate(&mut self, now_ms: u64, o: &mut Outcome) {
         match self.nav.enter(&self.rows, now_ms) {
-            EnterResult::Armed => self.arm_until = Some(now_ms.saturating_add(ARM_MS)),
+            EnterResult::Armed => self.armed_at = Some(now_ms),
             EnterResult::Nothing => {}
             EnterResult::Act => self.act_on_selection(o),
         }

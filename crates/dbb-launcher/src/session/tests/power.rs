@@ -25,7 +25,7 @@ fn restart_arms_then_the_second_enter_acts_and_closes() {
     let armed = &s.view().rows[0];
     assert!(armed.armed);
     assert_eq!(armed.detail, "Press Enter again to restart");
-    let o = press_at(&mut s, VK_RETURN, T0 + 500);
+    let o = press_at(&mut s, VK_RETURN, T0 + 700);
     assert_eq!(o.intents, vec![power_intent(Power::Restart)]);
     assert_eq!(o.forced_power, None);
     assert!(o.close);
@@ -162,7 +162,7 @@ fn enter_keeps_its_own_rule_after_a_click_arming() {
     let mut s = session();
     type_text(&mut s, "restart");
     s.click(Focus::Row(0), false, T0);
-    let o = press_at(&mut s, VK_RETURN, T0 + 100);
+    let o = press_at(&mut s, VK_RETURN, T0 + 700);
     assert_eq!(o.intents, vec![power_intent(Power::Restart)]);
 }
 
@@ -204,7 +204,7 @@ fn update_and_shut_down_arms_like_the_other_power_rows() {
     type_text(&mut s, "update and shut");
     assert_eq!(s.view().rows[0].key, "act:update-shutdown");
     assert!(press(&mut s, VK_RETURN).intents.is_empty());
-    let o = press_at(&mut s, VK_RETURN, T0 + 1);
+    let o = press_at(&mut s, VK_RETURN, T0 + 700);
     assert_eq!(o.intents, vec![power_intent(Power::UpdateShutDown)]);
 }
 
@@ -220,7 +220,7 @@ fn a_refused_power_action_reopens_with_an_armed_anyway_row() {
     assert!(first.armed);
     assert!(first.detail.starts_with(SOMEONE), "{}", first.detail);
     assert_eq!(v.focus, Some(Focus::Row(0)));
-    let o = press_at(&mut s, VK_RETURN, T0 + 400);
+    let o = press_at(&mut s, VK_RETURN, T0 + 700);
     assert_eq!(o.forced_power, Some(Power::Restart));
     assert!(o.intents.is_empty(), "a plain power intent never goes out");
     assert!(o.close);
@@ -245,7 +245,7 @@ fn the_anyway_row_needs_a_second_enter_after_the_arming_ran_out() {
     let o = press_at(&mut s, VK_RETURN, T0 + 4_000);
     assert_eq!(o.forced_power, None, "the first Enter only arms");
     assert!(s.view().rows[0].armed);
-    let o = press_at(&mut s, VK_RETURN, T0 + 4_100);
+    let o = press_at(&mut s, VK_RETURN, T0 + 4_700);
     assert_eq!(o.forced_power, Some(Power::ShutDown));
 }
 
@@ -274,7 +274,7 @@ fn a_query_hides_the_anyway_row_and_a_plain_restart_stays_plain() {
         "a typed character ended the arming"
     );
     press_at(&mut s, VK_RETURN, T0 + 100);
-    let o = press_at(&mut s, VK_RETURN, T0 + 200);
+    let o = press_at(&mut s, VK_RETURN, T0 + 800);
     assert_eq!(o.intents, vec![power_intent(Power::Restart)]);
     assert_eq!(o.forced_power, None);
 }
@@ -314,7 +314,7 @@ fn the_anyway_key_acts_only_for_this_sessions_refusal() {
     s.set_catalog(catalog_of(entries));
     type_text(&mut s, "rogue");
     let o = press_at(&mut s, VK_RETURN, T0);
-    let o2 = press_at(&mut s, VK_RETURN, T0 + 100);
+    let o2 = press_at(&mut s, VK_RETURN, T0 + 700);
     assert!(o.forced_power.is_none() && o2.forced_power.is_none() && !o2.close);
 }
 

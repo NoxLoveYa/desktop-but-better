@@ -80,6 +80,7 @@ impl Session {
     /// top. Otherwise rows arrived or left while the query stayed (`Nav::rows_changed`): the selection and the
     /// arming stay on their row.
     pub(super) fn rebuild(&mut self, reset: bool) {
+        let was_armed = self.nav.armed_row(&self.rows).is_some();
         self.rows = self.build_rows();
         let empty = self.field.is_empty();
         if reset {
@@ -91,6 +92,23 @@ impl Session {
         let was_field = self.nav.focus() == Some(Focus::Field);
         self.nav.rows_changed(&self.rows, self.pins.len());
         if was_field {
+            self.select_initial();
+        }
+        if was_armed && self.nav.armed_row(&self.rows).is_none() {
+            self.armed_row_lost();
+        }
+    }
+
+    /// A late change removed the armed row: the selection would otherwise land on whatever took its index, and an
+    /// Enter pressed a moment later could act on it. It goes to the top hit (row 0 with an empty query), and the next
+    /// Enter is ignored.
+    fn armed_row_lost(&mut self) {
+        self.ignore_enter = true;
+        if self.field.is_empty() {
+            if !self.rows.is_empty() {
+                self.nav.select(Focus::Row(0));
+            }
+        } else {
             self.select_initial();
         }
     }
@@ -160,7 +178,7 @@ impl Session {
     pub(super) fn sync_view(&mut self) {
         let armed = self.nav.armed_row(&self.rows);
         if armed.is_none() {
-            self.arm_until = None;
+            self.armed_at = None;
         }
         let mut rows = self.rows.clone();
         if let Some(row) = armed.and_then(|i| rows.get_mut(i)) {

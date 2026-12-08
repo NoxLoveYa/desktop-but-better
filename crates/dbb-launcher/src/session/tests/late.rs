@@ -55,7 +55,7 @@ fn late_rows_keep_the_arming() {
     let armed = v.rows.iter().position(|r| r.armed).expect("still armed");
     assert_eq!(v.rows[armed].key, "act:restart");
     assert_eq!(v.focus, Some(Focus::Row(armed)));
-    let o = press_at(&mut s, VK_RETURN, T0 + 100);
+    let o = press_at(&mut s, VK_RETURN, T0 + 700);
     assert_eq!(
         o.intents,
         vec![power_intent(Power::Restart)],

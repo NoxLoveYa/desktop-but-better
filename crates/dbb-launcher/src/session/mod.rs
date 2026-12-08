@@ -13,11 +13,16 @@
 //! - The initial selection is the top hit, else the calculator row, else the first row.
 //! - File answers carry a generation from a process-wide counter; only the answer to the last request of this session
 //!   counts ([`files`]).
-//! - A power row's second Enter acts; a held Enter (auto-repeat) is ignored. A click arms like Enter, and a second
-//!   click acts only `CLICK_CONFIRM_MS` after the arming, so a double-click never acts.
+//! - A power row's second Enter acts; a held Enter or Esc (auto-repeat) is ignored. A click arms like Enter. A second
+//!   click or Enter acts only once the confirm delay has passed since the arming (`max(CLICK_CONFIRM_MS, double-click
+//!   time + 100 ms)`, [`Session::set_double_click_ms`]), so a double-click never acts and neither does an Enter
+//!   pressed right as the panel opens.
 //! - After the system refused a power action ([`Refusal`]) the session starts with an armed "... anyway" row; its
 //!   second Enter sets [`Outcome::forced_power`] (never an `Intent::Power`, so a plain action can never force). The
-//!   row is shown only while the query is empty, so it is never the default selection of a query.
+//!   row is shown only while the query is empty, so it is never the default selection of a query; with a query the
+//!   refusal is only recorded and nothing is armed.
+//! - When a late change removes the armed row, the selection goes to the top hit (row 0 with an empty query) and the
+//!   next Enter is ignored, so it cannot act on whatever took the place.
 //! - One timer ([`Timer`]): the files debounce, the files answer's safety net and the arming timeout, whichever is
 //!   first.
 
@@ -39,7 +44,7 @@ use crate::catalog::{Catalog, Doc, Facts, Folded, Tile};
 use crate::field::Field;
 use crate::intent::{Intent, Power};
 use crate::layout::{self, RectI};
-use crate::nav::Nav;
+use crate::nav::{Nav, ARM_MS};
 use crate::usage::Usage;
 use crate::view::{Focus, Row, View};
 
@@ -56,9 +61,14 @@ pub const FILES_DEBOUNCE_MS: u64 = 100;
 /// How long a files request waits for its answer before the Files section stops being "on its way" (the worker
 /// always answers, even with an empty list; this only covers a worker that died or hung). A late answer still counts.
 pub const FILES_ANSWER_TIMEOUT_MS: u64 = 5_000;
-/// A second click on an armed power row acts only this long after the arming: beyond the default double-click time
-/// (500 ms), so a double-click arms and never acts.
+/// A second click or Enter on an armed row acts only this long after the arming (at least; see
+/// [`Session::set_double_click_ms`]): beyond the default double-click time (500 ms), so a double-click arms and never
+/// acts.
 pub const CLICK_CONFIRM_MS: u64 = 600;
+/// The double-click time before the shell tells the session the user's (the system default).
+const DEFAULT_DOUBLE_CLICK_MS: u32 = 500;
+/// How much longer than the double-click time the confirm delay is.
+const CONFIRM_MARGIN_MS: u64 = 100;
 /// Rows a page key moves before the first layout is known.
 const DEFAULT_PAGE: usize = 8;
 /// Recent rows shown (§5).
@@ -90,6 +100,8 @@ pub struct Outcome {
     /// What the shell does, in order.
     pub intents: Vec<Intent>,
     /// The timer. Every call that takes a clock restates it (`Start` or `Stop`); the others leave it (`Keep`).
+    /// Two calls restate it without taking one: `set_files` (an accepted answer ends the safety net) and
+    /// `set_facts` (turning `file_search` on during a query starts the debounce); both count from the last clock.
     pub timer_ms: Timer,
     /// The second Enter on an "... anyway" row: run this power action with `SHUTDOWN_FORCE_OTHERS` (L7c's
     /// `PowerAction::*Anyway`). It is never also in `intents`. Stands in for forced variants of `intent::Power`.
@@ -122,7 +134,12 @@ pub struct Session {
     now_ms: u64,
     /// The running call took a clock, so its outcome restates the timer.
     clocked: bool,
-    arm_until: Option<u64>,
+    /// When the armed row was armed (the arming ends `ARM_MS` later); `None` when nothing is armed.
+    armed_at: Option<u64>,
+    /// The user's double-click time, for the confirm delay.
+    double_click_ms: u32,
+    /// The armed row was removed by a late change: the next Enter is ignored.
+    ignore_enter: bool,
     view: View,
 }
 
@@ -155,7 +172,9 @@ impl Session {
             viewport: None,
             now_ms: 0,
             clocked: false,
-            arm_until: None,
+            armed_at: None,
+            double_click_ms: DEFAULT_DOUBLE_CLICK_MS,
+            ignore_enter: false,
             view: View {
                 user,
                 ..View::default()
@@ -169,17 +188,23 @@ impl Session {
     /// The panel reopens after the system refused `power`: the first row is the armed "... anyway" twin with the
     /// reason, its second Enter acts. Other actions are ignored (only restart, shut down and the update rows can be
     /// refused for this reason; the session comes back unchanged and the outcome empty). `now_ms` starts the 3 s
-    /// arming: the outcome's `timer_ms` is the timer the shell must start for it.
+    /// arming: the outcome's `timer_ms` is the timer the shell must start for it. The row is armed only when it is
+    /// shown (an empty query); with a query the refusal is recorded and nothing is armed. Its second Enter acts only
+    /// after the confirm delay.
     pub fn with_refusal(mut self, power: Power, refusal: Refusal, now_ms: u64) -> (Self, Outcome) {
         if !refusal::can_refuse(power) {
             return (self, Outcome::default());
         }
+        let refused = Refused { power, refusal };
         let o = self.run(|s, o| {
             s.at(now_ms);
-            s.refusal = Some(Refused { power, refusal });
+            s.refusal = Some(refused);
             s.rebuild(true);
-            s.nav.select(Focus::Row(0));
-            s.activate(now_ms, o);
+            let key = refused.row().key;
+            if let Some(i) = s.rows.iter().position(|r| r.key == key) {
+                s.nav.select(Focus::Row(i));
+                s.activate(now_ms, o);
+            }
         });
         (self, o)
     }
@@ -214,10 +239,12 @@ impl Session {
 
     /// The files worker answered. Only the answer to the last request this session made counts; every other
     /// generation (older, or from an earlier panel session) changes nothing. The worker always answers, even with an
-    /// empty list: that is what ends the Files section's "on its way".
+    /// empty list: that is what ends the Files section's "on its way". An accepted answer ends the safety net, so the
+    /// outcome restates the timer (counted from the last clock) and no wake comes `FILES_ANSWER_TIMEOUT_MS` later.
     pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome {
         self.run(|s, _| {
             if s.files.accept(generation, hits) {
+                s.clocked = true;
                 s.rebuild(false);
             }
         })
@@ -225,7 +252,9 @@ impl Session {
 
     /// A fact changed (updates pending, apps loaded, settings, the day). An open menu closes. Turning
     /// `file_search` on during a query asks for the files at once (due `FILES_DEBOUNCE_MS` after the last clock, and
-    /// the outcome starts the timer); turning it off drops them.
+    /// the outcome starts the timer: this is the one call without a clock that may return [`Timer::Start`]); turning
+    /// it off drops them. A fact that removes the armed row (`updates_pending` turning false) moves the selection to
+    /// the top hit and the next Enter is ignored.
     pub fn set_facts(&mut self, f: Facts) -> Outcome {
         self.run(|s, _| {
             s.close_menu();
@@ -251,6 +280,12 @@ impl Session {
     /// The catalog keys pinned to the dock (`dock.pinned`), for the context menu's dock row.
     pub fn set_dock_keys(&mut self, keys: Vec<String>) {
         self.dock_keys = keys;
+    }
+
+    /// The user's double-click time in milliseconds (`GetDoubleClickTime()`): the confirm delay of a second click or
+    /// Enter on an armed row is `max(CLICK_CONFIRM_MS, ms + 100)`. Defaults to 500, the system default.
+    pub fn set_double_click_ms(&mut self, ms: u32) {
+        self.double_click_ms = ms;
     }
 
     /// The work area and DPI of this open: page keys move by the rows that fit, and the selection scrolls into view.
@@ -299,10 +334,8 @@ impl Session {
 
     /// The timer for the earliest thing due, `Stop` when nothing is.
     fn timer_ms(&self) -> Timer {
-        let due = [self.files.due(), self.arm_until]
-            .into_iter()
-            .flatten()
-            .min();
+        let arm_until = self.armed_at.map(|at| at.saturating_add(ARM_MS));
+        let due = [self.files.due(), arm_until].into_iter().flatten().min();
         match due {
             Some(due) => {
                 let ms = due

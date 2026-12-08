@@ -3,10 +3,10 @@
 use crate::field::EditKey;
 use crate::intent::Intent;
 use crate::layout;
-use crate::nav::{EscResult, Move, ARM_MS};
+use crate::nav::{EscResult, Move};
 use crate::view::Focus;
 
-use super::{Outcome, Session, CLICK_CONFIRM_MS};
+use super::{Outcome, Session, CLICK_CONFIRM_MS, CONFIRM_MARGIN_MS};
 
 pub(super) const VK_BACK: u32 = 0x08;
 pub(super) const VK_TAB: u32 = 0x09;
@@ -36,10 +36,16 @@ impl Session {
     /// Typed or pasted text, `raw` as the user wrote it. `decompose` is `nls::decompose` of one character (called at
     /// most once per distinct character of the query; the query folds from the characters' decompositions). More than
     /// one character counts as a paste (line breaks become spaces, 256 characters at most); one character is typed.
-    /// The selection goes to the top hit, and the files request is due `FILES_DEBOUNCE_MS` after `now_ms`.
+    /// The selection goes to the top hit, and the files request is due `FILES_DEBOUNCE_MS` after `now_ms`. A typed
+    /// control character (the `WM_CHAR` that follows an Enter, a Tab or a Backspace) is nothing: it returns before it
+    /// ends an arming or closes a menu.
     pub fn text(&mut self, raw: &str, decompose: &dyn Fn(char) -> String, now_ms: u64) -> Outcome {
+        if raw.chars().nth(1).is_none() && raw.chars().all(char::is_control) {
+            return Outcome::default();
+        }
         self.run(|s, _| {
             s.at(now_ms);
+            s.ignore_enter = false;
             s.nav.disarm();
             s.close_menu();
             let before = s.field.text().to_owned();
@@ -56,17 +62,20 @@ impl Session {
     }
 
     /// A key down. `vk` is the Windows virtual-key code; `repeat` is bit 30 of `WM_KEYDOWN`'s `lParam` (the key was
-    /// already down). A repeated Enter is ignored entirely: holding it never arms, acts or forces. Ctrl+V is the
-    /// shell's (it reads the clipboard on a worker and calls [`Session::text`]); every other key of §8.3 is handled
-    /// here.
+    /// already down). A repeated Enter or Esc is ignored entirely: holding Enter never arms, acts or forces, and a
+    /// held Esc clears the query but does not close the panel. Ctrl+V is the shell's (it reads the clipboard on a
+    /// worker and calls [`Session::text`]); every other key of §8.3 is handled here.
     pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, repeat: bool, now_ms: u64) -> Outcome {
         self.run(|s, o| {
-            if repeat && vk == VK_RETURN {
+            if repeat && (vk == VK_RETURN || vk == VK_ESCAPE) {
                 return;
             }
             s.at(now_ms);
             if is_modifier(vk) {
                 return;
+            }
+            if vk != VK_RETURN {
+                s.ignore_enter = false;
             }
             if s.view.menu.is_some() {
                 s.menu_key(vk, o);
@@ -179,12 +188,13 @@ impl Session {
         }
     }
 
-    /// A mouse click on `f`. Left opens it (a power row arms first, like Enter; a second click acts only
-    /// `CLICK_CONFIRM_MS` after the arming, so a double-click only arms), right opens its menu. A click with a menu
+    /// A mouse click on `f`. Left opens it (a power row arms first, like Enter; a second click acts only after the
+    /// confirm delay, so a double-click only arms), right opens its menu. A click with a menu
     /// open closes the menu and does nothing else.
     pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome {
         self.run(|s, o| {
             s.at(now_ms);
+            s.ignore_enter = false;
             if s.view.menu.take().is_some() || !s.exists(f) {
                 return;
             }
@@ -197,15 +207,22 @@ impl Session {
         })
     }
 
-    /// Whether a click on `f` would be the second click of a double-click on the armed row: it came less than
-    /// `CLICK_CONFIRM_MS` after the arming.
-    fn confirms_too_soon(&self, f: Focus, now_ms: u64) -> bool {
+    /// How long after the arming a second click or Enter may act: `CLICK_CONFIRM_MS`, or the user's double-click time
+    /// plus 100 ms when that is longer.
+    fn confirm_ms(&self) -> u64 {
+        CLICK_CONFIRM_MS.max(u64::from(self.double_click_ms) + CONFIRM_MARGIN_MS)
+    }
+
+    /// Whether a click or Enter on `f` would confirm the armed row too soon: it came less than the confirm delay
+    /// after the arming.
+    pub(super) fn confirms_too_soon(&self, f: Focus, now_ms: u64) -> bool {
         let Focus::Row(i) = f else {
             return false;
         };
-        let armed_at = self.arm_until.map(|until| until.saturating_sub(ARM_MS));
         self.nav.armed_row(&self.rows) == Some(i)
-            && armed_at.is_some_and(|at| now_ms < at.saturating_add(CLICK_CONFIRM_MS))
+            && self
+                .armed_at
+                .is_some_and(|at| now_ms < at.saturating_add(self.confirm_ms()))
     }
 
     /// The wheel: scrolls the rows by `rows` (positive: down). The selection stays.

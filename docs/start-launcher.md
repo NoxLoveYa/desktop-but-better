@@ -661,8 +661,16 @@ Decisions on the selection (L4, `dbb_launcher::nav`):
 - **Home / End** move the caret in a query: a selected row stays put. With an empty query they go to the first / last
   tile, row or footer item of the area the selection is in.
 - **Any key ends an arming** (Enter excepted), whether or not the selection moved; only a mouse hover on the same row
-  keeps it. The armed row is held by its key, not its index: rows arriving above it (§8.5) leave the arming and the
-  selection on the same row (`Nav::rows_changed`), and a second Enter acts only on the row with the armed key.
+  keeps it. Modifiers alone (Shift, Ctrl, Alt), a repeated Enter and a repeated Esc (auto-repeat) do not disarm, and a
+  typed control character (the `WM_CHAR` after Enter or Tab) is not text and does not either. The armed row is held by
+  its key, not its index: rows arriving above it (§8.5) leave the arming and the selection on the same row
+  (`Nav::rows_changed`), and a second Enter acts only on the row with the armed key.
+- **Confirm delay:** a second Enter or click on an armed row acts only `max(600 ms, double-click time + 100 ms)` after
+  the arming, so a double-click, or an Enter pressed as the panel opens (the "... anyway" row after a refusal
+  included), only arms. The shell passes the user's double-click time (`GetDoubleClickTime()`).
+- **The armed row disappears** (a late change such as `updates_pending` turning false): the selection moves to the top
+  hit (row 0 with an empty query) and the next Enter is ignored, so it cannot act on whatever took the row's place.
+- **A repeated Esc** is ignored: a held Esc clears the query but does not close the panel.
 - At most 18 pinned tiles count for the grid and the selection.
 
 Opening an item: `allow_foreground()` on the UI thread, the panel closes with `gives_foreground() == true`, then the
@@ -1319,7 +1327,7 @@ pub struct View {
 
 #### L14 session model (M to L, about 650 lines)
 
-- **Owns:** `crates/dbb-launcher/src/session/**` (`mod.rs`, `menu.rs`, `tests/…`).
+- **Owns:** `crates/dbb-launcher/src/session/**`.
 - **Inputs:** L0 types; L2 `fold`, `rank::rank`, `results::sections`, `actions`, `Usage`; L3 `calc::evaluate`; L4
   `Field`, `Nav`; L5 `index_sql::build`.
 - **Work:** the panel's whole behaviour without a window: the query (field), instant results on every change
@@ -1330,7 +1338,8 @@ pub struct View {
   pub const CALC_KEY: &str = "calc";                 // the calculator row's key
   pub const FILES_DEBOUNCE_MS: u64 = 100;            // typing pause before the files request
   pub const FILES_ANSWER_TIMEOUT_MS: u64 = 5_000;    // safety net: no answer, stop waiting
-  pub const CLICK_CONFIRM_MS: u64 = 600;             // a second click on an armed power row acts after this
+  pub const CLICK_CONFIRM_MS: u64 = 600;             // a second click or Enter on an armed row acts after this
+                                                     // (longer when the double-click time + 100 ms is more)
 
   pub struct Session { .. }
   pub enum Refusal { OthersSignedIn }                // why the system refused a power action (L7c's error)
@@ -1340,8 +1349,9 @@ pub struct View {
                        pub forced_power: Option<Power> /* second Enter on an "... anyway" row; never in intents */ }
   impl Session {
       pub fn new(catalog: Arc<Catalog>, pins: Vec<Tile>, recent: Vec<Doc>, user: String, facts: Facts) -> Self;
-      // The panel reopens after a refused power action: an armed "... anyway" row (empty query only); the
-      // outcome's timer is the arming timeout. Actions that cannot be refused: unchanged session, empty outcome.
+      // The panel reopens after a refused power action: an armed "... anyway" row (empty query only; with a
+      // query nothing is armed); the outcome's timer is the arming timeout. Its second Enter acts after the
+      // confirm delay. Actions that cannot be refused: unchanged session, empty outcome.
       pub fn with_refusal(self, power: Power, refusal: Refusal, now_ms: u64) -> (Self, Outcome);
       pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome;      // keeps query and, when possible, the selection; closes a menu
       pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome;            // closes a menu
@@ -1349,13 +1359,16 @@ pub struct View {
       pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome;   // other generation: ignored; the
                                                       // worker always answers, even with an empty list
       pub fn set_facts(&mut self, f: Facts) -> Outcome;               // closes a menu; file_search turned on during a query asks for files
+                                                      // (the one call without a clock that may return Timer::Start)
       pub fn set_usage(&mut self, u: &Usage);
       pub fn set_dock_keys(&mut self, keys: Vec<String>);             // catalog keys on the dock, for the menu's dock row
       pub fn set_viewport(&mut self, work: RectI, dpi: u32);          // page keys and scroll-into-view
+      pub fn set_double_click_ms(&mut self, ms: u32);                 // GetDoubleClickTime(); default 500
       // Typed (one character) or pasted text. `decompose` is nls::decompose of one character; the session calls
       // it once per distinct character of the query and folds from the results.
       pub fn text(&mut self, raw: &str, decompose: &dyn Fn(char) -> String, now_ms: u64) -> Outcome;
-      // `repeat` is bit 30 of WM_KEYDOWN's lParam; a repeated Enter is ignored (no arming, no acting).
+      // `repeat` is bit 30 of WM_KEYDOWN's lParam; a repeated Enter or Esc is ignored (no arming, no acting, no
+      // close). A typed control character in `text` is ignored.
       pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, repeat: bool, now_ms: u64) -> Outcome;
       pub fn hover(&mut self, f: Option<Focus>) -> Outcome;
       pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome;   // a power row arms; a second click acts after CLICK_CONFIRM_MS
@@ -1370,7 +1383,10 @@ pub struct View {
   The query's folded form needs `nls::decompose`, which is not pure: the caller passes its per-character form in
   `text` (a paste needs no alignment of two strings). Every call that takes a clock restates the timer (`Start` or
   `Stop`); the others leave it (`Keep`). A files request that gets no answer within `FILES_ANSWER_TIMEOUT_MS` stops
-  the Files section's wait (the timer drives it); a late answer to that request still counts.
+  the Files section's wait (the timer drives it); a late answer to that request still counts. `set_files` (an accepted
+  answer) restates the timer too, so no wake comes 5 s later. The caller must pass `repeat` from bit 30 of
+  `WM_KEYDOWN`'s `lParam`: the popup host's key event must carry it (L15 owns that change in `popup/`), and the shell
+  calls `set_double_click_ms(GetDoubleClickTime())` when it opens a session.
 - **Check:** scenario tests over a fixed catalog: typing "note" puts Notepad as top hit; "device m" finds the Control
   Panel item Device Manager by name, and "manager" finds it by its canonical-name keyword; "2+3*4" shows the calculator row first and Enter gives
   `Copy`; "restart" Enter arms, a second Enter gives `Power(Restart)` and `close`; "update" shows no update row with
