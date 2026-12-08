@@ -57,7 +57,7 @@ use super::Launcher;
 use crate::popup::{self, screen};
 use content::{Panel, Parts};
 use link::Data;
-use paint::{Painter, SharedIcons};
+use paint::{IconSource, Painter, SharedIcons};
 use ports::Ports;
 use texts::Texts;
 
@@ -74,7 +74,14 @@ pub(super) fn open(
     at: Option<Rect>,
     seq: Option<u32>,
 ) -> Result<(), String> {
-    let opened = open_now(l, ctx, settings, at, seq);
+    let mut show = |content: Box<dyn popup::Content>| popup::open(ctx, content);
+    let env = Env {
+        work_area_at: screen::work_area_at,
+        ports: Ports::system,
+        icons: || Box::new(SharedIcons(crate::apps::icons::shared())),
+        show: &mut show,
+    };
+    let opened = open_now(l, settings, at, seq, env);
     // No panel took the keys the hook held back for it: they go to the window they were meant for.
     if let (Err(_), Some(seq)) = (&opened, seq) {
         crate::switcher::hook::flush_typeahead(seq);
@@ -82,13 +89,22 @@ pub(super) fn open(
     opened
 }
 
+/// What an open asks of the system: the monitor, the ports, the icons and the popup itself (a window and a composition
+/// host). A test gives its own, so it can drive the real [`open_now`].
+struct Env<'a> {
+    work_area_at: fn(i32, i32) -> Option<(Rect, u32)>,
+    ports: fn() -> Ports,
+    icons: fn() -> Box<dyn IconSource>,
+    show: &'a mut dyn FnMut(Box<dyn popup::Content>) -> Result<(), String>,
+}
+
 /// [`open`] without the type-ahead's end: the panel's own `foreground_result` flushes it when it shows.
 fn open_now(
     l: &mut Launcher,
-    ctx: &popup::Context<'_>,
     settings: &Settings,
     at: Option<Rect>,
     seq: Option<u32>,
+    env: Env<'_>,
 ) -> Result<(), String> {
     if link::is_open() {
         return Ok(());
@@ -97,11 +113,12 @@ fn open_now(
     // waits for the app's turn it would run after `panel_opened` below, and close the panel this open is making.
     sync(l);
     let (x, y) = start::point(at, cursor);
-    let (work, dpi) = screen::work_area_at(x, y).ok_or("the monitor is unknown")?;
+    let (work, dpi) = (env.work_area_at)(x, y).ok_or("the monitor is unknown")?;
     let work = RectI::new(work.left, work.top, work.right, work.bottom);
     // First: it marks a refusal as shown, and the lists below are as the panel's session sees them.
     l.panel_opened();
-    let ports = Ports::system();
+    let ports = (env.ports)();
+    let panel_open = ports.panel_open;
     let data = Data::of(l);
     let src = start::Source {
         data: data.clone(),
@@ -119,7 +136,7 @@ fn open_now(
         work,
         dpi,
         ports,
-        icons: Box::new(SharedIcons(crate::apps::icons::shared())),
+        icons: (env.icons)(),
         painter: Painter::new(Texts::new()),
         seq,
         animate,
@@ -127,10 +144,10 @@ fn open_now(
     link::baseline(data);
     link::set_open(true);
     // Before the window: the first thing it does is take the foreground and flush the type-ahead into it.
-    crate::switcher::hook::set_launcher_panel_open(true);
-    let opened = popup::open(ctx, Box::new(panel));
+    panel_open(true);
+    let opened = (env.show)(Box::new(panel));
     if opened.is_err() {
-        crate::switcher::hook::set_launcher_panel_open(false);
+        panel_open(false);
         link::set_open(false);
         l.panel_closed();
     }

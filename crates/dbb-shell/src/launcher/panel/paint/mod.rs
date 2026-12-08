@@ -182,9 +182,15 @@ struct Painted {
     menu: usize,
 }
 
+/// Draws a glyph at a pixel size (`glyph::rasterize`; a test gives its own).
+type Rasterize = fn(Glyph, u32) -> Option<glyph::GlyphImage>;
+
 pub(in crate::launcher::panel) struct Painter {
     /// The image slot (below `I_ROW_ICON`) a glyph at a pixel size was given to the window in.
     glyph_images: HashMap<(Glyph, u32), usize>,
+    /// The glyphs at a size that could not be drawn: never tried again in this open.
+    glyph_failed: HashSet<(Glyph, u32)>,
+    rasterize: Rasterize,
     texts: Texts,
     painted: Painted,
 }
@@ -193,9 +199,17 @@ impl Painter {
     pub(in crate::launcher::panel) fn new(texts: Texts) -> Self {
         Self {
             glyph_images: HashMap::new(),
+            glyph_failed: HashSet::new(),
+            rasterize: glyph::rasterize,
             texts,
             painted: Painted::default(),
         }
+    }
+
+    /// Draws the glyphs with `rasterize` from now on.
+    #[cfg(test)]
+    pub(in crate::launcher::panel) fn set_rasterize(&mut self, rasterize: Rasterize) {
+        self.rasterize = rasterize;
     }
 
     /// The image slot of `glyph` at `size` px, once it was drawn.
@@ -322,15 +336,23 @@ impl Painter {
         cx: &Cx,
     ) {
         let size = at.w.round().max(1.0) as u32;
+        if self.glyph_failed.contains(&(g, size)) {
+            s.clear_quad(slot);
+            return;
+        }
         let image = match self.glyph_images.get(&(g, size)) {
             Some(image) => *image,
             None => {
                 // One image slot for each (glyph, size): the same glyph at two sizes never shares a raster.
                 let image = self.glyph_images.len();
-                let Some(rgba) = glyph::rasterize(g, size)
+                let Some(rgba) = (self.rasterize)(g, size)
                     .map(|i| i.rgba)
                     .filter(|rgba| !rgba.is_empty())
                 else {
+                    // No quad of an earlier glyph stays in this slot, and the next frame does not try again.
+                    log::warn!("launcher: a glyph could not be drawn");
+                    self.glyph_failed.insert((g, size));
+                    s.clear_quad(slot);
                     return;
                 };
                 if image >= I_ROW_ICON {

@@ -117,9 +117,17 @@ fn with<R>(f: impl FnOnce(&mut Link) -> R) -> R {
     LINK.with_borrow_mut(f)
 }
 
-/// The panel is open (from the start of `open` to the end of `Content::closed`).
+/// The panel is open (from the start of `open` to the end of `Content::closed`). Closed, the link holds nothing of the
+/// open that ended: no catalog, no waiting data, no paste (a worker still on its way fills a slot nobody has).
 pub(super) fn set_open(open: bool) {
-    with(|l| l.open = open);
+    with(|l| {
+        l.open = open;
+        if !open {
+            l.inbox = None;
+            l.given = None;
+            l.paste = PasteSlot::default();
+        }
+    });
 }
 
 pub(super) fn is_open() -> bool {

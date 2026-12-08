@@ -257,6 +257,13 @@ impl Panel {
 
     /// The launcher's data changed or the clipboard answered (`Content::external_changed`).
     pub(super) fn on_external(&mut self) -> Reply {
+        if self.motion.closing() {
+            // The panel takes no more input while it fades: a paste that arrives now is not typed, and the data is
+            // not needed by a panel that is going.
+            link::take_paste();
+            link::take_data();
+            return Reply::IDLE;
+        }
         let mut o = Outcome::default();
         if let Some(text) = link::take_paste() {
             let now = self.now();
@@ -278,8 +285,10 @@ impl Panel {
             o = merge(o, self.session.set_catalog(Arc::clone(&data.catalog)));
         }
         if old.pins != data.pins {
-            // A drag or a press holds tile numbers of the old list: it ends, and its release does nothing.
-            let held = self.drag.cancel() | self.pressed.take().is_some();
+            // A drag or a press on a tile holds tile numbers of the old list: it ends, and its release does nothing.
+            // A press on another control or on a menu item holds no tile number: it stays.
+            let on_tile = matches!(self.pressed, Some(Press::Control(Focus::Tile(_))));
+            let held = self.drag.cancel() | (on_tile && self.pressed.take().is_some());
             o = merge(o, self.session.set_pins(data.pins.clone()));
             o.redraw |= held;
         }

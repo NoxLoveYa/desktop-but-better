@@ -420,6 +420,51 @@ fn new_pins_end_a_drag_and_its_release_moves_nothing() {
 }
 
 #[test]
+fn new_pins_leave_a_press_on_another_control_alone() {
+    let mut f = Fixture::new(Spec {
+        pins: vec![tile("a")],
+        ..Spec::default()
+    });
+    let power = centre(f.panel.geo.footer_rect(FooterItem::Power));
+    down(&mut f, power);
+    let held = f.panel.pressed;
+    assert!(matches!(held, Some(Press::Control(Focus::Footer(_)))));
+    let mut d = f.panel.applied.clone();
+    d.pins = vec![tile("a"), tile("b")];
+    link::baseline(f.panel.applied.clone());
+    assert!(link::publish(d));
+    f.panel.on_external();
+    assert_eq!(f.panel.session.view().tiles.len(), 2);
+    assert_eq!(f.panel.pressed, held, "no tile number is held: it stays");
+}
+
+#[test]
+fn a_paste_and_data_that_arrive_during_the_close_motion_are_dropped() {
+    let mut f = Fixture::new(Spec {
+        animate: true,
+        ..Spec::default()
+    });
+    calls(|c| c.ctrl = true);
+    press(&mut f, 0x56);
+    assert_eq!(calls(|c| c.paste), 1);
+    calls(|c| c.ctrl = false);
+    press(&mut f, VK_ESCAPE);
+    assert!(f.panel.motion.closing(), "Esc starts the close motion");
+    // What the link holds for this open (the test's stand-in for `open`'s `baseline`), then the late arrivals.
+    link::baseline(f.panel.applied.clone());
+    link::paste_slot().finish(Some("late".to_owned()));
+    let mut d = f.panel.applied.clone();
+    d.pins = vec![tile("a")];
+    assert!(link::publish(d));
+    let r = f.panel.on_external();
+    assert!(!r.redraw && !r.close);
+    assert_eq!(f.panel.session.view().query, "", "nothing is typed");
+    assert!(f.panel.session.view().tiles.is_empty(), "no data applied");
+    assert_eq!(link::take_paste(), None, "the paste is gone");
+    assert!(link::take_data().is_none(), "the data is gone");
+}
+
+#[test]
 fn only_a_session_call_that_takes_the_clock_moves_last_clock() {
     let mut f = Fixture::new(Spec::default());
     f.at(5);

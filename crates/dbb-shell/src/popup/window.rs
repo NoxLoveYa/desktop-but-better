@@ -279,11 +279,11 @@ fn pointer_message(window: HWND, from: isize, msg: u32, wp: WPARAM, lp: LPARAM) 
 /// The keyboard, the timer and the frame clock's ticks. `None`: not one of them. The IME's messages (`WM_IME_*`) are none
 /// of them: they go to `DefWindowProc`, which draws the composition and the candidates in the IME's own windows.
 fn key_message(from: isize, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-    if msg == WM_SYSCOMMAND && syscommand_swallowed(wp.0, takes_alt_keys(from)) {
+    let text = wants_text(from);
+    if msg == WM_SYSCOMMAND && syscommand_swallowed(wp.0, takes_alt_keys(from), text) {
         // Never into menu mode, whichever way the key message reached `DefWindowProc` (Alt, F10, Alt+Space).
         return Some(LRESULT(0));
     }
-    let text = wants_text(from);
     if let Some(keyed) = key_event(msg, wp.0 as u32, takes_alt_keys(from), text) {
         if let Keyed::Event(event) = keyed {
             let event = with_repeat(event, lp.0, text);

@@ -222,6 +222,15 @@ impl Panel {
         self.painter.paint(s, &mut *self.icons, &cx);
     }
 
+    /// The panel draws its glyphs with `rasterize` from now on.
+    #[cfg(test)]
+    pub(super) fn set_rasterize(
+        &mut self,
+        rasterize: fn(dbb_win::glyph::Glyph, u32) -> Option<dbb_win::glyph::GlyphImage>,
+    ) {
+        self.painter.set_rasterize(rasterize);
+    }
+
     /// The image slot a glyph at `size` px was drawn with.
     #[cfg(test)]
     pub(super) fn glyph_image(&self, glyph: dbb_win::glyph::Glyph, size: u32) -> Option<usize> {
@@ -304,6 +313,7 @@ impl Content for Panel {
 
     fn closed(&mut self, _reason: CloseReason) {
         (self.ports.panel_open)(false);
+        // Also drops the data and the paste the link held for this open: no catalog stays held while it is closed.
         link::set_open(false);
         link::push(Work::Closed);
     }

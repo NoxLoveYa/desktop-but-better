@@ -269,6 +269,48 @@ fn one_glyph_in_two_sizes_has_an_image_for_each_size() {
     assert_ne!(tile_quad.image, row_quad.image, "two sizes, two slots");
 }
 
+thread_local! {
+    static TRIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn never_drawn(_: Glyph, _: u32) -> Option<glyph::GlyphImage> {
+    TRIED.set(TRIED.get() + 1);
+    None
+}
+
+#[test]
+fn a_glyph_that_cannot_be_drawn_clears_its_quad_and_is_not_tried_on_every_frame() {
+    let mut f = Fixture::new(Spec {
+        pins: vec![tile("a")],
+        ..Spec::default()
+    });
+    f.panel.set_rasterize(never_drawn);
+    // A quad an earlier glyph left in the slot must not stay.
+    let mut rec = Rec::default();
+    rec.quads.insert(
+        Q_TILE_ICON,
+        white_quad(
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            0,
+            0,
+            1.0,
+        ),
+    );
+    f.paint(&mut rec);
+    assert!(!rec.quads.contains_key(&Q_TILE_ICON), "the quad is cleared");
+    let tried = TRIED.get();
+    assert!(tried >= 1, "the first frame tries");
+    f.paint(&mut rec);
+    f.paint(&mut rec);
+    assert_eq!(TRIED.get(), tried, "no retry on the next frames");
+    assert!(!rec.quads.contains_key(&Q_TILE_ICON));
+}
+
 #[test]
 fn file_rows_show_the_folder_glyph_for_a_folder_and_the_file_glyph_otherwise() {
     let mut f = Fixture::new(Spec::default());

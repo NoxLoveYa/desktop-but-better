@@ -1,12 +1,14 @@
 //! What the content decides, through the `popup::Content` the host sees.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use dbb_launcher::intent::Intent;
+use dbb_win::backdrop::Rect;
 
 use super::link::{self, Data, Work};
-use super::sync_with;
-use super::testutil::{calls, Fixture, Spec};
+use super::testutil::{calls, ports, Fixture, NoIcons, Spec};
+use super::{open_now, sync_with, Env};
 use crate::launcher::testutil::{enabled, Harness};
 use crate::popup::{CloseReason, Content, Event};
 
@@ -181,21 +183,73 @@ fn a_paste_that_arrives_after_the_close_is_not_typed_at_the_next_open() {
     assert_eq!(second.panel.session.view().query, "");
 }
 
+/// The system as an open sees it in a test: a monitor, fake ports and icons, and a popup that is `show`.
+fn fake_env(show: &mut dyn FnMut(Box<dyn Content>) -> Result<(), String>) -> Env<'_> {
+    Env {
+        work_area_at: |_, _| Some((SCREEN, 96)),
+        ports: || ports(&Rc::new(Cell::new(0)), None),
+        icons: || Box::new(NoIcons),
+        show,
+    }
+}
+
+const SCREEN: Rect = Rect {
+    left: 0,
+    top: 0,
+    right: 1920,
+    bottom: 1080,
+};
+
 #[test]
 fn what_the_closed_panel_left_runs_before_a_reopen_so_the_new_open_stays_open() {
     let mut h = Harness::new(&enabled());
     h.launcher.panel_opened();
     let mut first = opened(&h);
     first.panel.closed(CloseReason::Dismissed);
-    // `open` first runs what is left, then opens: the old `Closed` ran against the old open.
-    sync_with(&mut h.launcher, told);
-    assert!(!h.launcher.open);
-    h.launcher.panel_opened();
-    let _second = opened(&h);
+    assert!(
+        h.launcher.open,
+        "the `Closed` of the first open waits for the app's turn"
+    );
+    // The real `open_now`: it runs what is left before `panel_opened` and the new window.
+    let mut shown = 0;
+    let mut show = |_: Box<dyn Content>| {
+        shown += 1;
+        Ok(())
+    };
+    open_now(
+        &mut h.launcher,
+        &enabled(),
+        Some(SCREEN),
+        None,
+        fake_env(&mut show),
+    )
+    .unwrap();
+    assert_eq!(shown, 1);
+    assert!(link::is_open());
+    assert!(
+        link::take_work().is_empty(),
+        "the old `Closed` ran inside `open_now`, before the new open"
+    );
     // The app's turn for the messages of the old close finds nothing left.
     sync_with(&mut h.launcher, told);
     assert!(h.launcher.open, "the reopened panel is still open");
-    assert!(link::is_open());
+}
+
+#[test]
+fn an_open_the_popup_refuses_leaves_nothing_open() {
+    let mut h = Harness::new(&enabled());
+    let mut show = |_: Box<dyn Content>| Err("no window".to_owned());
+    let r = open_now(
+        &mut h.launcher,
+        &enabled(),
+        Some(SCREEN),
+        Some(3),
+        fake_env(&mut show),
+    );
+    assert_eq!(r, Err("no window".to_owned()));
+    assert!(!link::is_open());
+    assert!(!h.launcher.open);
+    assert_eq!(calls(|c| c.panel_open.clone()), vec![true, false]);
 }
 
 #[test]

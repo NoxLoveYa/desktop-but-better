@@ -101,11 +101,12 @@ fn is_alt(vk: u32) -> bool {
 /// `SC_KEYMENU`: the system command that starts the menu mode of a window (Alt alone, F10, Alt+Space, Alt+letter).
 const SC_KEYMENU: usize = 0xF100;
 
-/// A `WM_SYSCOMMAND` with `wParam` `wp` that a content taking the Alt keys must not hand to `DefWindowProc`: the menu mode
-/// it starts would refuse every later `SetForegroundWindow` (a menu being active is one of the documented refusals).
-/// The low four bits of the command belong to the system.
-pub(super) fn syscommand_swallowed(wp: usize, alt_keys: bool) -> bool {
-    alt_keys && wp & 0xFFF0 == SC_KEYMENU
+/// A `WM_SYSCOMMAND` with `wParam` `wp` that a content taking the Alt keys (`alt_keys`) or the text (`text`, which hears
+/// F10 and so can be sent the menu command by it) must not hand to `DefWindowProc`: the menu mode it starts would refuse
+/// every later `SetForegroundWindow` (a menu being active is one of the documented refusals). The low four bits of the
+/// command belong to the system. `SC_CLOSE` (Alt+F4) is never swallowed.
+pub(super) fn syscommand_swallowed(wp: usize, alt_keys: bool, text: bool) -> bool {
+    (alt_keys || text) && wp & 0xFFF0 == SC_KEYMENU
 }
 
 /// Bit 30 of a key message's `lParam`: the key was down before this message (auto-repeat).
