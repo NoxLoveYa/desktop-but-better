@@ -1,0 +1,206 @@
+//! The launcher's half of the hook thread (`docs/start-launcher.md` 2.2 to 2.9): the Win key machine for each key event
+//! the switcher's procedure reads, the posts to the app, the one-shot type-ahead timer and the replay of held keys.
+//! Everything that is not a Windows call is in [`WinState`] and the pure helpers; this file is the glue.
+//!
+//! In the procedure nothing allocates, locks, logs or waits: a key costs the machine, at most one `PostMessageW`, at most
+//! one `SendInput` (the replay) and thread messages to itself. Whatever needs a log line or a hook (the scoped mouse
+//! hook, the timer, the count of lost keys) goes through thread messages the loop handles.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::sync::atomic::Ordering;
+
+use dbb_launcher::winkey::{Cmd, MouseHook, TYPEAHEAD_MS};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
+
+use super::cmd::encode;
+use super::decide::Part;
+use super::keyio::{read_physical, send_inputs};
+use super::replay::Held;
+use super::ui::{launcher_active, launcher_facts, COUNTERS, HOOK_TID, LAST_OPEN};
+use super::winstate::{Stepped, TimerAct, WinState};
+use super::{mouse, post_thread, MSG_ARM_MOUSE, MSG_DISARM_MOUSE, MSG_LOST};
+use crate::switcher::rules::{needs_physical, win_key_in, Physical};
+use crate::switcher::WM_APP_LAUNCHER;
+
+thread_local! {
+    /// The machine and its buffer: only this thread's procedure and loop touch them. Borrowed for one call at a time, never
+    /// across a `SendInput` or a post, so a re-entrant event finds it free (and passes if it does not).
+    static STATE: RefCell<WinState> = const { RefCell::new(WinState::new(0)) };
+    /// The id of the one-shot type-ahead timer (0: none).
+    static TIMER: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Runs `f` on the state; `None` when it is borrowed (a re-entrant event) or the thread's locals are gone (the end).
+pub(super) fn with_state<R>(f: impl FnOnce(&mut WinState) -> R) -> Option<R> {
+    STATE
+        .try_with(|s| s.try_borrow_mut().ok().map(|mut s| f(&mut s)))
+        .ok()
+        .flatten()
+}
+
+/// A fresh machine for a thread that starts: its numbers continue above the last open any earlier thread produced.
+pub(super) fn reset() {
+    with_state(|s| *s = WinState::new(LAST_OPEN.load(Ordering::Acquire)));
+}
+
+/// Runs the Win machine for one raw event and does what its verdict says (post, mask request, timer, mouse hook, replay).
+/// A launcher that is not active, and was never, costs nothing: no machine, no syscall.
+pub(super) fn key_part(app: isize, vk: u32, scan: u32, flags: u32, time: u32) -> Part {
+    let active = launcher_active();
+    let stepped = with_state(|s| {
+        if !s.runs(active) {
+            return None;
+        }
+        // Before the event is processed, and only for a down: an up's are not read.
+        let physical = if needs_physical(flags) {
+            read_physical(vk)
+        } else {
+            Physical::default()
+        };
+        Some(s.key(
+            win_key_in(vk, scan, flags, time, physical),
+            launcher_facts(),
+        ))
+    })
+    .flatten();
+    stepped.map_or_else(Part::default, |st| carry_out(app, time, st))
+}
+
+/// What the verdict asks of the thread, in the order the spec gives: the post and its result, the timer, the mouse hook,
+/// the type-ahead. The Win key itself is never swallowed (the machine only asks for Ctrl+Esc and the held keys).
+fn carry_out(app: isize, tick: u32, st: Stepped) -> Part {
+    let v = st.verdict;
+    if let Some(cmd) = v.post {
+        if let Cmd::Open { seq, .. } = cmd {
+            LAST_OPEN.store(seq, Ordering::Release);
+        }
+        let ok = post(app, cmd, tick);
+        if matches!(cmd, Cmd::Open { .. }) {
+            with_state(|s| s.posted(ok));
+        }
+    }
+    sync_timer();
+    match v.mouse {
+        MouseHook::Arm => post_self(MSG_ARM_MOUSE, 0),
+        MouseHook::Disarm => post_self(MSG_DISARM_MOUSE, 0),
+        MouseHook::Keep => {}
+    }
+    send_held(st.held);
+    Part {
+        swallow: v.swallow,
+        mask: v.mask,
+    }
+}
+
+fn post(app: isize, cmd: Cmd, tick: u32) -> bool {
+    let (w, l) = encode(cmd, tick);
+    // SAFETY: a plain call; a window that is gone makes it fail.
+    let ok = unsafe {
+        PostMessageW(
+            Some(HWND(app as *mut c_void)),
+            WM_APP_LAUNCHER,
+            WPARAM(w),
+            LPARAM(l),
+        )
+    }
+    .is_ok();
+    let counter = if ok {
+        &COUNTERS.launcher_posts
+    } else {
+        &COUNTERS.launcher_post_failures
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+    ok
+}
+
+/// A thread message to this thread (its loop runs it after the procedure returns).
+pub(super) fn post_self(msg: u32, wparam: usize) {
+    post_thread(HOOK_TID.load(Ordering::Acquire), msg, wparam);
+}
+
+/// Replays the held keys with one `SendInput` and counts what was lost (the loop logs it).
+fn send_held(held: Held) {
+    let mut lost = held.lost;
+    if let Some(batch) = held.replay {
+        let sent = send_inputs(batch.inputs()) as usize;
+        COUNTERS.replayed.fetch_add(sent as u32, Ordering::Relaxed);
+        lost += batch.inputs().len().saturating_sub(sent);
+    }
+    if lost > 0 {
+        COUNTERS.lost.fetch_add(lost as u32, Ordering::Relaxed);
+        post_self(MSG_LOST, lost);
+    }
+}
+
+/// Keeps the one-shot 600 ms timer exactly while the machine holds keys.
+fn sync_timer() {
+    match with_state(|s| s.timer_act()).unwrap_or(TimerAct::Nothing) {
+        TimerAct::Nothing => {}
+        TimerAct::Start => {
+            // SAFETY: a thread timer without a window or a callback: its `WM_TIMER` comes to this thread's loop.
+            let id = unsafe { SetTimer(None, 0, TYPEAHEAD_MS, None) };
+            TIMER.set(id);
+            with_state(|s| s.set_timer(id != 0));
+        }
+        TimerAct::Stop => {
+            kill_timer();
+            with_state(|s| s.set_timer(false));
+        }
+    }
+}
+
+fn kill_timer() {
+    let id = TIMER.try_with(|t| t.replace(0)).unwrap_or(0);
+    if id != 0 {
+        // SAFETY: the id came from `SetTimer` on this thread; failing (already gone) is harmless.
+        let _ = unsafe { KillTimer(None, id) };
+    }
+}
+
+// --- the thread's loop -------------------------------------------------------------------------------------------------
+
+/// `WM_TIMER` of the thread timer `id`: replay what is held.
+pub(super) fn on_timer(id: usize) {
+    if id == 0 || TIMER.get() != id {
+        return;
+    }
+    let held = with_state(|s| s.on_timer()).unwrap_or_default();
+    sync_timer();
+    send_held(held);
+}
+
+/// The UI's `FLUSH` for open number `seq`.
+pub(super) fn on_flush(seq: u32) {
+    COUNTERS.flushes.fetch_add(1, Ordering::Relaxed);
+    let held = with_state(|s| s.on_flush(seq)).unwrap_or_default();
+    sync_timer();
+    send_held(held);
+}
+
+/// The launcher's `active` changed: one that went inactive gives back what it holds.
+pub(super) fn on_sync() {
+    if !launcher_active() && with_state(|s| s.runs(false)).unwrap_or(false) {
+        give_back();
+    }
+}
+
+/// The launcher gives the keyboard back (inactive, or the hook goes): the held keys are replayed, the timer and the
+/// scoped mouse hook go, the machine starts over.
+pub(super) fn give_back() {
+    let held = with_state(|s| s.give_back(LAST_OPEN.load(Ordering::Acquire))).unwrap_or_default();
+    kill_timer();
+    mouse::remove();
+    send_held(held);
+}
+
+/// Keys the machine had held and could not replay (a refused `SendInput`, a full buffer): one line, off the procedure.
+pub(super) fn on_lost(count: usize) {
+    log::info!(
+        "launcher: {count} typed key event(s) were not replayed (dropped or refused by SendInput)"
+    );
+}
+
+#[cfg(test)]
+mod tests;

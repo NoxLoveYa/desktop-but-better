@@ -93,3 +93,33 @@ fn shell_execute_succeeds_above_32() {
     assert!(launch_ok(33) && launch_ok(4000));
     assert!(!launch_ok(32) && !launch_ok(31) && !launch_ok(2) && !launch_ok(0));
 }
+
+#[test]
+fn the_synthetic_keys_of_the_top_bar_carry_the_synth_tag_in_order() {
+    // Win+X (the dock's Start right click), the Win tap (the footer's Windows Start fallback), Win+N.
+    for keys in [
+        &WIN_X[..],
+        &[(VK_LWIN, false), (VK_LWIN, true)][..],
+        &[
+            (VK_LWIN, false),
+            (VIRTUAL_KEY(b'N' as u16), false),
+            (VIRTUAL_KEY(b'N' as u16), true),
+            (VK_LWIN, true),
+        ][..],
+    ] {
+        let inputs = key_inputs(keys);
+        assert_eq!(inputs.len(), keys.len());
+        for (input, &(vk, up)) in inputs.iter().zip(keys) {
+            assert_eq!(input.r#type, INPUT_KEYBOARD);
+            // SAFETY: `key_inputs` builds keyboard inputs only.
+            let ki = unsafe { input.Anonymous.ki };
+            assert_eq!(ki.wVk, vk);
+            assert_eq!(
+                ki.dwExtraInfo, SYNTH_TAG,
+                "every event of the batch is ours"
+            );
+            assert_eq!(ki.dwFlags == KEYEVENTF_KEYUP, up);
+            assert_eq!((ki.wScan, ki.time), (0, 0));
+        }
+    }
+}

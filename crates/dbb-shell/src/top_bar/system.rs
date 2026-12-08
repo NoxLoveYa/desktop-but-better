@@ -33,6 +33,8 @@ use windows::{
     },
 };
 
+use dbb_launcher::winkey::SYNTH_TAG;
+
 use crate::apps::identity;
 use crate::bar::Rect;
 
@@ -342,10 +344,11 @@ fn tap_win_key() {
     send_keys(&[(VK_LWIN, false), (VK_LWIN, true)]);
 }
 
-/// Sends key events, `(key, up)`, as one batch.
-fn send_keys(keys: &[(VIRTUAL_KEY, bool)]) {
-    let inputs: Vec<INPUT> = keys
-        .iter()
+/// The `INPUT` list of `keys`, `(key, up)`: every event carries [`SYNTH_TAG`], so the hook's Win key machine and the
+/// switcher's machine take them for our own (the dock's Start button Win+X gets no mask key, and the footer's Windows
+/// Start tap opens no launcher panel; `docs/start-launcher.md` 2.8).
+fn key_inputs(keys: &[(VIRTUAL_KEY, bool)]) -> Vec<INPUT> {
+    keys.iter()
         .map(|&(vk, up)| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
@@ -358,11 +361,16 @@ fn send_keys(keys: &[(VIRTUAL_KEY, bool)]) {
                         KEYBD_EVENT_FLAGS(0)
                     },
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: SYNTH_TAG,
                 },
             },
         })
-        .collect();
+        .collect()
+}
+
+/// Sends key events, `(key, up)`, as one batch.
+fn send_keys(keys: &[(VIRTUAL_KEY, bool)]) {
+    let inputs = key_inputs(keys);
     // SAFETY: `inputs` is a live slice of fully initialised `INPUT`s and the size passed is that of one.
     let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {

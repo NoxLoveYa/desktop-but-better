@@ -3,6 +3,38 @@
 
 use crate::switcher::keys::{Cmd, Verdict};
 
+/// What one machine asks of the procedure for the event: swallow it, send the mask key after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Part {
+    pub swallow: bool,
+    pub mask: bool,
+}
+
+/// The procedure's order for one event (`docs/start-launcher.md` 2.8): an own tagged key passes both machines (neither
+/// closure runs); otherwise the Win machine's `win` runs first and the switcher's `switcher` second (only when
+/// `switcher_runs`: the hook may be held by the launcher alone); either swallowing swallows, either asking for the mask
+/// key sends it once. The second machine still sees an event the first swallowed.
+pub(super) fn run_in_order(
+    own: bool,
+    win: impl FnOnce() -> Part,
+    switcher_runs: bool,
+    switcher: impl FnOnce() -> Part,
+) -> Part {
+    if own {
+        return Part::default();
+    }
+    let first = win();
+    let second = if switcher_runs {
+        switcher()
+    } else {
+        Part::default()
+    };
+    Part {
+        swallow: first.swallow || second.swallow,
+        mask: first.mask || second.mask,
+    }
+}
+
 /// What the procedure carries out for one event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Outcome {
@@ -36,3 +68,6 @@ pub(super) fn settle(
         mask: swallow && verdict.mask && (!front_fullscreen || keys_in_fullscreen),
     }
 }
+
+#[cfg(test)]
+mod tests;

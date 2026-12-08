@@ -1,50 +1,86 @@
-//! The hook thread (`docs/window-switching.md` 3.3): a thread of its own that installs the `WH_KEYBOARD_LL` hook and
-//! runs a message loop, because Windows calls the hook by sending a message to the thread that installed it.
+//! The hook thread (`docs/window-switching.md` 3.3, `docs/start-launcher.md` 2.8): a thread of its own that installs the
+//! `WH_KEYBOARD_LL` hook and runs a message loop, because Windows calls the hook by sending a message to the thread that
+//! installed it. One hook serves the Alt+Tab switcher and the launcher's Win key machine.
 //!
-//! The hook procedure only reads the event, runs the pure machine ([`keys::Machine`]), and posts at most one message to
-//! the app window: no allocation, no lock, no window or COM call, no log. A hook that takes longer than the system's
-//! limit is removed silently, so the thread also watches for Windows' own switcher appearing and installs the hook
-//! again ([`rules::winevent_reinstalls`]). Control is by `PostThreadMessageW`; the thread tells the app when it is ready
-//! and when it is gone ([`EV_READY`], [`EV_ENDED`]). Nothing waits for it.
+//! The hook procedure ([`proc`]) only reads the event, runs the pure machines ([`keys::Machine`] for the switcher,
+//! `dbb_launcher::winkey::Machine` for the launcher, in that order of [`decide::run_in_order`]) and posts at most one
+//! message per machine to the app window: no allocation, no lock, no window or COM call, no log. A hook that takes longer
+//! than the system's limit is removed silently, so the thread also watches for Windows' own switcher (or Start) appearing
+//! and installs the hook again ([`rules::winevent_reinstalls`], [`rules::start_reinstalls`]). Control is by
+//! `PostThreadMessageW`; the thread tells the app when it is ready and when it is gone ([`EV_READY`], [`EV_ENDED`]).
+//! Nothing waits for it.
+//!
+//! * [`launch`]: the Win machine's glue (posts, timer, replay); [`mouse`]: the scoped mouse hook; [`hooks`]: the hooks
+//!   the thread holds; [`proc`]: the keyboard procedure; [`cmd`], [`replay`], [`winstate`], [`decide`]: pure.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use std::sync::Arc;
 
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadInformation, SetThreadPriority,
     ThreadPowerThrottling, THREAD_POWER_THROTTLING_CURRENT_VERSION,
     THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
     THREAD_PRIORITY_HIGHEST,
 };
-use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetClassNameW, GetForegroundWindow, GetMessageW, PeekMessageW, PostMessageW,
-    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG,
-    PM_NOREMOVE, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_USER,
+    GetMessageW, PeekMessageW, PostMessageW, PostThreadMessageW, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE,
+    WM_APP, WM_QUIT, WM_TIMER, WM_USER,
 };
 
 use super::keys::{Cmd, Key, Machine, Post};
-use super::rules::{
-    is_own_key, key_of, needs_modifiers, plan, winevent_reinstalls, Step, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_SWITCHSTART,
-};
+use super::rules::{key_of, needs_modifiers};
 use super::{WM_APP_SWITCH, WM_APP_SWITCH_HOOK};
 
+mod cmd;
 mod decide;
+mod hooks;
 mod keyio;
+mod launch;
+mod mouse;
+mod proc;
+mod replay;
 mod ui;
-use decide::settle;
-use keyio::{read_modifiers, send_mask_key};
+mod winstate;
+use decide::{settle, Part};
+use hooks::HOOKS;
+use keyio::read_modifiers;
+pub use keyio::sticky_keys_on;
+pub(super) use ui::set_switcher_active;
 pub use ui::{
     ack, end, fullscreen_mask_in, keys_in_fullscreen, set_front_fullscreen, set_keys_in_fullscreen,
+    set_launcher_active,
 };
-use ui::{front_fullscreen, note_fullscreen_mask, ui_state, COUNTERS, LAST_SESSION};
+use ui::{
+    front_fullscreen, note_fullscreen_mask, ui_state, COUNTERS, HOOK_TID, LAST_SESSION,
+    LAUNCHER_ACKED, LAUNCHER_PANEL,
+};
+
+// --- what the app and the panel call (`docs/start-launcher.md` 2.9, 11.4 L10) ----------------------------------------------
+
+/// The launcher's panel opened or closed (a Win tap closes an open panel).
+pub fn set_launcher_panel_open(open: bool) {
+    LAUNCHER_PANEL.store(open, Ordering::Release);
+}
+
+/// The UI took open number `seq` (also one it ignored as too old).
+pub fn ack_launcher(seq: u32) {
+    LAUNCHER_ACKED.store(seq, Ordering::Release);
+}
+
+/// The panel of open number `seq` took the foreground (or failed to): posts `FLUSH` to the hook thread, which replays the
+/// keys it held, in its own loop. A flush of an earlier open is ignored by the machine.
+pub fn flush_typeahead(seq: u32) {
+    post_thread(HOOK_TID.load(Ordering::Acquire), MSG_FLUSH, seq as usize);
+}
+
+/// The command and the tick of a [`crate::switcher::WM_APP_LAUNCHER`] message (`wParam`, `lParam`).
+pub fn decode_launcher(wparam: usize, lparam: isize) -> (dbb_launcher::winkey::Cmd, u32) {
+    cmd::decode(wparam, lparam)
+}
 
 /// The thread has a message queue and runs.
 pub const EV_READY: u32 = 1;
@@ -52,9 +88,15 @@ pub const EV_READY: u32 = 1;
 /// made). Exactly once per thread.
 pub const EV_ENDED: u32 = 2;
 
-/// Thread messages: read the wanted state again; install the hook again.
+/// Thread messages: read the wanted state again; install the hook again; replay the held keys of the open numbered
+/// `wParam` (`FLUSH`); install and remove the scoped mouse hook (`ARM_MOUSE`, `DISARM_MOUSE`); log `wParam` keys that
+/// could not be replayed.
 const MSG_SYNC: u32 = WM_APP + 1;
 const MSG_REINSTALL: u32 = WM_APP + 2;
+const MSG_FLUSH: u32 = WM_APP + 3;
+const MSG_ARM_MOUSE: u32 = WM_APP + 4;
+const MSG_DISARM_MOUSE: u32 = WM_APP + 5;
+const MSG_LOST: u32 = WM_APP + 6;
 
 const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
@@ -127,11 +169,17 @@ impl Handle {
     }
 
     fn nudge(&self, msg: u32) {
-        let tid = self.shared.tid.load(Ordering::SeqCst);
-        if tid != 0 {
-            // SAFETY: a plain post to a thread id; a thread that is gone fails harmlessly.
-            let _ = unsafe { PostThreadMessageW(tid, msg, WPARAM(0), LPARAM(0)) };
-        }
+        post_thread(self.shared.tid.load(Ordering::SeqCst), msg, 0);
+    }
+
+    /// The `FLUSH` of open number `seq` to this thread (tests; the app posts it with [`flush_typeahead`]).
+    #[cfg(test)]
+    fn flush(&self, seq: u32) {
+        post_thread(
+            self.shared.tid.load(Ordering::SeqCst),
+            MSG_FLUSH,
+            seq as usize,
+        );
     }
 }
 
@@ -140,6 +188,15 @@ impl Drop for Handle {
         // A handle dropped without a stop must not leave a thread with a hook behind.
         self.quit();
     }
+}
+
+/// A plain post to a thread id (0: none); a thread that is gone fails harmlessly.
+fn post_thread(tid: u32, msg: u32, wparam: usize) -> bool {
+    if tid == 0 {
+        return false;
+    }
+    // SAFETY: a plain post to a thread id.
+    unsafe { PostThreadMessageW(tid, msg, WPARAM(wparam), LPARAM(0)) }.is_ok()
 }
 
 /// Starts the thread and returns at once. `gen` names it in the events it posts; `want_hook`: whether the hook is wanted
@@ -199,12 +256,13 @@ fn run(gen: u64, opts: Options, shared: Arc<Shared>) {
     // SAFETY: a plain call; `PM_NOREMOVE` only makes the queue.
     let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
     // SAFETY: a plain call.
-    shared
-        .tid
-        .store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
+    let tid = unsafe { GetCurrentThreadId() };
+    shared.tid.store(tid, Ordering::SeqCst);
+    HOOK_TID.store(tid, Ordering::Release);
     if opts.hook {
         boost_thread();
         MACHINE.set(Machine::new(LAST_SESSION.load(Ordering::Acquire)));
+        launch::reset();
     }
     HOOKS.with(|h| h.borrow_mut().enabled = opts.hook);
     if !shared.quit.load(Ordering::SeqCst) {
@@ -214,8 +272,9 @@ fn run(gen: u64, opts: Options, shared: Arc<Shared>) {
     }
     // Remove the hooks before the end is announced.
     HOOKS.with(|h| h.borrow_mut().remove_all());
+    let _ = HOOK_TID.compare_exchange(tid, 0, Ordering::AcqRel, Ordering::Acquire);
     log::debug!(
-        "switcher hook thread {gen}: ends; events {}, swallowed {}, posts {}, post failures {}, mask keys {} ({} failed), reinstalls {}",
+        "keyboard hook thread {gen}: ends; events {}, swallowed {}, posts {}, post failures {}, mask keys {} ({} failed), reinstalls {}; launcher posts {} ({} failed), replayed {}, lost {}, flushes {}",
         COUNTERS.events.load(Ordering::Relaxed),
         COUNTERS.swallowed.load(Ordering::Relaxed),
         COUNTERS.posts.load(Ordering::Relaxed),
@@ -223,6 +282,11 @@ fn run(gen: u64, opts: Options, shared: Arc<Shared>) {
         COUNTERS.masks.load(Ordering::Relaxed),
         COUNTERS.mask_failures.load(Ordering::Relaxed),
         COUNTERS.reinstalls.load(Ordering::Relaxed),
+        COUNTERS.launcher_posts.load(Ordering::Relaxed),
+        COUNTERS.launcher_post_failures.load(Ordering::Relaxed),
+        COUNTERS.replayed.load(Ordering::Relaxed),
+        COUNTERS.lost.load(Ordering::Relaxed),
+        COUNTERS.flushes.load(Ordering::Relaxed),
     );
 }
 
@@ -235,8 +299,16 @@ fn message_loop(shared: &Shared) {
             break;
         }
         match msg.message {
-            MSG_SYNC => apply(shared, false),
+            MSG_SYNC => {
+                apply(shared, false);
+                launch::on_sync();
+            }
             MSG_REINSTALL => apply(shared, true),
+            MSG_FLUSH => launch::on_flush(msg.wParam.0 as u32),
+            MSG_ARM_MOUSE => mouse::arm(),
+            MSG_DISARM_MOUSE => mouse::remove(),
+            MSG_LOST => launch::on_lost(msg.wParam.0),
+            WM_TIMER => launch::on_timer(msg.wParam.0),
             _ => {}
         }
     }
@@ -267,159 +339,25 @@ fn boost_thread() {
     }
 }
 
-// --- the hooks of this thread ------------------------------------------------------------------------------------------
+// --- the switcher's half of the procedure ------------------------------------------------------------------------------
 
 thread_local! {
-    /// The machine the procedure runs: only this thread's procedure touches it.
+    /// The switcher machine the procedure runs: only this thread's procedure touches it.
     static MACHINE: Cell<Machine> = const { Cell::new(Machine::new(0)) };
-    static HOOKS: RefCell<Hooks> = const { RefCell::new(Hooks::new()) };
 }
 
-/// What this thread holds: the keyboard hook and the two WinEvent hooks that tell when Windows' switcher ran.
-struct Hooks {
-    enabled: bool,
-    keyboard: Option<HHOOK>,
-    events: [Option<HWINEVENTHOOK>; 2],
-}
-
-impl Hooks {
-    const fn new() -> Self {
-        Self {
-            enabled: false,
-            keyboard: None,
-            events: [None, None],
-        }
-    }
-
-    fn apply(&mut self, want: bool, force: bool) {
-        if !self.enabled {
-            return;
-        }
-        match plan(want, self.keyboard.is_some(), force) {
-            Step::Nothing => {}
-            Step::Install => {
-                self.install_keyboard();
-                // The events only matter while the hook is held.
-                if self.keyboard.is_some() {
-                    self.install_events();
-                }
-            }
-            Step::Uninstall => self.remove_all(),
-            Step::Reinstall => {
-                self.remove_keyboard();
-                self.install_keyboard();
-                COUNTERS.reinstalls.fetch_add(1, Ordering::Relaxed);
-                crate::trace::count("switch-reinstall", 0);
-                log::debug!("switcher hook: installed again");
-            }
-        }
-    }
-
-    fn install_keyboard(&mut self) {
-        // SAFETY: a plain call; null asks for this process's module.
-        let module = unsafe { GetModuleHandleW(None) }.map(HINSTANCE::from).ok();
-        // SAFETY: `ll_proc` is a plain function that never unwinds into Windows.
-        match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_proc), module, 0) } {
-            Ok(h) => {
-                // No session can be open on a hook that was just made.
-                let mut m = MACHINE.get();
-                m.reset();
-                MACHINE.set(m);
-                self.keyboard = Some(h);
-                log::debug!("switcher hook: installed");
-            }
-            Err(e) => {
-                log::warn!("switcher hook: SetWindowsHookExW failed: {e}; Windows' Alt+Tab stays")
-            }
-        }
-    }
-
-    fn remove_keyboard(&mut self) {
-        if let Some(h) = self.keyboard.take() {
-            // SAFETY: the handle came from `SetWindowsHookExW` on this thread. Failing (Windows took it) is harmless.
-            let _ = unsafe { UnhookWindowsHookEx(h) };
-        }
-    }
-
-    fn install_events(&mut self) {
-        for (slot, event) in self
-            .events
-            .iter_mut()
-            .zip([EVENT_SYSTEM_SWITCHSTART, EVENT_SYSTEM_FOREGROUND])
-        {
-            if slot.is_some() {
-                continue;
-            }
-            // SAFETY: out of context: the callback runs on this thread between two messages. Our own windows skipped.
-            let h = unsafe {
-                SetWinEventHook(
-                    event,
-                    event,
-                    None,
-                    Some(on_winevent),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                )
-            };
-            if h.is_invalid() {
-                log::warn!("switcher hook: no WinEvent hook for event {event:#x}");
-            } else {
-                *slot = Some(h);
-            }
-        }
-    }
-
-    fn remove_all(&mut self) {
-        self.remove_keyboard();
-        for slot in &mut self.events {
-            if let Some(h) = slot.take() {
-                // SAFETY: the handle came from `SetWinEventHook` on this thread.
-                let _ = unsafe { UnhookWinEvent(h) };
-            }
-        }
-    }
-}
-
-impl Drop for Hooks {
-    fn drop(&mut self) {
-        self.remove_all();
-    }
-}
-
-// --- the keyboard hook -------------------------------------------------------------------------------------------------
-
-unsafe extern "system" fn ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // A panic must not unwind into Windows: it would abort the process. A panic passes the key on.
-    if code == HC_ACTION && catch_unwind(AssertUnwindSafe(|| on_key(lparam))).unwrap_or(false) {
-        return LRESULT(1);
-    }
-    // SAFETY: forwarding the call this procedure got.
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
-}
-
-/// One keyboard event. `true`: swallow it. Under 50 us: the machine, at most one post.
-fn on_key(lparam: LPARAM) -> bool {
-    let app = crate::msgs::app_hwnd();
-    if app == 0 {
-        // Nobody to show a switcher: Alt+Tab stays Windows'.
-        return false;
-    }
-    // SAFETY: for `HC_ACTION` Windows passes a pointer to a `KBDLLHOOKSTRUCT` valid for this call.
-    let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-    let flags = kb.flags.0;
+/// The switcher machine for one event (`kb`, with `flags` its flags): the machine, its post and what to swallow. Under
+/// 50 us: the machine, at most one post.
+fn switcher_part(app: isize, kb: &KBDLLHOOKSTRUCT, flags: u32) -> Part {
     let mods = if needs_modifiers(kb.vkCode, flags) {
         read_modifiers()
     } else {
         (false, false, false)
     };
     let mut machine = MACHINE.get();
-    let key = Key {
-        injected: is_own_key(flags, kb.dwExtraInfo),
-        ..key_of(kb.vkCode, flags, kb.time, mods)
-    };
+    // An own tagged key never gets here (`decide::run_in_order`): the machine is not told it is injected.
+    let key: Key = key_of(kb.vkCode, flags, kb.time, mods);
     let verdict = machine.step(key, ui_state());
-    COUNTERS.events.fetch_add(1, Ordering::Relaxed);
     let post_ok = verdict.post.map(|post| {
         let ok = send(app, post);
         if ok && matches!(post.cmd, Cmd::Open { .. }) {
@@ -434,17 +372,13 @@ fn on_key(lparam: LPARAM) -> bool {
         machine.reset();
     }
     MACHINE.set(machine);
-    if out.swallow {
-        COUNTERS.swallowed.fetch_add(1, Ordering::Relaxed);
-        if out.mask {
-            if over_fullscreen {
-                note_fullscreen_mask(verdict.post.map_or(0, |p| p.session));
-            }
-            // After the machine is stored: the two events this sends come back through this procedure (and are skipped).
-            send_mask_key();
-        }
+    if out.swallow && out.mask && over_fullscreen {
+        note_fullscreen_mask(verdict.post.map_or(0, |p| p.session));
     }
-    out.swallow
+    Part {
+        swallow: out.swallow,
+        mask: out.swallow && out.mask,
+    }
 }
 
 fn send(app: isize, post: Post) -> bool {
@@ -466,50 +400,6 @@ fn send(app: isize, post: Post) -> bool {
     };
     counter.fetch_add(1, Ordering::Relaxed);
     ok
-}
-
-// --- Windows' own switcher appeared ------------------------------------------------------------------------------------
-
-/// Set once the class of the foreground at a Windows Alt+Tab was logged (desktop check 10 of the spec).
-static CLASS_LOGGED: AtomicBool = AtomicBool::new(false);
-
-unsafe extern "system" fn on_winevent(
-    _hook: HWINEVENTHOOK,
-    event: u32,
-    hwnd: HWND,
-    _object: i32,
-    _child: i32,
-    _thread: u32,
-    _time: u32,
-) {
-    let _ = catch_unwind(AssertUnwindSafe(|| winevent(event, hwnd)));
-}
-
-fn winevent(event: u32, hwnd: HWND) {
-    crate::trace::count("switch-winevent", event);
-    let class = (event == EVENT_SYSTEM_FOREGROUND).then(|| class_of(hwnd));
-    if event == EVENT_SYSTEM_SWITCHSTART && !CLASS_LOGGED.swap(true, Ordering::Relaxed) {
-        // SAFETY: a plain call.
-        let front = class_of(unsafe { GetForegroundWindow() });
-        log::info!(
-            "switcher hook: Windows' own switcher started; the foreground class is {front:?}"
-        );
-    }
-    if winevent_reinstalls(event, class.as_deref()) {
-        // The hook is not in use here (this is a message of the loop), so the borrow is free.
-        HOOKS.with(|h| {
-            if let Ok(mut h) = h.try_borrow_mut() {
-                h.apply(true, true);
-            }
-        });
-    }
-}
-
-fn class_of(hwnd: HWND) -> String {
-    let mut buf = [0u16; 128];
-    // SAFETY: `buf` outlives the call; an invalid window gives 0.
-    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
-    String::from_utf16_lossy(&buf[..usize::try_from(n).unwrap_or(0)])
 }
 
 #[cfg(test)]

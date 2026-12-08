@@ -22,6 +22,37 @@ impl Gate {
     }
 }
 
+/// What decides whether the launcher's Win key machine is active (`docs/start-launcher.md` 2.4). The fullscreen rule is
+/// the front window's alone: `switcher.in_fullscreen` keeps the hook over a game for the switcher, never for the launcher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LauncherGate {
+    /// `launcher.enabled`, `launcher.win_key`, and the session is not locked.
+    pub on: bool,
+    /// A fullscreen app (a game) is in front.
+    pub fullscreen: bool,
+    /// Sticky Keys is on: a latched Win tap would open the panel and break sticky Win shortcuts, so the launcher stays
+    /// out and Windows decides.
+    pub sticky: bool,
+}
+
+impl LauncherGate {
+    /// The Win machine takes Win taps and Ctrl+Esc.
+    pub fn active(&self) -> bool {
+        self.on && !self.fullscreen && !self.sticky
+    }
+}
+
+/// The thread runs while the switcher or the launcher is wanted (parked in `GetMessageW` otherwise it uses nothing).
+pub fn thread_wanted(switcher: &Gate, launcher: &LauncherGate) -> bool {
+    switcher.wanted || launcher.on
+}
+
+/// The one keyboard hook is installed while the switcher wants it or the launcher is active (`docs/start-launcher.md`
+/// 2.8).
+pub fn hook_wanted(switcher: &Gate, launcher: &LauncherGate) -> bool {
+    switcher.hook() || launcher.active()
+}
+
 /// What the owner of the handle must do about the thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
