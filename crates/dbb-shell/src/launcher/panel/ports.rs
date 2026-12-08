@@ -54,6 +54,16 @@ impl Paste {
     }
 }
 
+/// Held by a paste worker: when the worker ends, panicking or not, no worker is on its way any more, so a later Ctrl+V
+/// starts a new one.
+pub(super) struct Worker(pub(super) PasteSlot);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.0.finish(None);
+    }
+}
+
 /// Ctrl counts only without Alt: AltGr reports Ctrl and Alt down together, and Ctrl+Alt+V is not a paste.
 pub(super) fn ctrl_without_alt(ctrl: bool, alt: bool) -> bool {
     ctrl && !alt
@@ -141,11 +151,11 @@ fn read_clipboard(slot: PasteSlot) {
     if !slot.begin() {
         return;
     }
-    let worker = Arc::clone(&slot);
+    let worker = Worker(Arc::clone(&slot));
     let spawned = std::thread::Builder::new()
         .name("dbb-launcher-paste".into())
         .spawn(move || {
-            worker.finish(dbb_win::clipboard::get_text(PASTE_CHARS));
+            worker.0.finish(dbb_win::clipboard::get_text(PASTE_CHARS));
             crate::msgs::post(WM_APP_LAUNCHER_DATA, 0, 0);
         });
     if let Err(e) = spawned {
