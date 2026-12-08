@@ -1,0 +1,735 @@
+# Start launcher: a search-first replacement for Start
+
+Status: design, 2026-12-08 (design agent). Nothing here is built. Audience: the coordinator and the coding agents.
+Inputs: `AGENTS.md`, `shell-design.md` (§3 process model, §4.4 fullscreen, §5 rendering, §6.3 icons, §6.4 top bar,
+§7 settings), `visual-design.md` (§1 frame rate, §2 Windows glyph, §3 menus), `window-switching.md` (§2.5 ladder, §2.8
+admin helper, §3.3 the keyboard hook), `code-structure.md`, and the code at `4d34aa6`.
+
+Legend: **[V]** verified on Microsoft Learn (link in §13), **[U]** unverified (field knowledge or inference; a check
+named in the text settles it), **[M]** measured in this repo.
+
+Clean room: Seelen UI was studied for this design (behaviour only, §13). Agents that write the code work from this
+document and Microsoft's documentation, never from Seelen UI's source.
+
+---
+
+## 0. Recommendation
+
+| # | Topic | Decision |
+|---|---|---|
+| 1 | What it is | A glass panel with a search field. Empty query: pinned apps, recent files, a footer with the user and power. Typing: ranked results (top hit, apps, settings, actions, a calculator row, files). Option B glass always (no refraction source). |
+| 2 | Win key | Dbb-shell's **one** low-level keyboard hook (today the Alt+Tab switcher's) gets a second, pure machine. On the first press of a Win key it lets the press through and injects one tagged unassigned key (`VK 0xE8`), so Windows never sees "Win alone" and never opens its Start. On the release, if nothing else was pressed or clicked in between, it posts "open" to the UI. Nothing of the Win key is ever swallowed, so every Win shortcut works and no key can stick. |
+| 3 | When Windows keeps its Start | Feature off, `launcher.win_key` off, hook not installed (dbb not running, crashed, removed by Windows after a timeout), a **fullscreen app in front**, an **elevated window in front** (UIPI: our hook is not called), the lock screen and the secure desktop, and a UI that did not answer the previous open within 300 ms. Explorer is never touched. |
+| 4 | Ctrl+Esc | The hook swallows Esc (down and up) while Ctrl is held without Alt, Shift or Win, and opens ours. Ctrl+Shift+Esc passes. |
+| 5 | Type-ahead | Keys typed between the Win release and the panel taking the foreground are held by the hook (at most 32 events, at most 600 ms) and replayed into the panel, tagged. Nothing typed is lost to the app behind. |
+| 6 | Apps | `FOLDERID_AppsFolder` enumerated on a worker (Win32 and packaged apps, the parsing name is the AUMID), launched as `shell:AppsFolder\<AUMID>` by the dock's existing launch thread. Kept current by change handles on the two Start Menu program folders and the package catalog's events; no polling. |
+| 7 | Search | Pure ranking in a new crate: tiers (exact, prefix, word prefix, initials, substring, fuzzy), a decayed launch-frequency bonus and a learned "this query picked this item" bonus. Files from the Windows Search index (OLE DB, `SystemIndex`, `TOP 6`) on a worker, debounced 100 ms, stale answers dropped. Settings pages from Windows' own localized settings index, with a small built-in fallback list. Calculator: a recursive-descent parser over a closed grammar, `f64`, no code execution; trivial local unit conversions; no currency. |
+| 8 | Recent files | The newest `.lnk` files of `FOLDERID_Recent`, parsed with the existing pure `.lnk` reader; hidden when `launcher.recent_files` is off or Windows' own recent-items tracking is off. |
+| 9 | Pins | A list of its own, `launcher.pinned`, seeded once from the dock's pins. Drag to reorder as in the dock; pin and unpin from the right-click menu. |
+| 10 | Power | Lock `LockWorkStation`; sign out `ExitWindowsEx(EWX_LOGOFF)`; restart and shut down `InitiateShutdownW` (hybrid when Fast Startup is on); sleep `SetSuspendState`. Never forced: apps with unsaved work get Windows' own end-session handling. Search rows need a second Enter; the footer button opens a small menu. |
+| 11 | Placement | Centred horizontally on the monitor (the cursor's for the keyboard, the clicked bar's for a click), glass top at 18 % of the work area's height, 680 design px wide. |
+| 12 | Settings | `launcher.enabled`, `launcher.win_key`, `launcher.file_search`, `launcher.recent_files`, `launcher.history`, `launcher.pinned`; all local (never in presets). A "Launcher" page in the settings window. |
+| 13 | Build | 14 packages in 4 waves (§11): one scaffold, ten parallel pure or plumbing packages, then the hook and the panel, then the wiring. |
+
+---
+
+## 1. Requirements and constraints
+
+| Source | Requirement |
+|---|---|
+| Owner (decided) | Search-first glass panel; Win alone, Ctrl+Esc and a click on the top bar's Windows logo open it; every Win combination works as in Windows; feature off, dbb exiting or crashing gives Windows' Start back at once; explorer never patched or injected. Contents: pinned apps, app search (always), files (Windows Search index), Settings pages, recent files, sleep / restart / shut down / sign out / lock, calculator and quick answers. |
+| `AGENTS.md` | Event-driven, no polling, near-zero idle CPU, small memory; nothing activates unless the user opened it; taskbar always restorable; measure before and after; file ≤ 500 non-blank lines, function ≤ 80 (tests ≤ 120), tests in sibling files; clean room; credits. |
+| `window-switching.md` §3.3 | The hook procedure does no allocation, no lock, no log, no window or COM call; target under 50 µs; `LowLevelHooksTimeout` is at most 1000 ms and a slow hook is removed silently [V]. Own injected keys carry a tag in `dwExtraInfo` and the machines skip exactly those (`switcher::rules::is_own_key`: `MASK_TAG` "DBMK", `dbb_activate::LADDER_TAG` "DBLD"). The hook is uninstalled while locked and, unless `switcher.in_fullscreen`, while a fullscreen app is in front. |
+| `shell-design.md` §4.4 | "Fullscreen" is the per-monitor judgement of `fullscreen::judge`; the hook already reads it through `switcher::set_front_fullscreen`. Windows' Start over a fullscreen game restores that monitor's bars (owner, 2026-12-06): unchanged, because over a game the Win key stays Windows'. |
+| `shell-design.md` §6.4 and the code | Top bar logo, **left click**: `top_bar::bars::platform::open_start` → `system::open_start_on` posts `WM_SYSCOMMAND SC_TASKLIST` to the monitor's `Shell_SecondaryTrayWnd` or the primary taskbar, then after 450 ms (`TIMER_START`) taps an **untagged** Win key if Start did not come. **Right click**: the dbb menu (About, Windows Settings, Task Manager, Appearance, Settings…, Show Windows taskbar, Restart, Quit). The dock's optional Start item calls the same `open_start` (left) and `open_power_menu` (right: an untagged Win+X through `SendInput`). |
+| Popup host (`popup/mod.rs`) | Popups take the foreground with the ladder, are dismissed by an outside click, focus loss, display/DPI/work-area change; `Event::Char` exists but **the UI thread's loop (`app/run.rs::pump`) never calls `TranslateMessage`**, so no `WM_CHAR` and no IME input reach a popup today. Popups have no animation clock. `menu::open` closes any open popup, so a context menu inside the launcher must be a level of the launcher's own popup. |
+| Icons (`apps/icons`) | One shared STA worker and cache keyed `(identity, px)`; `Target::from_aumid` already resolves to `shell:AppsFolder\<AUMID>`. No file-type icons yet. |
+| Launch (`apps/launch.rs`) | `ShellExecuteExW` on a short-lived STA thread; `allow_foreground()` (`ASFW_ANY`) on the UI thread before; AUMID first, path second; `runas` only with a path. |
+| Process model | The hook and the panel live in `dbb-shell.exe`; the guard (`dbb.exe`) is untouched and still restores the taskbar on every exit path. |
+| Accessibility | No UI Automation in v1 (as for the other popups); high contrast uses the menus' opaque colours. Gap recorded in §12. |
+
+---
+
+## 2. The Win key takeover
+
+### 2.1 What Windows does, and the lever we use
+
+- Windows opens Start when a Win key goes **up** and no other key event came between its down and its up. AutoHotkey's
+  documented "menu mask key" relies on exactly this: one unassigned key sent while Win is down cancels the Start menu on
+  release [U: behaviour of the shell, documented by AutoHotkey, not by Microsoft; desktop check D1].
+- `VK 0xE8` is listed as "Unassigned" in Microsoft's virtual-key table [V]. The switcher already injects it.
+- A `WH_KEYBOARD_LL` procedure runs on the installing thread before the event reaches any window; returning nonzero
+  swallows it [V: LowLevelKeyboardProc]. Events injected with `SendInput` carry `LLKHF_INJECTED` and our `dwExtraInfo`
+  [V: KBDLLHOOKSTRUCT]. Events a procedure injects are queued **after** the event it is handling [U: the switcher's mask
+  key depends on the same order and works, owner report 2026-12-06].
+
+So the takeover never swallows a Win key event: it lets Win down through, then injects `0xE8` down and up (tag
+`MASK_TAG`). Windows sees Win, `0xE8`, …, Win up and does not open Start; Win+E, Win+R, Win+X, Win+D, Win+L, Win+V,
+Win+Tab, Win+Shift+S, Win+arrows, Win+numbers, Win+. and the Copilot key (Win+Shift+F23) see a held Win as before
+[U: D2 checks each]. Because neither half of the Win key is ever swallowed, no key can be left logically down, whatever
+fails.
+
+### 2.2 The machine (`dbb_launcher::winkey`, pure)
+
+Input per keyboard event: `vk`, `up`, `repeat` (a down of a key already down), `own` (injected with one of our tags),
+`alt` (`LLKHF_ALTDOWN`), `ctrl`/`shift` (read with `GetAsyncKeyState` **only** for a Win down or an Esc down, as the
+switcher reads modifiers only for Tab), `time`; and the facts the UI keeps in atomics: `active` (§2.4), `panel_open`,
+`acked` (last open number the UI took). Mouse input per event (only while the scoped mouse hook of §2.3 exists):
+`Button` or `Wheel`. Output (`Verdict`): `swallow`, `mask` (inject `0xE8` down+up), `mouse` (`Arm` / `Disarm` / keep),
+`post` (`Open { seq, trigger }` or `Close { seq }`), `typeahead` (`Hold` / `Flush` / `Drop`).
+
+States: `Idle`, `WinHeld { vk, clean, since }`, `EscHeld { seq }`, `Opening { seq, since }`.
+
+| State | Event | Condition | Result |
+|---|---|---|---|
+| any | own injected event (`MASK_TAG`, `LADDER_TAG`, `REPLAY_TAG`, `SYNTH_TAG`) | — | pass, no change |
+| Idle | Win down (L or R), not repeat | `active`, no Ctrl, Alt or Shift held, not `stale` | pass, **mask**, `Arm` mouse, go `WinHeld { clean: true }` |
+| Idle | Win down | otherwise | pass (Windows decides; with `stale` Windows' Start opens: §2.6) |
+| WinHeld | the same Win down, repeat | — | pass |
+| WinHeld | any other key event (the other Win key, a modifier, a letter, its up) | — | pass, `clean = false` |
+| WinHeld | mouse `Button` or `Wheel` | — | `clean = false` |
+| WinHeld | the same Win up | `clean` and `panel_open` | pass, `Disarm`, post `Close`, go `Idle` |
+| WinHeld | the same Win up | `clean`, panel closed | pass, `Disarm`, post `Open { seq + 1, WinKey }`; post ok: go `Opening`; failed: `Idle` |
+| WinHeld | the same Win up | not `clean` | pass, `Disarm`, go `Idle` |
+| WinHeld | any event, held longer than `HOLD_MAX_MS` = 10 s | — | `clean = false` (a hold that long is not "Win alone"; its mouse hook goes, §2.3) |
+| Idle | Esc down, not repeat | `active`, Ctrl held, no Alt, Shift or Win held | **swallow**; post `Close` when `panel_open`, else `Open { seq + 1, CtrlEsc }`; go `EscHeld` |
+| EscHeld | Esc up | — | swallow; go `Opening` (after an `Open`) or `Idle` |
+| EscHeld | other events | — | pass |
+| Opening | key down or up of a key with no Win, Alt or Ctrl involved (letters, digits, Shift, Backspace, arrows, Enter, Esc …) | buffer below 32 | **swallow**, `Hold` (append to the buffer) |
+| Opening | the up of a key whose down was not held | — | pass (a key pressed before the open) |
+| Opening | Win, Alt or Ctrl down | — | `Drop` the buffer (lost keys are counted and logged), go `Idle`, then handle the event as in `Idle` |
+| Opening | buffer full, the UI's `FLUSH`, or `TYPEAHEAD_MS` = 600 ms | — | `Flush`, go `Idle` |
+
+`stale`: the last `Open` was posted more than 300 ms ago and `acked` is still older. It clears when the UI acknowledges
+any later number. (The switcher's rule, §3.3 there.)
+
+**Flush and drop** run on the hook thread, in its message loop (the `FLUSH` thread message, a one-shot thread timer
+`SetTimer(NULL, …, 600)` that exists only in `Opening`) or inside the procedure (buffer full): one `SendInput` of the
+held events in order, tagged `REPLAY_TAG` ("DBRP", `0x4442_5250`), with their scan codes and extended flags. The thread
+is the same for the procedure and the loop, so a key cannot overtake the flush. Replayed keys go to whoever has the
+keyboard then: the panel when it took the foreground, else the window that had it (nothing lost, a little late).
+Replayed keys pass both machines (they carry an own tag), so a buffered Tab never starts an Alt+Tab session.
+
+### 2.3 Held Win plus the mouse
+
+A low-level mouse hook costs a context switch per mouse event, so dbb has none at rest. A **scoped** `WH_MOUSE_LL` lives
+only while a Win key is held: `Arm` posts a thread message and the hook thread installs it after the procedure returns
+(sub-millisecond; a click inside that gap is not seen, accepted); `Disarm` (the Win up, leaving `WinHeld`, `HOLD_MAX_MS`)
+removes it. Its procedure passes every event; a button down (left, right, middle, X) or a wheel turn (vertical or
+horizontal) marks the hold not clean; moves are ignored. A hold whose Win up the hook never sees (the foreground moved to
+an elevated window) is ended by the mouse procedure itself: on an event while `GetAsyncKeyState` says neither Win key is
+down it disarms and resets the machine. Cost: none at rest; while Win is held, one hook call per mouse event.
+
+Whether Windows itself opens Start after Win + click is [U] (D3). Treating any click or wheel as a combination is the
+safe side: it never opens our panel over a Win+drag or Win+wheel tool.
+
+### 2.4 When the machine is active
+
+`active = launcher.enabled && launcher.win_key && !locked && !front_fullscreen`, written by the UI as an atomic on every
+settings apply, `on_foreground` / `on_fullscreen` (the `front_fullscreen` judgement the switcher already writes,
+`switcher::hook::set_front_fullscreen`) and WTS lock/unlock. The hook is **installed** while the switcher wants it
+(`Gate::hook()`, unchanged) **or** `active` is true; one hook serves both (§2.8). `switcher.in_fullscreen` keeps the
+hook over a game for the switcher only: the Win machine stays inactive there.
+
+**Fullscreen: Windows keeps its Start, by default and with no setting to change it.** Reasons: (1) anti-cheat (§2.7):
+over a game dbb then injects nothing on a Win press; (2) a game that binds or blocks the Win key keeps its behaviour;
+(3) an exclusive-fullscreen game minimises when anything takes the foreground, and Windows' own Start over a game is
+already handled (§4.4 of `shell-design.md`: the bars come back over it). Detection is the existing rule, no new code.
+
+### 2.5 Elevated windows in front (UIPI)
+
+A low-level hook installed by a medium-integrity process is **not called** for keys going to a window of a higher
+integrity level [U: not stated on LowLevelKeyboardProc; consistent field reports, and UIPI's purpose of blocking
+keyloggers, "Windows Integrity Mechanism Design" [V]]. So with Task Manager or an admin terminal in front our machine
+sees nothing, injects nothing, and Windows' Start opens: correct and safe. `SendInput` into a higher integrity level is
+also refused, silently [V: SendInput remarks], which is one more reason the design never swallows a Win event and
+re-injects it. The one race: Win pressed over a normal window (mask sent) and released after the foreground moved to an
+elevated one: we never see the up, nothing opens (one dead press), the mouse hook ends itself (§2.3). Hosting the hook
+in the admin helper (§2.8 of `window-switching.md`) would cover elevated windows; not recommended (§12, Q3).
+
+### 2.6 Failure modes
+
+| Failure | What the user gets |
+|---|---|
+| Feature or `win_key` switched off | `active` false at once (the settings apply); the next Win press is Windows'. The hook stays only if the switcher wants it |
+| dbb-shell exits or crashes | The hook dies with the process [V: hooks are per thread]; Windows' Start from the next press. The guard restarts the UI as today |
+| UI thread hung | Press 1: mask sent, `Open` posted, never acked; nothing opens; the type-ahead keys reach the app after 600 ms. Press 2 (`stale`): passed without mask, **Windows' Start opens**. Windows' Start re-shows explorer's taskbar, which wakes the guard's hang check (`shell-design.md` §3.4) |
+| Hook procedure too slow | Windows removes the hook without telling us [V]; Windows' Start from then. The app re-installs when it sees Windows' Start host take the foreground while `active` and the front window is not elevated (`top_bar::start_is_front` is already read on `WM_APP_FOREGROUND`), and on unlock, resume and display change (existing `reinstall`). The first press after a removal is Windows', the next is ours |
+| `SendInput` of the mask refused | Windows' Start opens on release, and ours too if the release is clean. The UI closes Windows' Start with the existing `close_start_on` post when it sees both [U: rare; logged] |
+| Post of `Open` fails | No panel, no Windows Start (the mask was sent) for that press; the next press is `stale`, Windows' |
+
+Budget in the procedure: as the switcher's (under 50 µs): the machine, at most one `PostMessageW`, at most one
+`SendInput` of 2 events (mask) or 32 events (flush when the buffer fills). No allocation: the buffer is a fixed array of
+32 records plus a 256-bit "held down" set.
+
+### 2.7 Anti-cheat, plainly
+
+A global low-level keyboard hook is also what keyloggers use, and injected input is what macro tools use. With the
+defaults, **during a fullscreen game dbb's Win machine is inactive and injects nothing** (the hook itself may still be
+installed when `switcher.in_fullscreen` is on, as today). In a **windowed or borderless game that does not cover its
+monitor** the Win machine is active: the hook is there and each Win press injects one `0xE8` down/up with
+`LLKHF_INJECTED` into the game's input stream; a clean Win release also moves the foreground to our panel. Tools such as
+Discord, OBS and AutoHotkey use the same mechanisms and we know of no anti-cheat that bans them, but we cannot promise
+what a kernel anti-cheat flags. The settings text says so; the user's way out is `launcher.win_key` off.
+
+### 2.8 One hook for the switcher and the launcher
+
+Two hooks in one process would wake two threads per keystroke. The existing hook thread (`switcher::hook`, the
+`dbb-switch-hook` thread) becomes the process's **keyboard hook thread** with two pure machines, in this order per event:
+(1) an own tag → pass; (2) the Win machine (it may swallow for Ctrl+Esc or the type-ahead); (3) the switcher machine,
+unchanged. Either swallowing swallows. The thread also owns the scoped mouse hook, the type-ahead timer and the new
+thread messages `FLUSH`, `ARM_MOUSE`, `DISARM_MOUSE`. Its lifecycle (`Life`, `EV_READY`/`EV_ENDED`) is unchanged; the
+gate becomes "switcher wants the hook **or** launcher `active`". The tags move into one list in `switcher::rules`
+(`is_own_key` checks all four). `top_bar::system::send_keys` tags its synthetic Win tap, Win+X and Win+N with `SYNTH_TAG`
+("DBSY", `0x4442_5359`) so the machines never take them for the user's keys (otherwise the dock's Start button Win+X
+would get a mask key, and the Windows-Start fallback tap would open our panel).
+
+### 2.9 Where the panel opens, and the foreground
+
+The hook posts `WM_APP_LAUNCHER = WM_APP + 0x82` (`wParam` = command | seq, `lParam` = tick). The UI acks (atomic), then
+opens the panel on the monitor under the cursor (`GetCursorPos` + `MonitorFromPoint`, as the switcher). A logo or dock
+Start click opens it on that bar's monitor. The popup host takes the foreground with the ladder of
+`window-switching.md` §2.5 (`Entitlement::Switch { commit: Some(win_up_tick) }` for the key, `Click` for a click), so the
+Alt+0xE8 tap of step 3 is the worst case, never a stolen focus: the user asked. When the host reports the foreground
+(`Content::foreground_result`), the UI posts `FLUSH` to the hook thread (taken or not).
+
+---
+
+## 3. App enumeration (`dbb_win::apps_folder`)
+
+| Part | Decision |
+|---|---|
+| Source | `SHGetKnownFolderItem(FOLDERID_AppsFolder)` → `BindToHandler(BHID_EnumItems)` → `IEnumShellItems` [V]. One item per entry of Windows' "All apps": Win32 shortcuts of both Start Menu folders and packaged apps. |
+| Per item | Name: `GetDisplayName(SIGDN_NORMALDISPLAY)`. Id: `GetDisplayName(SIGDN_PARSINGNAME)`, which is the AUMID for packaged apps and a known-folder-relative id for shortcuts (`{GUID}\path\app.exe`, or an explicit AUMID) [U: shapes; the live test logs ten]. Optional target: `IShellItem2::GetString(PKEY_Link_TargetParsingPath)` when present (for "Run as administrator", "Open file location" and matching the exe name). |
+| Launch | `apps::launch::Target { aumid: Some(id), path: target }`: `shell:AppsFolder\<id>` first, the path second, on the existing launch thread with `allow_foreground()` before. `runas` only with a path (existing rule). |
+| Icons | `apps::icons::shared().get(&Target::from_aumid(id), px)`: the AppsFolder item through `IShellItemImageFactory`, already supported; only the visible rows ask. |
+| Thread | `dbb-launcher-apps`: COM STA, background mode (`THREAD_MODE_BACKGROUND_BEGIN`) while it enumerates. Started once the first layout reported `DBB_UI_READY` and `launcher.enabled` is on; it enumerates once, then waits. |
+| Staying current, no polling | The thread waits (`MsgWaitForMultipleObjectsEx`, STA) on: two `FindFirstChangeNotificationW` handles, recursive, `FILE_NOTIFY_CHANGE_FILE_NAME \| DIR_NAME \| LAST_WRITE`, on `FOLDERID_Programs` and `FOLDERID_CommonPrograms` [V]; an event set by the `Windows.ApplicationModel.PackageCatalog.OpenForCurrentUser()` handlers of `PackageInstalling`, `PackageUpdating`, `PackageUninstalling` (each when `IsComplete`) and `PackageStatusChanged` [V]; its quit message. A change marks the list dirty; the list is read again 2 s after the **last** change (the wait's timeout exists only while dirty), at background priority. The new list replaces the old one in one post (`WM_APP_LAUNCHER_DATA = WM_APP + 0x83`, an `Arc<Vec<AppEntry>>` in a mailbox). |
+| Folding | Each name is folded once at enumeration (§4.1) and kept beside it, so a keystroke does no OS call. |
+| Cost | Expected 300 to 800 entries, ~150 B each with the folded copy: under 200 KB. Enumeration time [U]: the live test of L6 measures cold and warm (expected 100 to 500 ms, once per session plus after installs). Idle: one parked thread, zero CPU. |
+
+Uninstallers ("Uninstall X") stay in the list with a rank penalty (§4.2). Duplicates by id are dropped.
+
+---
+
+## 4. Search
+
+### 4.1 Matching and ranking (`dbb_launcher::{fold, matcher, rank}`, pure)
+
+**Folding.** NFD decomposition by Windows (`NormalizeString(NormalizationD)`, `dbb_win::nls::decompose`), then drop the
+combining marks (U+0300–036F, 1AB0–1AFF, 1DC0–1DFF, 20D0–20FF, FE20–FE2F) and lower-case (`char::to_lowercase`).
+"Café" and "cafe" match. Words split on space, `-`, `_`, `.`, and lower→upper case changes ("VSCode": `vs`, `code`).
+
+**Tiers** of one candidate string against the folded query:
+
+| Tier | Rule | Base |
+|---|---|---|
+| Exact | name equals query | 1000 |
+| Prefix | name starts with query | 900 − min(50, 2 × extra chars) |
+| Word prefix | a later word starts with query; or each query word prefixes a word in order | 800 |
+| Initials | query equals the initials of the words ("vsc" → Visual Studio Code) | 700 |
+| Substring | query inside a word | 500 |
+| Fuzzy | query of 3+ chars is a subsequence, span ≤ 3 × query length | 300 − 15 × gaps, floor 150 |
+
+Each item has a name and keywords (settings: the index's keywords; apps: the target's file stem; actions: synonyms such
+as "reboot", "power off", "log off"). A keyword match scores its tier − 150. The best of name and keywords counts.
+
+**Score** = tier + bonuses:
+
+| Bonus | Rule |
+|---|---|
+| Frequency and recency | `min(250, 80 × ln(1 + u))`, `u` = Σ over the item's picks of 0.5^(age in days / 14), stored as one decayed value and its day (`usage.rs`) |
+| Learned pick | +300 when this exact folded query (1 to 12 chars) last led to this item |
+| Kind | app +30, setting 0, action −50; power actions only at tier ≥ 800, never fuzzy |
+| Uninstaller | −200 for names starting "Uninstall" (folded, in the user's language list of one word: English only, [U] others) |
+
+Ties: higher `u`, shorter name, then alphabetical. **Top hit** = the best instant item when its score ≥ 500; it is the
+selected row. Results per section: apps 6, settings 4, actions 3, files 6; the calculator row comes first when the query
+parses (§4.4).
+
+**Usage file.** `%LOCALAPPDATA%\desktop-but-better\launcher-history.json`, not `settings.json` (a pick must not reload
+every setting): `{"version":1,"items":{"app:<id>":[u,day]},"picks":{"<query>":"app:<id>"}}`, at most 500 items and
+300 picks (least recent go). Written by the shell with `dbb_config::atomic_write`, 5 s after the last pick or when the
+panel closes, never on a timer of its own (the app's one deadline timer). File paths are never stored (files are not
+ranked by us). `launcher.history` off: nothing recorded, the file deleted at the next apply, memory cleared.
+
+**Latency targets.**
+
+| Step | Target | How it is held |
+|---|---|---|
+| Keystroke → instant results drawn | ≤ 1 frame after a ≤ 5 ms compute (release) | pure ranking over ≤ 3,000 items on the UI thread; a unit test fails above 30 ms in debug |
+| Keystroke → file results | ≤ 300 ms typical | 100 ms debounce, then the worker; older answers dropped |
+| Win up → panel has the foreground | ≤ 50 ms p95 | popup host as today; the trace logs it |
+| Win up → glass visible | ≤ 100 ms p95 | measured in L12; above it, a parked panel window is the follow-up (§12) |
+
+### 4.2 Files: the Windows Search index (`dbb_win::search_index`, `dbb_launcher::index_sql`)
+
+- **API.** OLE DB against the Windows Search provider, the documented way to query the index from native code [V:
+  "Querying the Index Programmatically", "Windows Search SQL Syntax"]: `ISearchManager` → `GetCatalog("SystemIndex")` →
+  `GetQueryHelper` → `get_ConnectionString`; `IDataInitialize::GetDataSource` with that string, `IDBCreateSession`,
+  `IDBCreateCommand`, `ICommandText::SetCommandText`, `Execute` → `IRowset` read through one `IAccessor` binding. The
+  session is opened at the first query after the panel opens and released when it closes.
+- **Query** (built by the pure `index_sql::build(words, limit)`):
+  `SELECT TOP 6 System.ItemPathDisplay, System.ItemNameDisplay, System.ItemTypeText, System.DateModified,
+  System.Kind FROM SystemIndex WHERE SCOPE='file:' AND CONTAINS(System.FileName, '"w1*"') AND … AND System.ItemType <>
+  '.lnk' ORDER BY System.Search.Rank DESC`. At most 5 words; a word keeps letters, digits, `.`, `-`, `_` and nothing
+  else (quotes, `*`, `'`, parentheses and SQL words cannot reach the text: the sanitiser is a whitelist, unit-tested
+  with hostile input). `SCOPE='file:'` keeps mail and other stores out.
+- **Thread.** `dbb-launcher-files`, MTA, started at the first query, parked on a channel. One query at a time; a new
+  request replaces any waiting one (latest wins); each carries a generation and the UI drops an answer whose generation
+  is not the latest. No cancel call is relied on [U: `ICommand::Cancel` support by this provider]; a running query is
+  left to finish (`DBPROP_COMMANDTIMEOUT` 2 s [U]).
+- **Failure.** The `WSearch` service stopped, the provider missing or an error: the Files section is not shown, one
+  `info` line per session. `launcher.file_search` off: the thread never starts.
+- **Ctrl+Enter** on a file: `SHOpenFolderAndSelectItems` through the existing "Show in Explorer" action.
+- **Icons**: by extension, without touching the file (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`) [V], so a
+  network path can never stall the icon worker (§11, L9).
+
+### 4.3 Settings pages
+
+- **Primary source: Windows' own localized index.** The Settings app ships its search index as XML files,
+  `%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml` [U: undocumented format]. Each entry names an
+  `ms-settings:` page and carries its title and keywords as indirect resource strings, which `SHLoadIndirectString`
+  resolves in the user's display language [V for the call]; strings that do not resolve that way are tried against the
+  Settings app's own resource file (`%WINDIR%\SystemResources\Windows.UI.SettingsAppThreshold\Windows.UI.SettingsAppThreshold.pri`) [U]. Entries are
+  deduplicated by (page, title). The builder of L5 reads the file on the build PC and writes the reader against what is
+  there; unknown shapes are skipped, never an error.
+- **Fallback:** a built-in table of about 40 pages from Microsoft's documented `ms-settings:` URI list [V] (display,
+  sound, notifications, power, storage, bluetooth, printers, mouse, keyboard, network, wifi, personalization,
+  background, colors, themes, lockscreen, taskbar, apps, defaultapps, startupapps, yourinfo, signinoptions,
+  dateandtime, regionlanguage, gaming, privacy, windowsupdate, troubleshoot, recovery, about, …), English names in
+  one file (`settings_fallback.rs`) so a translation is one table. Used when no index file parses to at least 20
+  entries.
+- **Loading:** read and parsed on the apps thread after the app list (background mode), kept for the session (about
+  1,500 entries, under 600 KB [U]). Opened with `ShellExecuteExW("ms-settings:<page>")` on the launch thread, as the dbb
+  menu's "Windows Settings" row. Control Panel applets: not in v1 (§12).
+
+### 4.4 Calculator and quick answers (`dbb_launcher::calc`, pure)
+
+Grammar (recursive descent, `f64`):
+
+```
+expr    := term (('+' | '-') term)*
+term    := unary (('*' | '×' | 'x' between numbers | '/' | '÷' | 'mod') unary)*
+unary   := ('-' | '+') unary | power
+power   := postfix ('^' unary)?                       (right-associative)
+postfix := atom '%'?                                  (n% = n / 100)
+atom    := number | const | func '(' expr ')' | '(' expr ')'
+number  := digits [decimal digits] [('e'|'E') ['-'|'+'] digits] | '0x' hexdigits
+const   := 'pi' | 'π' | 'e'
+func    := sqrt | abs | round | floor | ceil | ln | log | sin | cos | tan
+```
+
+- Shown only when the query holds a digit and at least one operator, function or parenthesis, and is not a bare
+  number ("2024" is a search). The decimal separator is the user's (`GetLocaleInfoEx(LOCALE_SDECIMAL)`); when it is
+  `,` a comma is never a thousands separator. Limits: 128 characters, nesting depth 32, no identifiers other than the
+  table above. A result that is not finite shows no row. Format: up to 12 significant digits, the user's separator.
+- **Unit answers**, all local and fixed factors: length (mm, cm, m, km, in, ft, yd, mi), mass (g, kg, oz, lb),
+  temperature (C, F, K), data (B, KB, MB, GB, TB and KiB … TiB), time (s, min, h, d). Form: `<number> <unit> (to|in)
+  <unit>`. **No currency** (needs live rates).
+- **Enter** on the row copies the value to the clipboard (`CF_UNICODETEXT`, `dbb_win::clipboard`) and closes the panel.
+- No code execution: the parser builds nothing it can run, has no variables, no assignment and no loops.
+
+---
+
+## 5. Recent files (`dbb_win::recent`)
+
+- **Source:** `FOLDERID_Recent` (`%APPDATA%\Microsoft\Windows\Recent`) [V], Windows' own list of recently opened items.
+  `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)` over `*.lnk`, newest 12 by last write time, each parsed
+  by the existing pure reader `actions::lnk` (moved or re-exported for the shell; it reads target path and arguments with
+  no COM and no access to the target). The name is the link's file name without `.lnk`. Five are shown with the
+  folder and "2 h ago". Targets are **not** checked for existence (a network path could hang); a click on a gone
+  target shows Windows' own error.
+- **When:** read on the files thread every time the panel opens; the panel shows the last list at once and swaps in the
+  new one (cost: one directory listing and 12 small file reads).
+- **Not the jump lists:** the `AutomaticDestinations` files are an undocumented compound format; the custom ones that
+  `actions::jumplist` reads hold tasks, not documents.
+- **Privacy:** `launcher.recent_files` off: never read, section absent. Also absent when Windows does not track recent
+  items: policy `NoRecentDocsHistory` set [V: the policy exists], or `Start_TrackDocs` = 0 under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` [U: the Settings toggle's value]. Nothing about
+  recent files is written by dbb or logged (counts only).
+
+---
+
+## 6. Pinned apps
+
+**Recommendation: a list of its own, `launcher.pinned`, seeded once from the dock's pins.** Reasons: the dock holds the
+handful of apps used every day and stays small (each pin costs dock width); a launcher grid holds 18 comfortably;
+Windows keeps Start pins and taskbar pins apart for the same reason, so users expect two lists; sharing would make
+every launcher pin grow the dock. The cost is one more list in `settings.json` (same `Pin` type).
+
+| Part | Behaviour |
+|---|---|
+| Storage | `launcher.pinned: [Pin]` (`dbb_config::Pin`: `aumid`, `path`, `args`, `name`). Absent from the file: the first panel open writes a copy of `dock.pinned` (one write); present, even empty, it is the user's. |
+| Grid | 6 columns × up to 3 rows (18); icon 40 px, name 12 px one line with ellipsis, tile 100 × 88 design px. |
+| Pin / unpin | Right-click a result or a tile: "Pin to launcher" / "Unpin from launcher", and "Pin to dock" / "Unpin from dock" (writes `dock.pinned` as the dock's menu does). |
+| Reorder | The dock's rule: press on a tile and move 4 px (at scale) lifts it (110 %); the others slide (150 ms, ease-out, under `motion.fps_ratio`); drop writes the order; Esc or leaving the grid cancels; a drag never launches. |
+| Writes | `dbb_config::update` (atomic), the same path as the dock's pins; `settings_watch` reloads; the panel redraws. |
+
+---
+
+## 7. Power and account (`dbb_win::session`)
+
+| Action | API | Confirmation | Unsaved work |
+|---|---|---|---|
+| Lock | `LockWorkStation()` [V] | none | untouched |
+| Sleep | `SetSuspendState(FALSE, FALSE, FALSE)` with `SE_SHUTDOWN_NAME` enabled [V]. On a Modern Standby PC (`GetPwrCapabilities`: `AoAc`) the row is shown and the call made, [U] whether it enters standby (desktop check D9) | none | untouched |
+| Sign out | `ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_MAJOR_OTHER \| SHTDN_REASON_MINOR_OTHER \| SHTDN_REASON_FLAG_PLANNED)` [V]; no force flag | second Enter, or the power menu | apps get `WM_QUERYENDSESSION`; Windows' own "these apps are preventing sign out" screen lets the user save or cancel |
+| Restart | `InitiateShutdownW(NULL, NULL, 0, SHUTDOWN_RESTART, reason)` [V] | as above | as above (no `SHUTDOWN_FORCE_SELF`) |
+| Shut down | `InitiateShutdownW(…, SHUTDOWN_POWEROFF \| (SHUTDOWN_HYBRID if Fast Startup is on), reason)` [V: without `SHUTDOWN_HYBRID` Windows 8+ always does a full shutdown]. Fast Startup: `HiberbootEnabled` under `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power` [U] | as above | as above |
+
+- The privilege is enabled on our own token right before the call (`OpenProcessToken`, `LookupPrivilegeValueW`,
+  `AdjustTokenPrivileges`) [V: "Changing Privileges in a Token"]; ordinary users hold it.
+- No `SHUTDOWN_INSTALL_UPDATES`: Windows' Start offers "Update and shut down" separately; ours does not in v1 (§12).
+- The calls run on the launch thread after the panel closed; a failure is one `warn` line. The guard's end-session
+  path restores the taskbar as on any logoff (`shell-design.md` §3.4).
+- **Confirmation rule:** search rows of sign out, restart and shut down need Enter twice: the first arms the row (its
+  text becomes "Press Enter again to shut down", 3 s), the second acts; any other key disarms. Lock and sleep act at
+  once (harmless, reversible). The footer's power button opens a small menu level (Sleep, Restart, Shut down; then
+  Sign out, Lock) where one pick acts: the menu is the confirmation.
+- **Account:** the footer shows a disc with the initials and the display name (`GetUserNameExW(NameDisplay)`, else
+  `GetUserNameW`) [V]; a click opens a menu level: Account settings (`ms-settings:yourinfo`), Lock, Sign out. No account
+  picture in v1.
+- **Never in tests:** `session::perform` is not called by any test; only the pure flag choice
+  (`session::shutdown_flags(action, fast_startup)`) is.
+
+---
+
+## 8. The panel
+
+### 8.1 Size and placement
+
+Design px at 100 % DPI, times the monitor's DPI / 96 (no scale key, as the switcher). Measured on the work area.
+
+| Part | Size |
+|---|---|
+| Glass | 680 wide (at most 92 % of the work area), radius 22, padding 12; height follows the content up to `min(600, 75 % of the work area)`; the list scrolls by whole rows beyond it |
+| Window | the maximum glass plus the film; made once per open, so the glass changes size inside it (no swap-chain resize per keystroke; the host's "a window does not shrink while open") |
+| Search field | 52 tall: magnifier glyph 20, query text 20 px regular, caret, placeholder "Search apps, files and settings" at 50 % |
+| Section header | 24 tall, 12 px semibold at 60 % ("Apps", "Settings", "Actions", "Files", "Pinned", "Recent") |
+| Top hit row | 52 tall, icon 32, name 15 px semibold, kind at 60 % on the right, "↵" hint |
+| Other rows | 40 tall, icon 24, title 14 px, second text 12 px at 60 % (folder of a file, "Settings", the result of a unit answer) |
+| Footer | 48 tall: initials disc 28 and name left; "Windows Start" glyph button and power button right (32 px plates) |
+| Placement | centred horizontally on the work area; glass top at `work.top + round(0.18 × work.height)`, moved up so the glass bottom stays 12 px inside the work area |
+
+Centred, not under the logo: the panel is search-first and opened mostly from the keyboard, which has no anchor; a
+centred field is where the eye already is on any monitor width (a 680 px panel hanging from the logo of a 3440 px
+monitor sits in a corner); one placement for both triggers. The logo is at the top left, so the centred panel never
+covers it.
+
+### 8.2 Look and motion
+
+- **Option B** (DWM glass + overlay) always, `Content::refracts() == false`: a refraction source takes about 0.5 s to
+  start, longer than many launcher sessions, and the look would change while the user types (the switcher's reason).
+- Scheme, inks and plates: the popovers' (`bar::render::popup_look`, `menu::style`): light and dark glass, the hover
+  plate (0.17 white / 0.11 black) and pressed plate; the selected row has the pressed plate. High contrast: the menus'
+  opaque system colours. Accent: the menus' (`accent.highlights`).
+- **Open:** 140 ms ease-out: the glass grows from 96 % to 100 % about its top centre and the content fades in. **Close:**
+  90 ms fade. Frames from a `dbb_win::frame_clock` held only during the run, each window paced by `anim::FrameLimit` for
+  its monitor (`motion.fps_ratio`, floor 60 fps); the last tick always draws. `motion.animations` off or Windows'
+  animation effects off: no frames, the panel is there at once. The input window takes the foreground at the start of the
+  run, so typing never waits for the motion.
+- Caret: 2 px wide, the ink colour; blinks at `GetCaretBlinkTime()` (none when it says `INFINITE`), only while the panel
+  has the focus, and stops after 10 s without input (then solid), so an open, idle panel costs nothing.
+
+### 8.3 Keyboard and mouse
+
+The keyboard focus is always in the field: typing always edits the query. The **selection** is a separate highlight.
+
+| Input | Empty query | Query |
+|---|---|---|
+| Characters, paste | start a query | edit it (selection goes to the top hit) |
+| Down / Up | into the pinned grid, then recent rows / back; Up from the first grid row returns to the field | next / previous row across sections |
+| Left / Right | in the grid: previous / next tile | move the caret |
+| Home / End, Ctrl+Left / Right | — | caret to start / end, word left / right |
+| Backspace, Delete, Ctrl+Backspace | — | edit (word with Ctrl) |
+| Ctrl+A | — | select the whole query (typing replaces it) |
+| Ctrl+C / Ctrl+X / Ctrl+V | copy / cut the selected query text; paste (first 256 chars, line breaks become spaces; read on the launch thread, never on the UI thread: a clipboard owner can hang) | same |
+| Tab / Shift+Tab | next / previous section (Pinned → Recent → footer) | first row of the next / previous section |
+| Page Up / Page Down | — | one page of rows |
+| Enter | open the selected tile or row | open the selection (top hit when none moved); power rows arm first (§7); calculator row copies |
+| Ctrl+Enter | open file location | file: select it in Explorer; app with a target: its file; else nothing |
+| Ctrl+Shift+Enter | run as administrator (pins with a path) | same, apps with a path |
+| Shift+F10, Menu key, right click | the selection's menu (a level of the panel) | same |
+| Esc | close | first Esc clears the query, second closes |
+| Win alone, Ctrl+Esc, logo click | close (toggle) | close |
+| Alt+F4, click outside, focus lost, display change | close (the host's rules) | same |
+| Mouse | hover moves the selection; click opens; wheel scrolls the rows; drag reorders pins | same |
+
+Opening an item: `allow_foreground()` on the UI thread, the panel closes with `gives_foreground() == true`, then the
+launch thread starts it (apps, files, settings pages) or `session::perform` runs. Usage is recorded (§4.1).
+
+### 8.4 Text input and IME
+
+There is no webview and no edit control: the field is ours, drawn with `dbb_win::text`, and its editing model is pure
+(`dbb_launcher::field`: a `String`, a caret and an anchor in UTF-16 units, edits by grapheme-safe steps: a surrogate pair
+is never split).
+
+1. `app/run.rs::pump` calls `TranslateMessage` **only** for a message whose window is the input window of an open
+   popup that asks for text (`popup::wants_text(hwnd)`). Nothing else changes for the bars and menus.
+2. `WM_CHAR` pairs surrogates before it becomes `Event::Char` (today a lone surrogate is dropped by `char::from_u32`).
+   `WM_IME_*` messages go to `DefWindowProc` (the IME's own composition and candidate windows, "near caret").
+3. The host asks the content for its caret (`Content::caret() -> Option<Rect>`, screen px) after every redraw and keeps a
+   hidden system caret there (`CreateCaret`/`SetCaretPos`, never `ShowCaret`) and the IME's windows next to it
+   (`ImmSetCompositionWindow(CFS_POINT)`, `ImmSetCandidateWindow(CFS_CANDIDATEPOS)`) [V], so the IME, the emoji panel
+   (Win+.) and Magnifier find it [U: TSF IMEs use the caret; D6 checks Japanese and Chinese IMEs].
+4. The composition string is shown by the IME's window in v1, not inline in our field (inline is later work).
+5. Characters reach the content as `Event::Char`; editing keys as `Event::Key` with `popup::shift_down` and the Ctrl
+   state read with `GetKeyState`.
+6. Fonts: the UI font is monospaced (JetBrainsMono Nerd Font Mono); GDI font linking draws CJK and other scripts with a
+   system font [U: widths; the caret position comes from `text::measure` of the text before it, so it follows].
+
+### 8.5 Empty state and other states
+
+| State | Shows |
+|---|---|
+| Empty query, pins and recent files | "Pinned" grid, "Recent" rows, footer |
+| No pins | the hint "Right-click an app to pin it" in the grid's place |
+| No recent files (none, or hidden) | the section is left out |
+| Apps list not read yet | the field works; app rows appear when the list arrives; one dim "Loading apps…" row meanwhile |
+| Query with no result | one dim line: No results for "<query>" (no web search: not asked for) |
+| Files pending | the Files section appears when its answer comes, below the instant sections, so the selection does not move |
+
+### 8.6 DPI, monitors, dark and light
+
+All sizes are design px × the monitor's DPI / 96, read at open. A DPI, display or work-area change closes the panel (the
+host's rule); the next open lays out again. Dark and light follow the glass scheme of the popovers; `glass.scheme`
+`auto` follows the Windows app theme in option B (as the bars).
+
+---
+
+## 9. Settings
+
+| Key | Code default | Release default | Meaning | Settings window (page "Launcher") |
+|---|---|---|---|---|
+| `launcher.enabled` | false | **true** (Q1) | The logo, the dock's Start item and (with the next key) the keyboard open the dbb launcher | "Use the dbb launcher instead of Start". Description: "A glass search panel for apps, files, settings and power. Windows' Start stays one click away in its footer." |
+| `launcher.win_key` | true | true | Win alone and Ctrl+Esc open it (uses the keyboard hook). Counts only with `enabled` | "Open it with the Windows key". Description: "Windows key shortcuts such as Win+E keep working. Windows' own Start still opens over full-screen games, administrator windows and the lock screen. This uses a keyboard hook and, on each Windows key press, sends one unassigned key (0xE8); anti-cheat software in a windowed game can see both." |
+| `launcher.file_search` | true | true | Files from the Windows Search index | "Search files". Description: "Uses the Windows Search index on this PC; nothing leaves it." |
+| `launcher.recent_files` | true | true | The Recent section | "Show recent files". Description: "Also hidden when Windows does not keep recent items." |
+| `launcher.history` | true | true | Learn from picks (§4.1) | "Learn from what I open". Description: "Kept on this PC. Switching it off deletes what was learned." |
+| `launcher.pinned` | absent | absent | The pins (§6) | managed in the panel |
+
+- Parsing, writing, diff and clamping in `dbb-config` as for the other sections (`Launcher` struct; `pinned:
+  Option<Vec<Pin>>` so "absent" is kept apart from "empty").
+- `preset::keys`: every `launcher.*` key in `LOCAL_KEYS` (a pasted preset must never install a keyboard hook or carry
+  someone's pins).
+- The settings window gets `Page::Launcher` (sidebar after Dock, `--page launcher`); the second row is shut while the
+  first is off (`when("launcher.enabled", "true", …)`), as the switcher's.
+- The shell applies a change at once (`settings_watch`): `active` (§2.4), the apps thread started or stopped, the files
+  thread stopped, the history deleted.
+
+---
+
+## 10. Code map
+
+| Where | New / changed | Holds |
+|---|---|---|
+| `crates/dbb-launcher` (new, pure, no `windows`, `#![forbid(unsafe_code)]`) | new | `winkey` (machine, §2.2), `typeahead` (buffer), `fold`, `matcher`, `rank`, `usage`, `results` (sections, caps, top hit), `nav` (selection, arming, Esc, Tab), `field` (editing model), `layout` (§8.1 geometry and hit test), `calc/` (§4.4), `index_sql` (§4.2), `settings_index` (parser), `settings_fallback` |
+| `dbb-win` | new modules | `apps_folder/` (§3), `search_index/` (§4.2), `recent` (§5), `settings_pages` (read the XML files, resolve indirect strings), `session` (§7), `clipboard`, `nls` (`decompose`) |
+| `dbb-win::glyph` | changed | new glyphs: Search, Power, Lock, SignOut, Restart, Sleep, Calculator, File, Folder, Gear (if absent), WindowsStart |
+| `dbb-shell::switcher` | changed | the shared hook thread (§2.8), tags, the scoped mouse hook, `FLUSH`, launcher atomics |
+| `dbb-shell::top_bar::system` | changed | synthetic keys tagged `SYNTH_TAG` |
+| `dbb-shell::popup` | changed | `Content::wants_text`, `Content::caret`, `popup::wants_text(hwnd)`, surrogate pairing, IME placement, a frame hook for the open/close motion (`Content::animating`, `Event::Frame`) |
+| `dbb-shell::apps::icons` | changed | file-type icons by extension (`IconCache::get_type(ext, px)`) |
+| `dbb-shell::launcher` (new) | new | `Launcher` (what the app holds), `panel/` (the `popup::Content`, paint, menu levels, motion), `sources/` (glue from the dbb-win workers to the pure model, `WM_APP_LAUNCHER_DATA`), `pins`, `history` (usage file), `act` (launch, locate, run as admin, power) |
+| `dbb-shell::app`, `msgs`, `top_bar::bars::platform`, `app/run.rs` | changed | wiring (§11, L12) |
+
+Interfaces the waves rely on (sketch; the builders may refine names, not shapes):
+
+```rust
+// dbb-launcher::winkey
+pub struct KeyIn { pub vk: u32, pub scan: u32, pub flags: u32, pub up: bool, pub repeat: bool, pub own: bool,
+                   pub alt: bool, pub ctrl: bool, pub shift: bool, pub time: u32 }
+pub struct Facts { pub active: bool, pub panel_open: bool, pub acked: u32 }
+pub enum Mouse { Button, Wheel }
+pub enum MouseHook { Keep, Arm, Disarm }
+pub enum Trigger { WinKey, CtrlEsc }
+pub enum Cmd { Open { seq: u32, trigger: Trigger }, Close { seq: u32 } }
+pub enum Ahead { Keep, Hold, Flush, Drop }
+pub struct Verdict { pub swallow: bool, pub mask: bool, pub mouse: MouseHook, pub post: Option<Cmd>, pub ahead: Ahead }
+impl Machine {
+    pub const fn new() -> Self;
+    pub fn key(&mut self, k: KeyIn, f: Facts) -> Verdict;
+    pub fn mouse(&mut self, m: Mouse, now: u32);
+    pub fn timer(&mut self) -> Ahead;               // the 600 ms type-ahead deadline
+    pub fn posted(&mut self, ok: bool);              // the post of `Open` went out or not
+}
+// dbb-launcher::typeahead: Buffer { fn push(&mut self, k: KeyIn) -> bool; fn take(&mut self) -> &[KeyIn]; fn held(&self, vk) -> bool }
+
+// dbb-launcher::rank
+pub enum Kind { App, Setting, Action, Pin }
+pub struct Item { pub key: String, pub kind: Kind, pub name: String, pub folded: String, pub keywords: Vec<String> }
+pub fn rank(items: &[Item], query_folded: &str, usage: &Usage, now_day: u32, out: &mut Vec<(usize, i32)>);
+
+// dbb-win::apps_folder
+pub struct AppEntry { pub id: String, pub name: String, pub target: Option<String> }
+pub enum AppsEvent { List(std::sync::Arc<Vec<AppEntry>>), Failed(String) }
+pub fn start(notify: impl Fn(AppsEvent) + Send + 'static) -> Watcher;   // Drop ends the thread
+
+// dbb-win::search_index
+pub struct FileHit { pub path: String, pub name: String, pub type_text: String, pub modified: i64, pub folder: bool }
+impl Index { pub fn start(notify: impl Fn(u64, Result<Vec<FileHit>, String>) + Send + 'static) -> Self;
+             pub fn query(&self, gen: u64, sql: String); pub fn release(&self); }
+
+// dbb-win::session
+pub enum PowerAction { Lock, Sleep, SignOut, Restart, ShutDown }
+pub fn shutdown_flags(a: PowerAction, fast_startup: bool) -> u32;           // pure
+pub fn perform(a: PowerAction) -> Result<(), String>;                      // never in tests
+pub fn user_display_name() -> Option<String>;
+
+// dbb-shell::popup additions
+trait Content { fn wants_text(&self) -> bool { false } fn caret(&self) -> Option<Rect> { None }
+                fn animating(&self) -> bool { false } /* Event::Frame { now } while true */ }
+pub fn wants_text(hwnd: isize) -> bool;
+```
+
+---
+
+## 11. Work packages
+
+Rules: one worktree and branch per package (`code-structure.md` "Where the agents work"); only the files listed; `cargo
+check -p` while editing; `cargo test -p` and `cargo clippy -p` for the touched crates once at the end; `cargo fmt -p`;
+`powershell -File tools\style\check.ps1 <touched paths>` with its result line in the report; commit with `git commit --
+<paths>`. **No agent runs a desktop test** (the panel takes the foreground and the hook reads the keyboard): the
+owner's checks are §11.5. An `#[ignore]` test that only reads system data (apps folder, index, recent folder) may be run
+once with `--ignored` and its printed numbers reported; it opens no window and sends no input.
+
+**Merge rule:** wave 0 and wave 1 merge to `main` package by package (their code is library code, reachable by its tests
+and `pub`). Wave 2's two branches merge into one integration branch; L12 is built on it; `main` receives L10 + L11 + L12
+together, so `main` never holds dbb-shell code that nothing calls.
+
+### 11.1 Wave 0
+
+| Pkg | Files | Work | Acceptance |
+|---|---|---|---|
+| **L0 scaffold** | root `Cargo.toml` (member `crates/dbb-launcher`; `windows` features `Win32_System_Search`, `Win32_System_Shutdown`, `Win32_UI_Input_Ime`, `Win32_Security_Authentication_Identity`, `ApplicationModel`; `dbb-launcher` in `[workspace.dependencies]`); `crates/dbb-launcher/{Cargo.toml, src/lib.rs}` and its empty module files (§10 list); `crates/dbb-win/src/lib.rs` (the new `pub mod` lines and their one-line docs) and the empty files `apps_folder/mod.rs`, `search_index/mod.rs`, `recent.rs`, `settings_pages.rs`, `session.rs`, `clipboard.rs`, `nls.rs`; `crates/dbb-shell/Cargo.toml` (dependency); `docs/code-structure.md` (a short "`dbb-launcher`" section) | No logic | `cargo check --workspace` (900 s timeout: the new features rebuild `windows`); style check on the new crate; `Cargo.lock` changes only by the new path crate |
+
+### 11.2 Wave 1 (parallel, disjoint)
+
+| Pkg | Files | Work | Acceptance (unit tests unless said) |
+|---|---|---|---|
+| **L1 Win machine** | `dbb-launcher/src/{winkey.rs, winkey/tests.rs, typeahead.rs, typeahead/tests.rs}` | §2.2, §2.3 rules as pure code | One test per row of the §2.2 table; Win+E, Win+L, Win+Shift+S, Win+arrow, both Win keys, Win+click, Win+wheel, repeat downs: no `Open`; Win alone: mask on down, `Open` on up; second clean Win with the panel open: `Close`; Ctrl+Esc swallows exactly its down and up, Ctrl+Shift+Esc passes; `stale` after 300 ms passes without mask and clears on a later ack; own tags pass untouched; **a Win event is never swallowed** (property test over random sequences); type-ahead: 32-event cap flushes, unmatched ups pass, Win/Alt/Ctrl drop, timer flushes |
+| **L2 search core** | `dbb-launcher/src/{fold.rs, fold/tests.rs, matcher.rs, matcher/tests.rs, rank.rs, rank/tests.rs, usage.rs, usage/tests.rs, results.rs, results/tests.rs}` | §4.1 | Each tier with examples (exact > prefix > word prefix > initials > substring > fuzzy); diacritics fold; camelCase words; keyword −150; usage decay (14-day half-life) and cap; learned pick +300; power only at tier ≥ 800; uninstaller penalty; ties; section caps; top hit ≥ 500; usage JSON round trip, caps (500/300), bad file → empty; `rank` of 3,000 synthetic items under 30 ms in a debug test |
+| **L3 calculator** | `dbb-launcher/src/calc/**` | §4.4 | Precedence, right-assoc `^`, unary minus, `%`, functions, constants, hex, exponents; `,` decimal locale; trigger rule (bare number and words: no row); depth 32 and 128 chars refused; division by zero and NaN: no row; 12 significant digits; every unit pair and temperature; garbage and very long input never panic (fuzz-style loop) |
+| **L4 field, nav, layout** | `dbb-launcher/src/{field.rs, field/tests.rs, nav.rs, nav/tests.rs, layout.rs, layout/tests.rs}` | §8.1, §8.3, §8.4 model | Field: insert, delete, word moves, select all, surrogate pairs never split, 256-char paste cut; nav: every row of the §8.3 table, arming and disarming of power rows, Esc twice, Tab sections, grid moves; layout: sizes × DPI 96/144/192, 92 % width clamp, 75 % height clamp and row scrolling, 18 % top rule kept inside the work area, hit test of rows and tiles |
+| **L5 parsers** | `dbb-launcher/src/{index_sql.rs, index_sql/tests.rs, settings_index.rs, settings_index/tests.rs, settings_fallback.rs}` | §4.2 query, §4.3 parser, fallback table | SQL: whitelist sanitiser against quotes, `*`, `'`, `--`, `;`, parentheses, keywords, 5-word cap, `TOP n`; settings parser over a trimmed sample written by the builder from the file on this PC (no copy of the whole file in the repo), dedupe, unknown shapes skipped; fallback ≥ 40 entries, all `ms-settings:` |
+| **L6 apps folder** | `dbb-win/src/apps_folder/**`, `dbb-win/src/nls.rs` | §3 (enumerate, watch, package events, debounce, background mode), `decompose` | Pure: dedupe by id, the 2 s debounce decision, event coalescing; `#[ignore]` live test prints the count, ten sample ids and the cold and warm enumeration ms (run once, numbers in the report) |
+| **L7a search index** | `dbb-win/src/search_index/**` | §4.2 OLE DB worker | Pure: generation handling (an older answer is dropped, latest request wins); `#[ignore]` live test runs one query for a word the builder picks, prints hit count and ms (cold, warm) |
+| **L7b system** | `dbb-win/src/{recent.rs, recent/tests.rs, settings_pages.rs, session.rs, session/tests.rs, clipboard.rs}` | §5, §4.3 file reading and string resolution, §7, clipboard | `recent`: sort and cap on synthetic entries, policy/registry decision as a pure function; `session::shutdown_flags` for each action × Fast Startup; **no test calls `perform`**; `#[ignore]` live test lists the recent count and the settings index file count and resolved-string ratio |
+| **L8 config and settings window** | `crates/dbb-config/**`, `crates/dbb-settings/**` | §9 | Defaults, round trip, bad values fall back with a warning, `pinned` absent vs empty kept apart, diff names each key, every `launcher.*` key in `LOCAL_KEYS` (the existing leaf test passes), release defaults file; settings rows: page, labels, the `when` gate, `--page launcher` |
+| **L9 popup host, icons, glyphs** | `dbb-shell/src/popup/**`, `dbb-shell/src/apps/icons/**`, `dbb-win/src/glyph/**` | §8.4 items 2 and 3, `wants_text`, `caret`, frame hook (`animating`, `Event::Frame` driven by a `frame_clock` and `anim::FrameLimit`, nothing at rest), file-type icons, the new glyphs | Popup: surrogate pairing of `WM_CHAR`, `wants_text` lookup, caret and IME placement called only when the rectangle changed (pure decision), frame hook ends with the last tick; existing popup, menu and popover tests unchanged and passing; icons: the type key (`type:.docx`) never touches the file system (pure key test); glyph raster tests for the new glyphs |
+
+### 11.3 Wave 2 (parallel; integration branch)
+
+| Pkg | Files | Work | Acceptance |
+|---|---|---|---|
+| **L10 shared hook** | `dbb-shell/src/switcher/{mod.rs, hook.rs, hook/**, life.rs, life/**, rules.rs, rules/**, keys.rs, keys/**, tests.rs}`, `dbb-shell/src/top_bar/{system.rs, system/tests.rs}`, `dbb-shell/src/app/{switch.rs, switch/tests.rs}` | §2.4 to §2.9: both machines in the procedure, the gate "switcher or launcher", the tag list, the scoped mouse hook, `FLUSH` and the thread timer, the launcher atomics (`active`, `panel_open`, `acked`), `WM_APP_LAUNCHER` posts, re-install when Windows' Start appears while `active`; `SYNTH_TAG` on the top bar's synthetic keys | Every existing switcher test passes unchanged; new: gate truth table (switcher × launcher × fullscreen × in_fullscreen × locked); `is_own_key` covers the four tags; a lifecycle test with `hook: false` (start, flush message, stop: one `EV_ENDED`); the procedure's order (Win machine before the switcher, either swallows) through the pure `decide` layer; `top_bar::system` builds tagged inputs (pure test of the `INPUT` list) |
+| **L11 launcher in the shell** | `dbb-shell/src/launcher/**` (new), the `mod launcher;` line of `dbb-shell/src/main.rs` | The `popup::Content` (panel, paint with `menu::style` inks, context, power and account menu levels, motion), sources glue (apps thread, files thread, recent, settings index; `WM_APP_LAUNCHER_DATA` mailbox), pins writes (seed from `dock.pinned`), history file, actions (launch through `apps::launch`, locate through `actions`, `runas`, `session::perform`, clipboard), `Launcher` API for the app: `open(monitor, trigger)`, `close`, `on_data`, `apply_settings`, `foreground_result` → `FLUSH` | Pure tests for what the content decides (a pick closes with `gives_foreground`, power rows need two Enters, Esc twice, Ctrl+Enter target choice per kind, seed only when `pinned` is absent, history off deletes); the content compiles against `popup` with defaults for everything it does not use; clippy clean on the integration branch with L10 |
+
+### 11.4 Wave 3
+
+| Pkg | Files | Work | Acceptance |
+|---|---|---|---|
+| **L12 wiring, docs, credits** | `dbb-shell/src/app/{mod.rs, proc.rs, boot.rs, run.rs, popovers.rs, look.rs, shell.rs}` (as needed), `dbb-shell/src/msgs.rs` (+ tests: `WM_APP + 0x82`, `+ 0x83` in `APP_MESSAGES`), `dbb-shell/src/top_bar/bars/platform.rs` (`open_start` opens the launcher when `launcher.enabled`, else as today; the dock's Start item follows through it), `CREDITS.md` (§13 lines), `docs/shell-design.md` (§6.4 Windows glyph row, one sentence + link), `docs/visual-design.md` (§2 Windows glyph row), `docs/window-switching.md` (§3.3: the hook is shared, one paragraph) | `TranslateMessage` scoped to `popup::wants_text` (§8.4); dispatch of `WM_APP_LAUNCHER` and `WM_APP_LAUNCHER_DATA`; settings apply → `Launcher::apply_settings` and the hook atomics; foreground and fullscreen handlers feed `active`; lock/unlock; start of the apps thread after `DBB_UI_READY`; trace lines: Win-up tick → foreground → first present, keystroke → draw, enumeration and query ms | `cargo test -p dbb-shell`, `cargo clippy -p dbb-shell`, style check on the touched files; the coordinator then runs the milestone suite and hands over to the owner for §11.5. **Performance before/after** (one run each, same commands, recorded in the report): dbb-shell idle CPU and context switches over 60 s with the launcher on vs off (Process Explorer; expected equal), private bytes after start, after the first open, after ten opens (`DBB_TRACE` memory report) |
+
+### 11.5 Owner desktop checks (after L12, once, owner present; agents never run them)
+
+| # | Check |
+|---|---|
+| D1 | Win alone opens ours on the cursor's monitor; again closes it; Windows' Start never flashes |
+| D2 | Win+E, R, X, D, L, V, Tab, Shift+S, arrows, 1..9, Win+., Copilot key, Win+Space: exactly Windows' behaviour, and our panel never opens after them |
+| D3 | Win + click, Win + wheel, Win + drag: no panel; note what Windows itself does with the feature off |
+| D4 | Ctrl+Esc opens and closes ours; Ctrl+Shift+Esc opens Task Manager |
+| D5 | Type-ahead: Win then "notepad" + Enter at full speed, ten times: every letter lands in the field |
+| D6 | IME: Japanese and Chinese (Microsoft IMEs): composition and candidate windows next to the caret; Win+. emoji lands in the field |
+| D7 | Fullscreen game in front: Win opens Windows' Start (log: launcher inactive (fullscreen)); after the game, ours. Admin terminal in front: Windows' Start |
+| D8 | Kill dbb-shell during a held Win: release opens Windows' Start; feature off in settings: next Win is Windows' |
+| D9 | Power rows and menu: lock, sleep (and on a Modern Standby laptop if one is at hand), sign out with Notepad unsaved (Windows' blocker screen appears), restart cancel path |
+| D10 | Search: apps (packaged and Win32), settings in the display language, files from the index, calculator, units; install and uninstall a Store app: the list follows within seconds |
+| D11 | Timings from the trace: Win up → foreground ≤ 50 ms, → glass ≤ 100 ms; keystroke → draw ≤ 1 frame + 5 ms |
+| D12 | A windowed game with anti-cheat: note whether anything was flagged |
+
+---
+
+## 12. Risks and open questions
+
+### Risks
+
+| Risk | Mitigation |
+|---|---|
+| The mask at Win down does not stop Start on some build [U] | D1; the mask is the switcher's proven key; fallback design (swallow the Win up and replay it with the mask) is rejected because a refused replay would leave Win stuck |
+| A Win shortcut breaks because a key now comes between Win and its letter [U] | D2 over the full list. The mask is sent before any letter, so the machine cannot skip it per shortcut; a broken shortcut would mean `launcher.win_key` off until a fix is designed |
+| Hook removed silently by Windows | Re-install on Windows' Start appearing while active, on unlock, resume, display change (§2.6) |
+| Type-ahead reorders or loses keys | Same thread for buffer and flush; drops only on Win/Alt/Ctrl within 600 ms, counted in the log |
+| Settings index format changes (undocumented) | Unknown shapes skipped; fallback table under 20 parsed entries |
+| OLE DB code size and unsafe | Kept in `search_index` behind a 3-function API; the live test measures it once; failure hides the Files section |
+| A slow shell call stalls icons | File icons by extension only; apps icons as the dock's (shared worker) |
+| Open latency above 100 ms | Measure in L12; if above, a follow-up keeps one hidden panel window parked for a minute after close (the popup pool's idea) |
+| No UI Automation | Screen readers do not see the panel; Windows' Start is one click away (footer) and the feature can be off; UIA comes with the shell's UIA work |
+| `TranslateMessage` scoped wrongly | Scoped by window handle to the one text popup; other windows unchanged (L12 test of the predicate) |
+
+### Open questions for the owner
+
+| # | Question | Recommendation |
+|---|---|---|
+| Q1 | Release defaults: `launcher.enabled` and `launcher.win_key` on for new users? (Code defaults stay off, so an existing `settings.json` without the keys keeps Windows' Start.) | **On**, as the switcher's release defaults |
+| Q2 | Seed the launcher pins from the dock once? | **Yes**, one copy at the first open, independent after |
+| Q3 | Over elevated windows Windows' Start opens. Host the Win machine in the elevated admin helper instead? | **No**: an elevated keyboard hook sees every key typed into admin windows; Windows' Start there is fine |
+| Q4 | Win + mouse click / wheel: treat as a combination (no panel)? | **Yes** (§2.3) |
+| Q5 | Reveal the auto-hiding dock while the launcher is open, as with Windows' Start? | **No**: the panel shows the pins itself |
+| Q6 | Liquid glass (refraction) for the panel? | **Not in v1** (option B; the look would change while typing) |
+| Q7 | Control Panel applets and "Update and shut down / restart" rows? | **Later**: Control Panel through the "All Control Panel Items" shell folder; updates need the Windows Update Agent API |
+| Q8 | Windows Start reachable while the launcher is on: the footer button (closes ours, opens Windows' with the existing `SC_TASKLIST` post) enough? | **Yes** |
+
+---
+
+## 13. Sources and credits
+
+**Microsoft Learn** (the [V] claims):
+[LowLevelKeyboardProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc) (timeout, silent
+removal on Windows 7+, at most 1000 ms since Windows 10 1709);
+[LowLevelMouseProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc);
+[KBDLLHOOKSTRUCT](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-kbdllhookstruct) (`LLKHF_INJECTED`,
+`dwExtraInfo`); [SetWindowsHookExW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowshookexw);
+[SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput) (UIPI: injection only into
+equal or lower integrity, failure not reported as such);
+[Virtual-Key codes](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes) (`0xE8` unassigned);
+[Windows Integrity Mechanism Design](https://learn.microsoft.com/en-us/previous-versions/dotnet/articles/bb625963(v=msdn.10));
+[Keyboard shortcuts in Windows](https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec) (Ctrl+Esc opens Start);
+[KNOWNFOLDERID](https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid) (`FOLDERID_AppsFolder`, `Programs`,
+`CommonPrograms`, `Recent`); [FindFirstChangeNotificationW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstchangenotificationw);
+[PackageCatalog](https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.packagecatalog);
+[Querying the Index Programmatically](https://learn.microsoft.com/en-us/windows/win32/search/-search-3x-wds-qryidx-overview),
+[Windows Search SQL Syntax](https://learn.microsoft.com/en-us/windows/win32/search/-search-sql-windowssearch-entry),
+[CONTAINS predicate](https://learn.microsoft.com/en-us/windows/win32/search/-search-sql-contains),
+[ISearchQueryHelper](https://learn.microsoft.com/en-us/windows/win32/api/searchapi/nn-searchapi-isearchqueryhelper);
+[Launch the Windows Settings app](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings-app) (`ms-settings:` URIs);
+[SHLoadIndirectString](https://learn.microsoft.com/en-us/windows/win32/api/shlwapi/nf-shlwapi-shloadindirectstring);
+[SHGetFileInfoW](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shgetfileinfow);
+[LockWorkStation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-lockworkstation),
+[ExitWindowsEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-exitwindowsex),
+[InitiateShutdownW](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-initiateshutdownw),
+[SetSuspendState](https://learn.microsoft.com/en-us/windows/win32/api/powrprof/nf-powrprof-setsuspendstate),
+[GetPwrCapabilities](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-getpwrcapabilities),
+[Changing Privileges in a Token](https://learn.microsoft.com/en-us/windows/win32/secbp/changing-privileges-in-a-token);
+[ImmSetCompositionWindow](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immsetcompositionwindow),
+[ImmSetCandidateWindow](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immsetcandidatewindow),
+[CreateCaret](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createcaret);
+[GetUserNameExW](https://learn.microsoft.com/en-us/windows/win32/api/secext/nf-secext-getusernameexw).
+
+**Seelen UI** (AGPL-3.0; studied by the design agent on GitHub, behaviour only, no code copied). Lines for `CREDITS.md`
+(L12 adds them under "Seelen UI"):
+
+- Keep the list of apps current without polling: watch the user's and the common Start Menu program folders for file
+  changes, and listen to the package catalog's install, update and uninstall events.
+  [`src/background/system_modules/start/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/background/system_modules/start/application/windows.rs)
+- List the Windows Settings pages from Windows' own localized search index
+  (`%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml`), resolving its indirect strings, with the Settings
+  app's resource file as the fallback.
+  [`src/background/system_modules/system_settings/application/windows/index.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/background/system_modules/system_settings/application/windows/index.rs)
+- A shortcut made of one key (Win alone) fires on that key's release, and only when no other key came between its press
+  and its release. [`src/service/modules/hotkeys/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/hotkeys/application/windows.rs)
+
+**AutoHotkey** (GPL-2.0, documentation only): the existing "menu mask key" entry gets one sentence: "The Start launcher
+(`dbb-shell` `switcher::hook`, `dbb_launcher::winkey`) sends the same key right after a Windows key goes down, so the
+key's release opens no Windows Start menu."
