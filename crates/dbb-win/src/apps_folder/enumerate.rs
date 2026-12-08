@@ -117,10 +117,11 @@ fn entry(item: &IShellItem) -> Option<AppEntry> {
     })
 }
 
-/// The path the item points at (`System.Link.TargetParsingPath`), when it has one.
+/// The file the item points at (`System.Link.TargetParsingPath`), when it has one and it is a local or UNC file path
+/// (an internet shortcut's URL is no target).
 fn target(item: &IShellItem) -> Option<String> {
     let item2: IShellItem2 = item.cast().ok()?;
     // SAFETY: the key is a constant; the string is COM-allocated and freed by `take_string`.
     let path = take_string(unsafe { item2.GetString(&PKEY_Link_TargetParsingPath) }.ok()?);
-    (!path.is_empty()).then_some(path)
+    plan::is_file_path(&path).then_some(path)
 }

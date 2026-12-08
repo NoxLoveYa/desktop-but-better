@@ -33,28 +33,68 @@ pub(super) fn dedupe(list: Vec<AppEntry>) -> Vec<AppEntry> {
     out
 }
 
+/// True for a local or UNC file path: a drive letter followed by `\`, or `\\`. A URL (`https://…`), a shell parsing
+/// name and a relative path are not file targets.
+pub(super) fn is_file_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.starts_with(r"\\")
+        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\')
+}
+
 /// A new list is worth a post when it differs from the last one posted (or none was posted yet).
 pub(super) fn is_news(last: Option<&[AppEntry]>, new: &[AppEntry]) -> bool {
     last != Some(new)
 }
 
+/// Waits before the retries of a failed read: 2 s, 10 s, 60 s after the failures. After the third retry fails the worker
+/// waits for the next change notification.
+pub(super) const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
+
 /// The dirty flag with its clock: every change moves the deadline to `DEBOUNCE` after it, so a burst of changes (an
-/// installer writing many files) makes one read, 2 s after the last of them.
+/// installer writing many files) makes one read, 2 s after the last of them. A failed read sets a later deadline
+/// ([`Debounce::retry_after_failure`]) through the same clock; a change resets the retry count.
 #[derive(Debug, Default)]
 pub(super) struct Debounce {
-    last_change: Option<Instant>,
+    deadline: Option<Instant>,
+    failures: usize,
 }
 
 impl Debounce {
     /// A change was seen at `now`. Any number of changes seen in one wake count as one: only the latest time matters.
+    /// The retry count starts again.
     pub(super) fn mark(&mut self, now: Instant) {
-        self.last_change = Some(now);
+        self.deadline = Some(now + DEBOUNCE);
+        self.failures = 0;
+    }
+
+    /// A read failed at `now`: the next read is due after the next of [`RETRY_DELAYS`]. False (and clean) once the
+    /// delays are used up; only a change notification brings the next read then.
+    pub(super) fn retry_after_failure(&mut self, now: Instant) -> bool {
+        match RETRY_DELAYS.get(self.failures) {
+            Some(delay) => {
+                self.failures += 1;
+                self.deadline = Some(now + *delay);
+                true
+            }
+            None => {
+                self.deadline = None;
+                false
+            }
+        }
+    }
+
+    /// A read succeeded: the retry count starts again.
+    pub(super) fn succeeded(&mut self) {
+        self.failures = 0;
     }
 
     /// How long the wait may sleep: `None` (forever) while clean, otherwise the time left to the deadline (zero when due).
     pub(super) fn timeout(&self, now: Instant) -> Option<Duration> {
-        let at = self.last_change? + DEBOUNCE;
-        Some(at.saturating_duration_since(now))
+        Some(self.deadline?.saturating_duration_since(now))
     }
 
     /// Dirty and the deadline has come.
@@ -64,7 +104,7 @@ impl Debounce {
 
     /// The list was read: clean again.
     pub(super) fn clear(&mut self) {
-        self.last_change = None;
+        self.deadline = None;
     }
 }
 

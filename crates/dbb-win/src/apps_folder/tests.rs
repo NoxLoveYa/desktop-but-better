@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
-use super::plan::{decode, dedupe, is_news, timeout_ms, Debounce, Wake, DEBOUNCE};
+use super::plan::{
+    decode, dedupe, is_file_path, is_news, timeout_ms, Debounce, Wake, DEBOUNCE, RETRY_DELAYS,
+};
 use super::AppEntry;
 
 fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {
@@ -98,6 +100,52 @@ fn many_changes_in_one_wake_make_one_read() {
     // After the read it is clean: no second read without a new change.
     assert!(!d.due(t0 + DEBOUNCE * 10));
     assert_eq!(d.timeout(t0 + DEBOUNCE), None);
+}
+
+#[test]
+fn failed_reads_retry_after_2_10_and_60_seconds_then_stop() {
+    let t0 = Instant::now();
+    let mut d = Debounce::default();
+    for secs in [2, 10, 60] {
+        assert!(d.retry_after_failure(t0));
+        assert_eq!(d.timeout(t0), Some(Duration::from_secs(secs)));
+        assert!(d.due(t0 + Duration::from_secs(secs)));
+    }
+    // The fourth failure schedules nothing: the worker waits for a change notification.
+    assert!(!d.retry_after_failure(t0));
+    assert_eq!(d.timeout(t0), None);
+}
+
+#[test]
+fn a_change_or_a_success_resets_the_retry_count() {
+    let t0 = Instant::now();
+    let mut d = Debounce::default();
+    assert!(d.retry_after_failure(t0));
+    assert!(d.retry_after_failure(t0));
+    d.mark(t0);
+    assert!(d.retry_after_failure(t0));
+    assert_eq!(d.timeout(t0), Some(RETRY_DELAYS[0]));
+    assert!(d.retry_after_failure(t0));
+    d.succeeded();
+    assert!(d.retry_after_failure(t0));
+    assert_eq!(d.timeout(t0), Some(RETRY_DELAYS[0]));
+}
+
+#[test]
+fn only_local_and_unc_file_paths_are_targets() {
+    assert!(is_file_path(r"C:\Program Files\App\app.exe"));
+    assert!(is_file_path(r"d:\a.exe"));
+    assert!(is_file_path(r"\\server\share\a.exe"));
+    assert!(!is_file_path(""));
+    assert!(!is_file_path("https://example.com/game"));
+    assert!(!is_file_path("steam://rungameid/12345"));
+    assert!(!is_file_path(r"C:"));
+    assert!(!is_file_path("C:/a.exe"));
+    assert!(!is_file_path(r"app.exe"));
+    assert!(!is_file_path(r"\single\slash"));
+    assert!(!is_file_path(
+        "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+    ));
 }
 
 #[test]

@@ -46,8 +46,8 @@ pub(super) fn run(notify: &dyn Fn(AppsEvent), quit: &Arc<Event>) {
     handles.extend_from_slice(folders.handles());
 
     let mut last: Option<Arc<Vec<AppEntry>>> = None;
-    refresh(notify, &mut last);
     let mut debounce = Debounce::default();
+    refresh(notify, &mut last, &mut debounce);
     loop {
         let timeout = timeout_ms(debounce.timeout(Instant::now()));
         // SAFETY: the handles stay valid for the whole loop (owned by `quit`, `packages` and `folders`).
@@ -69,7 +69,7 @@ pub(super) fn run(notify: &dyn Fn(AppsEvent), quit: &Arc<Event>) {
             Wake::Timeout => {
                 if debounce.due(Instant::now()) {
                     debounce.clear();
-                    refresh(notify, &mut last);
+                    refresh(notify, &mut last, &mut debounce);
                 }
             }
             Wake::Failed => {
@@ -83,14 +83,20 @@ pub(super) fn run(notify: &dyn Fn(AppsEvent), quit: &Arc<Event>) {
     }
 }
 
-/// Reads the folder at background priority and posts the list when it is new.
-fn refresh(notify: &dyn Fn(AppsEvent), last: &mut Option<Arc<Vec<AppEntry>>>) {
+/// Reads the folder at background priority and posts the list when it is new. A failed read is posted as `Failed` and
+/// scheduled again through `debounce` (2 s, 10 s, 60 s; then only a change notification reads again).
+fn refresh(
+    notify: &dyn Fn(AppsEvent),
+    last: &mut Option<Arc<Vec<AppEntry>>>,
+    debounce: &mut Debounce,
+) {
     let result = {
         let _background = Background::enter();
         enumerate()
     };
     match result {
         Ok(list) => {
+            debounce.succeeded();
             if is_news(last.as_ref().map(|l| l.as_slice()), &list) {
                 let list = Arc::new(list);
                 *last = Some(list.clone());
@@ -99,6 +105,7 @@ fn refresh(notify: &dyn Fn(AppsEvent), last: &mut Option<Arc<Vec<AppEntry>>>) {
         }
         Err(e) => {
             log::warn!("apps folder: {e}");
+            debounce.retry_after_failure(Instant::now());
             notify(AppsEvent::Failed(e));
         }
     }
