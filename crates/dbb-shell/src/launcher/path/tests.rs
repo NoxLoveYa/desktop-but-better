@@ -35,6 +35,17 @@ fn everything_else_is_not_a_file_path() {
 }
 
 #[test]
+fn a_key_is_named_by_its_kind_only() {
+    assert_eq!(kind_of(r"file:C:\secret\plan.docx"), "file");
+    assert_eq!(kind_of("app:Contoso.C_abc!App"), "app");
+    assert_eq!(kind_of("set:ms-settings:display"), "set");
+    assert_eq!(kind_of("cpl:::{A}"), "cpl");
+    assert_eq!(kind_of("act:lock"), "act");
+    assert_eq!(kind_of(r"C:\secret\plan.docx"), "unknown");
+    assert_eq!(kind_of(r"secret:C:\plan.docx"), "unknown");
+}
+
+#[test]
 fn folder_stem_and_extension() {
     assert_eq!(folder_of(r"C:\a\b\c.docx"), r"C:\a\b");
     assert_eq!(folder_of(r"C:\c.docx"), r"C:\");

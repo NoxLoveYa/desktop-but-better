@@ -33,7 +33,7 @@ fn a_multi_reference_string_is_split_before_it_is_resolved() {
 
 #[test]
 fn a_known_page_gets_its_resolved_title_and_keywords() {
-    let mut out = Words::new();
+    let mut out = RawWords::new();
     let pages = [page(
         "SettingsPagePowerAndBattery",
         "@t:Battery saver",
@@ -48,7 +48,7 @@ fn a_known_page_gets_its_resolved_title_and_keywords() {
 
 #[test]
 fn a_page_without_a_known_match_adds_nothing() {
-    let mut out = Words::new();
+    let mut out = RawWords::new();
     let pages = [
         page("SettingsPageNoSuchThing", "@t:x", &["@t:y"]),
         page(
@@ -63,7 +63,7 @@ fn a_page_without_a_known_match_adds_nothing() {
 
 #[test]
 fn unresolved_strings_are_skipped_and_words_are_deduplicated() {
-    let mut out = Words::new();
+    let mut out = RawWords::new();
     let pages = [
         page(
             "SettingsPageAbout",
@@ -83,7 +83,7 @@ fn over_long_words_and_the_per_page_cap_hold() {
         .map(|i| format!("@t:w{i}"))
         .collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    let mut out = Words::new();
+    let mut out = RawWords::new();
     let pages = [
         page("SettingsPageAbout", &format!("@t:{long}"), &many),
         page("Microsoft.System", "@t:late", &[]),
@@ -106,13 +106,28 @@ fn a_full_page_is_not_resolved_any_further() {
         .map(|i| format!("@t:w{i}"))
         .collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    let mut out = Words::new();
+    let mut out = RawWords::new();
     collect(
         &mut out,
         &[page("SettingsPageAbout", "@t:t", &many)],
         &counting,
     );
     assert_eq!(calls.get(), MAX_WORDS_PER_PAGE);
+}
+
+#[test]
+fn the_words_are_folded_on_the_worker_and_empty_ones_go() {
+    let mut raw = RawWords::new();
+    raw.insert(
+        "ms-settings:about",
+        vec!["Power Plan".into(), String::new(), "VSCode".into()],
+    );
+    let folded = fold_words(raw, &dbb_launcher::fold::fold);
+    let about = &folded["ms-settings:about"];
+    assert_eq!(about.len(), 2);
+    assert_eq!(about[0].text, "power plan");
+    assert_eq!(about[1].text, "vscode");
+    assert_eq!(about[1].word_starts, vec![0, 2]);
 }
 
 /// Reads this PC's Settings index files for real and prints what the match table made of them (read only: no window,

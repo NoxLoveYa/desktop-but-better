@@ -233,6 +233,7 @@ impl Launcher {
         if !on {
             self.words = Arc::default();
             self.words_state = WordsState::Idle;
+            self.panel_seen = false;
             self.files = None;
             self.recent.clear();
         } else if !self.user_asked {
@@ -369,7 +370,9 @@ impl Launcher {
                 .read_recent(Arc::clone(&self.mail), self.recent_token);
         }
         if let Some(epoch) = self.updates.ask(now) {
-            self.os.ask_updates(Arc::clone(&self.mail), epoch);
+            if !self.os.ask_updates(Arc::clone(&self.mail), epoch) {
+                self.updates.not_started();
+            }
         }
     }
 

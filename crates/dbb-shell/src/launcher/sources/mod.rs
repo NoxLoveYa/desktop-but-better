@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use dbb_launcher::catalog::Doc;
+use dbb_launcher::catalog::{Doc, Folded};
 use dbb_launcher::intent::Power;
 use dbb_win::apps_folder::AppsEvent;
 use dbb_win::control_panel::CplEvent;
@@ -29,8 +29,13 @@ use dbb_win::session::PowerError;
 
 pub(super) use system::{post_to, System};
 
-/// Extra search words of the built-in Settings pages, by the page's `ms-settings:` URI (`settings`).
-pub(super) type Words = HashMap<&'static str, Vec<String>>;
+/// Extra search words of the built-in Settings pages as the Settings index gave them, by the page's `ms-settings:`
+/// URI (`settings`).
+pub(super) type RawWords = HashMap<&'static str, Vec<String>>;
+
+/// The same words folded (`catalog::fold_text`) on the Settings worker, so a catalog rebuild on the UI thread does not
+/// fold them again.
+pub(super) type Words = HashMap<&'static str, Vec<Folded>>;
 
 /// A running worker; dropping it ends the worker (it may wait for the thread, so [`retire`] it off the UI thread).
 pub(super) type Guard = Box<dyn Send>;
@@ -131,8 +136,9 @@ pub(super) trait Os {
     fn read_settings(&self, mail: Arc<Mailbox>, epoch: u64);
     /// Reads the Recent folder on a worker, then posts [`Msg::Recent`].
     fn read_recent(&self, mail: Arc<Mailbox>, token: u64);
-    /// Asks Windows Update on a worker (`dbb-launcher-wu`), then posts [`Msg::Updates`].
-    fn ask_updates(&self, mail: Arc<Mailbox>, epoch: u64);
+    /// Asks Windows Update on a worker (`dbb-launcher-wu`), then posts [`Msg::Updates`] (also when the worker fails).
+    /// Whether the worker started; when it did not, no answer will come.
+    fn ask_updates(&self, mail: Arc<Mailbox>, epoch: u64) -> bool;
     /// Reads the account name on a worker, then posts [`Msg::User`].
     fn read_user(&self, mail: Arc<Mailbox>);
     /// Whether Windows keeps recent items (`recent::tracking_on`).

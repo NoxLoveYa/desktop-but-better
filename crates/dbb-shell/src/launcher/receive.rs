@@ -60,19 +60,23 @@ impl Launcher {
         if epoch != self.apps_epoch {
             return;
         }
-        match event {
-            AppsEvent::List(list) => {
-                self.apps_list = Some(list);
-                *rebuild = true;
-                // The Settings index is read once the app list is in.
-                if self.words_state == WordsState::Idle {
-                    self.words_state = WordsState::Reading;
-                    self.words_epoch = self.next_epoch();
-                    self.os
-                        .read_settings(Arc::clone(&self.mail), self.words_epoch);
-                }
+        // A failed read is a list that is loaded and empty: the panel stops waiting for apps, and the Settings words
+        // (which do not need the apps folder) are still read.
+        let list = match event {
+            AppsEvent::List(list) => list,
+            AppsEvent::Failed(e) => {
+                log::warn!("launcher: the apps folder could not be read: {e}");
+                Arc::default()
             }
-            AppsEvent::Failed(e) => log::warn!("launcher: the apps folder could not be read: {e}"),
+        };
+        self.apps_list = Some(list);
+        *rebuild = true;
+        // The Settings index is read once the app list is in.
+        if self.words_state == WordsState::Idle {
+            self.words_state = WordsState::Reading;
+            self.words_epoch = self.next_epoch();
+            self.os
+                .read_settings(Arc::clone(&self.mail), self.words_epoch);
         }
     }
 

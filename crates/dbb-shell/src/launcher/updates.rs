@@ -39,6 +39,11 @@ impl Cache {
         Some(self.epoch)
     }
 
+    /// The worker that [`Cache::ask`] allowed could not be started: no call is in flight, and no answer will come.
+    pub(super) fn not_started(&mut self) {
+        self.in_flight = false;
+    }
+
     /// The worker's answer to the question asked under `epoch`. Whether [`Cache::pending`] changed.
     pub(super) fn answered(
         &mut self,

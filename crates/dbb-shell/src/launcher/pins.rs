@@ -11,7 +11,7 @@ use dbb_config::{Pin, Settings};
 use dbb_launcher::catalog::Tile;
 use dbb_launcher::intent::{PinList, Target};
 
-use super::path::{is_file_path, stem_of};
+use super::path::{is_file_path, kind_of, stem_of};
 use crate::apps::launch::Target as LaunchTarget;
 
 /// A packaged (UWP/MSIX) AUMID is `<package family>!<app id>`; such an app starts only through its AUMID.
@@ -19,10 +19,24 @@ fn is_packaged(aumid: &str) -> bool {
     aumid.contains('!')
 }
 
-/// Whether two pins are the same app: equal AUMIDs or equal paths (case-insensitive, as Windows paths are).
+fn non_empty(s: &Option<String>) -> Option<&str> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Whether two pins are the same app (case-insensitive, as Windows paths are). When both have an AUMID, the AUMIDs
+/// decide and the paths are not looked at: that is the key a launcher tile has (`app:<aumid>`), and installed web apps
+/// (PWAs) of one browser share the browser's proxy executable with AUMIDs of their own. The path decides only when one
+/// side has no AUMID. This differs on purpose from `actions::pins::same_app` (the dock's rule: equal AUMIDs or equal
+/// paths), which would count two PWAs as one app and drop the second one at "Pin".
 fn same_app(a: &Pin, b: &Pin) -> bool {
-    let same = |x: &Option<String>, y: &Option<String>| matches!((x, y), (Some(x), Some(y)) if x.replace('/', "\\").eq_ignore_ascii_case(&y.replace('/', "\\")));
-    same(&a.aumid, &b.aumid) || same(&a.path, &b.path)
+    let same = |x: &str, y: &str| {
+        x.replace('/', "\\")
+            .eq_ignore_ascii_case(&y.replace('/', "\\"))
+    };
+    match (non_empty(&a.aumid), non_empty(&b.aumid)) {
+        (Some(x), Some(y)) => same(x, y),
+        _ => matches!((non_empty(&a.path), non_empty(&b.path)), (Some(x), Some(y)) if same(x, y)),
+    }
 }
 
 /// The id a pin is keyed by: its AUMID, else its path.
@@ -175,23 +189,34 @@ impl Pins {
         self.launcher.iter().filter_map(tile_of).collect()
     }
 
-    /// How to start the pin `key` names when it has arguments (a plain tile launch would drop them).
+    /// How to start the pin `key` names when it has arguments (a plain tile launch would drop them). With a path the
+    /// target is that path and the arguments only: `Target::attempts` tries the AUMID first and gives it no arguments,
+    /// so a pin that keeps its AUMID would start without them.
     pub(super) fn target_for(&self, key: &str) -> Option<LaunchTarget> {
         let pin = self
             .launcher
             .iter()
             .find(|p| tile_of(p).is_some_and(|t| t.key == key))?;
-        pin.args
-            .as_deref()
-            .is_some_and(|a| !a.trim().is_empty())
-            .then(|| LaunchTarget::from_pin(pin))
-            .flatten()
+        non_empty(&pin.args)?;
+        match non_empty(&pin.path) {
+            Some(path) => Some(LaunchTarget {
+                aumid: None,
+                path: Some(path.to_owned()),
+                args: pin.args.clone(),
+            }),
+            None => LaunchTarget::from_pin(pin),
+        }
     }
 
-    /// Pins (`on`) or unpins `tile` in `list`. Apps only: a tile that opens a URI is refused.
+    /// Pins (`on`) or unpins `tile` in `list`. Apps only: a tile whose key is not `app:` (a file, a Settings page, a
+    /// Control Panel item, an action) is refused, and so is one that opens a URI.
     pub(super) fn set_pin(&mut self, list: PinList, tile: &Tile, on: bool) {
+        if !tile.key.starts_with("app:") {
+            log::warn!("pin: a {} tile cannot be pinned", kind_of(&tile.key));
+            return;
+        }
         let Some(pin) = pin_of(tile, &self.launcher) else {
-            log::warn!("pin: {} is not an app and cannot be pinned", tile.key);
+            log::warn!("pin: an app that opens a URI cannot be pinned");
             return;
         };
         self.write("pin", |s| match list {
@@ -208,14 +233,25 @@ impl Pins {
         });
     }
 
-    /// Moves launcher pin `from` to place `to` (the places of the tiles the panel shows).
+    /// Moves launcher pin `from` to place `to` (the places of the tiles the panel shows: [`Pins::tiles`] leaves out
+    /// a pin that has no tile, so a place is turned into the pin's index in the list the same way).
     pub(super) fn move_pin(&mut self, from: usize, to: usize) {
         self.write("move", |s| {
             let own = s
                 .launcher
                 .pinned
                 .get_or_insert_with(|| s.dock.pinned.clone());
-            reorder(own, from, to);
+            let shown: Vec<usize> = own
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| tile_of(p).map(|_| i))
+                .collect();
+            let Some(&last) = shown.last() else {
+                return;
+            };
+            if let Some(&at) = shown.get(from) {
+                reorder(own, at, shown.get(to).copied().unwrap_or(last));
+            }
         });
     }
 

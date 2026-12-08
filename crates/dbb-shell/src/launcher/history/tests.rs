@@ -170,6 +170,55 @@ fn a_damaged_file_is_left_alone_until_something_is_picked() {
 }
 
 #[test]
+fn a_file_that_cannot_be_opened_now_is_not_damaged() {
+    let dir = TempDir::new("hist-open-error");
+    // A folder where the file should be: opening it fails with something other than "not found".
+    std::fs::create_dir(dir.path(FILE_NAME)).unwrap();
+    let mut h = history(&dir);
+    h.apply(true, true);
+    assert!(!h.damaged);
+    assert!(h.usage().is_empty());
+}
+
+#[test]
+fn when_the_damaged_file_cannot_be_kept_nothing_is_written() {
+    let dir = TempDir::new("hist-keep-fails");
+    std::fs::write(dir.path(FILE_NAME), "{not json").unwrap();
+    // A folder with a file in it where the `.bad` copy goes: the rename fails.
+    let bad = dir.path("launcher-history.json.bad");
+    std::fs::create_dir(&bad).unwrap();
+    std::fs::write(bad.join("x"), "x").unwrap();
+    let mut h = history(&dir);
+    h.apply(true, true);
+    assert!(h.damaged);
+    h.record("n", "app:notepad", 10, Instant::now());
+    h.flush();
+    assert!(h.damaged, "still damaged");
+    assert_eq!(
+        std::fs::read_to_string(dir.path(FILE_NAME)).unwrap(),
+        "{not json"
+    );
+    // The way is free at the next pick: the new history is written and the old file kept.
+    std::fs::remove_dir_all(&bad).unwrap();
+    h.record("c", "app:calc", 10, Instant::now());
+    h.flush();
+    assert!(!h.damaged);
+    assert_eq!(on_file(&dir).learned("c"), Some("app:calc"));
+    assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{not json");
+}
+
+#[test]
+fn switching_the_history_off_deletes_the_kept_bad_copy_too() {
+    let dir = TempDir::new("hist-delete-bad");
+    let bad = dir.path("launcher-history.json.bad");
+    std::fs::write(&bad, "{not json").unwrap();
+    let mut h = history(&dir);
+    h.apply(true, true);
+    h.apply(true, false);
+    assert!(!bad.exists());
+}
+
+#[test]
 fn a_file_of_another_version_is_left_alone_too() {
     let dir = TempDir::new("hist-version");
     let other = r#"{"version":2,"items":{"app:a":[1,2]},"picks":{}}"#;

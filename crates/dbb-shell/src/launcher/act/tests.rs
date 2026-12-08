@@ -108,6 +108,27 @@ fn a_path_and_a_control_panel_parsing_name_open_by_path() {
 }
 
 #[test]
+fn only_an_app_is_launched_as_an_app_like_the_docks_click() {
+    let mut rig = Rig::new();
+    rig.run(open(
+        r"app:C:\Tools\tool.exe",
+        Target::Path(r"C:\Tools\tool.exe".into()),
+    ));
+    rig.run(open(
+        "app:Contoso.C_abc!App",
+        Target::AppsFolder("Contoso.C_abc!App".into()),
+    ));
+    rig.run(open(r"file:C:\a\b.txt", Target::Path(r"C:\a\b.txt".into())));
+    rig.run(open("cpl:::{A}", Target::Path("::{A}".into())));
+    rig.run(open("set:x", Target::Uri("ms-settings:display".into())));
+    rig.run(Intent::AccountSettings);
+    assert_eq!(
+        *rig.runner.launched_as_app.borrow(),
+        [true, true, false, false, false, false]
+    );
+}
+
+#[test]
 fn only_an_ms_settings_uri_is_opened() {
     let mut rig = Rig::new();
     rig.run(open(

@@ -86,6 +86,42 @@ fn a_worker_may_push_from_its_own_thread() {
     assert_eq!(names(mail.drain()), ["w"]);
 }
 
+fn update_answers(msgs: Vec<Msg>) -> Vec<(u64, Result<bool, String>)> {
+    msgs.into_iter()
+        .map(|m| match m {
+            Msg::Updates { epoch, answer } => (epoch, answer),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_update_worker_owes_exactly_one_answer() {
+    let (mail, _, _) = mailbox();
+    system::UpdatesReply::new(Arc::clone(&mail), 4).send(Ok(true));
+    assert_eq!(update_answers(mail.drain()), [(4, Ok(true))]);
+    // Gone without an answer: the failure takes its place.
+    drop(system::UpdatesReply::new(Arc::clone(&mail), 5));
+    let answers = update_answers(mail.drain());
+    assert_eq!(answers.len(), 1);
+    assert_eq!((answers[0].0, answers[0].1.is_err()), (5, true));
+}
+
+#[test]
+fn a_panicking_update_worker_still_answers() {
+    let (mail, _, _) = mailbox();
+    let from_worker = Arc::clone(&mail);
+    let joined = std::thread::spawn(move || {
+        let _reply = system::UpdatesReply::new(from_worker, 8);
+        panic!("the call blew up");
+    })
+    .join();
+    assert!(joined.is_err());
+    let answers = update_answers(mail.drain());
+    assert_eq!(answers.len(), 1);
+    assert_eq!((answers[0].0, answers[0].1.is_err()), (8, true));
+}
+
 /// A guard that says when it is dropped.
 struct Stop(mpsc::Sender<()>);
 

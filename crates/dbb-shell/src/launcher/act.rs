@@ -20,7 +20,7 @@ pub(super) use real::RealRunner;
 
 use super::catalog::fold_text;
 use super::history::History;
-use super::path::is_file_path;
+use super::path::{is_file_path, kind_of};
 use super::pins::Pins;
 use super::power::{action_of, PowerState};
 use super::sources::{FileIndex, Mailbox, Msg};
@@ -39,8 +39,10 @@ pub(super) type PowerDone = Box<dyn FnOnce(Result<(), PowerError>) + Send>;
 
 /// The calls that leave the process.
 pub(super) trait Runner {
-    /// Starts `target` (a worker thread; the foreground is allowed first).
-    fn launch(&self, target: LaunchTarget);
+    /// Starts `target` (a worker thread; the foreground is allowed first). `app`: it is an app (an `app:` tile, as the
+    /// dock's click is), so its first window is brought forward and a failure may name it in the log; anything else
+    /// (a file, a Control Panel item, a Settings page) is never named: its path is the user's.
+    fn launch(&self, target: LaunchTarget, app: bool);
     /// Starts `target` as administrator (`runas`).
     fn launch_elevated(&self, target: LaunchTarget);
     /// Opens the folder of a file with it selected.
@@ -86,8 +88,8 @@ fn target_of(cx: &Ctx, key: &str, launch: &Target) -> Option<LaunchTarget> {
         {
             Some(LaunchTarget::from_path(uri.clone()))
         }
-        other => {
-            log::warn!("launcher: {key}: nothing to open for {other:?}");
+        _ => {
+            log::warn!("launcher: nothing to open for a {} item", kind_of(key));
             None
         }
     }
@@ -137,15 +139,15 @@ pub(super) fn run(cx: &mut Ctx, intent: Intent) -> Option<AppRequest> {
     match intent {
         Intent::Open { key, launch } => {
             if let Some(target) = target_of(cx, &key, &launch) {
-                cx.runner.launch(target);
+                cx.runner.launch(target, key.starts_with("app:"));
             }
         }
         Intent::Locate { path } if is_file_path(&path) => cx.runner.reveal(path),
         Intent::RunAsAdmin { path } if is_file_path(&path) => {
             cx.runner.launch_elevated(LaunchTarget::from_path(path));
         }
-        Intent::Locate { path } | Intent::RunAsAdmin { path } => {
-            log::warn!("launcher: {path:?} is not a file path; refused");
+        Intent::Locate { .. } | Intent::RunAsAdmin { .. } => {
+            log::warn!("launcher: a target that is not a file path was refused");
         }
         Intent::Copy { text } => cx.runner.copy(text),
         Intent::Power(power) => {
@@ -153,7 +155,9 @@ pub(super) fn run(cx: &mut Ctx, intent: Intent) -> Option<AppRequest> {
             start_power(cx, power, action_of(power));
         }
         Intent::WindowsStart => return Some(AppRequest::WindowsStart),
-        Intent::AccountSettings => cx.runner.launch(LaunchTarget::from_path(ACCOUNT_URI)),
+        Intent::AccountSettings => cx
+            .runner
+            .launch(LaunchTarget::from_path(ACCOUNT_URI), false),
         Intent::SetPin { list, tile, on } => cx.pins.set_pin(list, &tile, on),
         Intent::MovePin { from, to } => cx.pins.move_pin(from, to),
         Intent::Picked { query, key } => {

@@ -148,9 +148,9 @@ fn the_index_words_join_the_row_as_keywords_and_never_make_a_row() {
     let mut words = Words::new();
     words.insert(
         "ms-settings:powersleep",
-        vec!["Charge".into(), "power plan".into()],
+        vec![fold::fold("Charge"), fold::fold("power plan")],
     );
-    words.insert("ms-settings:no-such-page", vec!["ghost".into()]);
+    words.insert("ms-settings:no-such-page", vec![fold::fold("ghost")]);
     let c = built(&[], &[], &words);
     let power = find(&c, "set:ms-settings:powersleep");
     assert!(has_keyword(power, "charge"));
@@ -222,6 +222,47 @@ fn every_key_is_unique() {
     let c = built(&apps, &cpl, &Words::new());
     let keys: HashSet<_> = c.entries.iter().map(|e| e.key.as_str()).collect();
     assert_eq!(keys.len(), c.entries.len());
+}
+
+/// The cost of one rebuild on the UI thread: 3,000 apps and 40 index words for every built-in Settings page, folded with
+/// the real fold (the system decomposition). Prints the time (`-- --nocapture`); the bound is far above a debug build.
+#[test]
+fn a_rebuild_of_three_thousand_entries_stays_cheap() {
+    let apps: Vec<AppEntry> = (0..3000)
+        .map(|i| {
+            app(
+                &format!("id{i}"),
+                &format!("Application number {i}"),
+                Some(&format!(r"C:\x\app{i}.exe")),
+            )
+        })
+        .collect();
+    let mut words = Words::new();
+    for (uri, _, _) in settings_fallback::pages() {
+        words.insert(
+            uri,
+            (0..40)
+                .map(|i| fold_text(&format!("Keyword {i} of the page")))
+                .collect(),
+        );
+    }
+    let started = std::time::Instant::now();
+    let c = build(
+        &Lists {
+            apps: &apps,
+            cpl: &[],
+            words: &words,
+        },
+        &fold_text,
+    );
+    let took = started.elapsed();
+    println!(
+        "catalog rebuild: {} entries, {} ms",
+        c.entries.len(),
+        took.as_millis()
+    );
+    assert!(c.entries.len() > 3000);
+    assert!(took < std::time::Duration::from_millis(500), "{took:?}");
 }
 
 #[test]

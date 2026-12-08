@@ -3,7 +3,8 @@
 //! `dbb_win::recent::read(12)` lists the newest links of the Recent folder with their bytes; each goes through the
 //! shell's own `.lnk` reader (`actions::lnk::parse`: no COM, no access to the target). A link that does not parse, has
 //! no file target, or names a file already listed is skipped, and the first five that remain are shown, which is why
-//! twelve are read. Targets are never checked for existence (a network path could hang).
+//! twelve are read. Targets are never checked for existence (a network path could hang); whether a target is a folder
+//! is what the link's header recorded (`FileAttributes`), not a guess from the name.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -19,6 +20,20 @@ use crate::launcher::path::{extension_of, folder_of, is_file_path};
 pub(super) const READ: usize = 12;
 /// Documents the panel shows.
 pub(super) const SHOWN: usize = 5;
+
+/// Where the header of a shell link keeps `FileAttributes`, a little-endian u32 (HeaderSize 4 bytes, LinkCLSID 16,
+/// LinkFlags 4 [MS-SHLLINK 2.1]).
+const ATTRIBUTES_AT: usize = 0x18;
+/// `FILE_ATTRIBUTE_DIRECTORY`: the attributes of the target when the link was made.
+const ATTRIBUTE_DIRECTORY: u32 = 0x10;
+
+/// Whether the link's header says its target is a folder. A link too short to have the field is not one.
+fn targets_folder(bytes: &[u8]) -> bool {
+    bytes
+        .get(ATTRIBUTES_AT..ATTRIBUTES_AT + 4)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .is_some_and(|b| u32::from_le_bytes(b) & ATTRIBUTE_DIRECTORY != 0)
+}
 
 /// The documents of `links` (newest first, as `recent::read` gives them). `parse` reads one link's bytes (the
 /// `.lnk` reader; a fake in the tests) and `env` expands `%VAR%` in a target.
@@ -48,8 +63,7 @@ pub(super) fn docs_from(
                 .as_deref()
                 .map_or_else(String::new, |e| format!("{} file", e.to_uppercase())),
             modified: link.modified,
-            // [U] A link does not say whether its target is a folder; a name without an extension is taken for one.
-            is_folder: ext.is_none(),
+            is_folder: targets_folder(&link.bytes),
             path,
         });
     }

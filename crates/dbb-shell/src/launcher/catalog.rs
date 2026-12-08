@@ -1,8 +1,8 @@
 //! The instant search catalog: apps, Settings pages, Control Panel items and actions (`docs/start-launcher.md` 3, 4.1,
 //! 4.3, 4.5, 10).
 //!
-//! Built from the lists the workers delivered, folded once (`nls::decompose`, then `fold::fold`), and rebuilt only
-//! when a source changed. The ranking's uninstaller penalty reads the folded name ("uninstall..."), so no flag is kept
+//! Built from the lists the workers delivered, folded once (`nls::decompose`, then `fold::fold`; the Settings index's
+//! words on the Settings worker, so a rebuild does not fold them again), and rebuilt only when a source changed. The ranking's uninstaller penalty reads the folded name ("uninstall..."), so no flag is kept
 //! here. Settings rows come from the built-in table; the index adds keywords only (`sources::settings`).
 
 use std::collections::HashSet;
@@ -28,7 +28,7 @@ const CONTROL_PANEL_DETAIL: &str = "Control Panel";
 pub(super) struct Lists<'a> {
     pub apps: &'a [AppEntry],
     pub cpl: &'a [CplItem],
-    /// Extra words of the built-in Settings pages, by `ms-settings:` URI.
+    /// Extra words of the built-in Settings pages, by `ms-settings:` URI, already folded.
     pub words: &'a Words,
 }
 
@@ -37,19 +37,23 @@ pub(super) fn fold_text(text: &str) -> Folded {
     fold::fold(&nls::decompose(text))
 }
 
-/// The folded words of `words` that add something to `name`: not empty, not the name itself, not seen before.
+/// The folded words that add something to `name`: not empty, not the name itself, not seen before.
+fn distinct(name: &Folded, folded: impl IntoIterator<Item = Folded>) -> Vec<Folded> {
+    let mut seen = HashSet::new();
+    seen.insert(name.text.clone());
+    folded
+        .into_iter()
+        .filter(|k| !k.text.is_empty() && seen.insert(k.text.clone()))
+        .collect()
+}
+
+/// [`distinct`] of the words of `words`, folded here.
 fn keywords_of<'a>(
     name: &Folded,
     words: impl IntoIterator<Item = &'a str>,
     fold: &dyn Fn(&str) -> Folded,
 ) -> Vec<Folded> {
-    let mut seen = HashSet::new();
-    seen.insert(name.text.clone());
-    words
-        .into_iter()
-        .map(fold)
-        .filter(|k| !k.text.is_empty() && seen.insert(k.text.clone()))
-        .collect()
+    distinct(name, words.into_iter().map(fold))
 }
 
 fn app_entry(app: &AppEntry, fold: &dyn Fn(&str) -> Folded) -> Entry {
@@ -72,16 +76,17 @@ fn setting_entry(
     uri: &str,
     name: &str,
     own: &[&str],
-    extra: &[String],
+    extra: &[Folded],
     fold: &dyn Fn(&str) -> Folded,
 ) -> Entry {
     let folded = fold(name);
-    let words = own.iter().copied().chain(extra.iter().map(String::as_str));
+    // The built-in words are few and folded here; the index's words come folded from the Settings worker.
+    let words = own.iter().map(|w| fold(w)).chain(extra.iter().cloned());
     Entry {
         key: format!("set:{uri}"),
         kind: Kind::Setting,
         name: name.to_owned(),
-        keywords: keywords_of(&folded, words, fold),
+        keywords: distinct(&folded, words),
         folded,
         detail: SETTINGS_DETAIL.to_owned(),
         launch: Target::Uri(uri.to_owned()),

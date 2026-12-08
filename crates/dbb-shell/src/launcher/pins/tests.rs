@@ -252,6 +252,132 @@ fn reordering_moves_a_pin_and_ignores_impossible_moves() {
     );
 }
 
+const PROXY: &str = r"C:\Program Files\Edge\msedge_proxy.exe";
+
+fn pwa(aumid: &str, name: &str) -> Pin {
+    pin(Some(aumid), Some(PROXY), name)
+}
+
+#[test]
+fn two_web_apps_sharing_one_executable_are_two_pins_in_both_lists() {
+    let (mail, chat) = (pwa("Edge.PWA.Mail", "Mail"), pwa("Edge.PWA.Chat", "Chat"));
+    let dir = TempDir::new("pins-pwa");
+    let (file, mut pins) = on_disk(&dir, &settings_of(&[], Some(&[])));
+    for list in [PinList::Launcher, PinList::Dock] {
+        pins.set_pin(list, &tile_of(&mail).unwrap(), true);
+        pins.set_pin(list, &tile_of(&chat).unwrap(), true);
+    }
+    assert_eq!(
+        read(&file).launcher.pinned,
+        Some(vec![mail.clone(), chat.clone()])
+    );
+    assert_eq!(read(&file).dock.pinned, vec![mail.clone(), chat.clone()]);
+    for list in [PinList::Launcher, PinList::Dock] {
+        pins.set_pin(list, &tile_of(&mail).unwrap(), false);
+    }
+    assert_eq!(read(&file).launcher.pinned, Some(vec![chat.clone()]));
+    assert_eq!(read(&file).dock.pinned, vec![chat]);
+}
+
+#[test]
+fn a_pin_without_an_aumid_is_still_matched_by_its_path() {
+    assert!(same_app(
+        &pwa("Edge.PWA.Mail", "1"),
+        &classic(&PROXY.to_uppercase(), "2")
+    ));
+    assert!(!same_app(
+        &pwa("Edge.PWA.Mail", "1"),
+        &pwa("Edge.PWA.Chat", "2")
+    ));
+}
+
+#[test]
+fn only_an_app_tile_can_be_pinned() {
+    let dir = TempDir::new("pins-kinds");
+    let (file, mut pins) = on_disk(&dir, &settings_of(&[], Some(&[a()])));
+    for (key, launch) in [
+        (
+            "cpl:::{A}".to_owned(),
+            Target::Path("::{26EE0668-A00A-44D7-9371-BEB064C98683}".into()),
+        ),
+        (
+            r"file:C:\Work\plan.docx".to_owned(),
+            Target::Path(r"C:\Work\plan.docx".into()),
+        ),
+        ("act:lock".to_owned(), Target::Path(String::new())),
+        (
+            "set:x".to_owned(),
+            Target::AppsFolder("Contoso.C_abc!App".into()),
+        ),
+    ] {
+        let tile = Tile {
+            key,
+            name: "T".into(),
+            launch,
+            admin_path: None,
+        };
+        for list in [PinList::Launcher, PinList::Dock] {
+            pins.set_pin(list, &tile, true);
+        }
+    }
+    assert_eq!(read(&file).launcher.pinned, Some(vec![a()]));
+    assert!(read(&file).dock.pinned.is_empty());
+}
+
+#[test]
+fn a_pin_with_an_aumid_and_arguments_starts_by_its_path_without_the_aumid() {
+    let with_args = Pin {
+        args: Some("--app=https://x".into()),
+        ..pwa("Edge.PWA.Mail", "Mail")
+    };
+    let aumid_only = Pin {
+        args: Some("-x".into()),
+        ..pin(Some("Contoso.C_abc!App"), None, "C")
+    };
+    let dir = TempDir::new("pins-aumid-args");
+    let (_, pins) = on_disk(&dir, &settings_of(&[], Some(&[with_args, aumid_only, c()])));
+    let target = pins.target_for("app:Edge.PWA.Mail").unwrap();
+    assert_eq!(target.aumid, None);
+    assert_eq!(target.path.as_deref(), Some(PROXY));
+    assert_eq!(target.args.as_deref(), Some("--app=https://x"));
+    // No path to start it by: the pin as it is (the shell drops the arguments of an AUMID start).
+    let packaged = pins.target_for("app:Contoso.C_abc!App").unwrap();
+    assert_eq!(packaged.aumid.as_deref(), Some("Contoso.C_abc!App"));
+}
+
+#[test]
+fn a_place_is_a_tile_place_even_when_a_pin_has_no_tile() {
+    let dir = TempDir::new("pins-move-invalid");
+    // The file reader drops a pin with neither an AUMID nor a path, but not one whose values are only blanks.
+    let broken = pin(Some("  "), Some(" "), "Broken");
+    let list = [a(), broken.clone(), b(), c()];
+    let (file, mut pins) = on_disk(&dir, &settings_of(&[], Some(&list)));
+    assert_eq!(read(&file).launcher.pinned.unwrap().len(), 4);
+    assert_eq!(pins.tiles().len(), 3);
+    // Tiles are a, b, c: place 1 is b, place 2 is c.
+    pins.move_pin(1, 2);
+    assert_eq!(
+        read(&file).launcher.pinned,
+        Some(vec![a(), broken.clone(), c(), b()])
+    );
+    pins.move_pin(2, 0);
+    assert_eq!(
+        read(&file).launcher.pinned,
+        Some(vec![b(), a(), broken, c()])
+    );
+    assert_eq!(
+        keys(&pins),
+        [
+            r"app:C:\apps\b.exe",
+            r"app:C:\apps\a.exe",
+            "app:Contoso.C_abc!App"
+        ]
+    );
+    pins.move_pin(3, 0);
+    pins.move_pin(0, 9);
+    assert_eq!(keys(&pins).len(), 3);
+}
+
 #[test]
 fn the_same_app_is_found_by_aumid_or_by_path_ignoring_case() {
     assert!(same_app(

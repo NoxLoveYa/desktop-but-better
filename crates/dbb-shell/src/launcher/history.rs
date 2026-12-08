@@ -4,9 +4,10 @@
 //! setting). Written with `dbb_config::atomic_write` 5 s after the last pick or when the panel closes, always from the
 //! app's deadline (`Launcher::deadline`, `on_deadline`), never from a timer of its own. A file over 256 KB, and one
 //! `Usage::from_json` refuses (damaged, or not version 1), is left alone: the history starts empty in memory, nothing
-//! is written until the user picks something, and then the old file is kept beside the new one as `.bad`.
-//! `launcher.history` off: nothing is recorded, memory is cleared and the file is deleted. File paths are never
-//! stored: only app, Settings and Control Panel keys are recorded.
+//! is written until the user picks something, and then the old file is kept beside the new one as `.bad` (when it cannot
+//! be kept, nothing is written). A file that cannot be opened now is not damaged: the history starts empty and the first
+//! pick writes a new file. `launcher.history` off: nothing is recorded, memory is cleared and the file and its `.bad` copy are
+//! deleted. File paths are never stored: only app, Settings and Control Panel keys are recorded.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,23 +26,24 @@ const RECORDED: [&str; 3] = ["app:", "set:", "cpl:"];
 
 /// What reading the file gave.
 enum Loaded {
-    /// No file.
+    /// No file, or one that could not be opened now (a sharing violation or a scan by another program passes; the file
+    /// is not judged by it).
     Missing,
     /// A readable history.
     Usage(Usage),
-    /// A file that is too large, unreadable or not version 1: left alone.
+    /// A file that is too large, whose text cannot be read or is not version 1: left alone.
     Damaged,
 }
 
 fn read_file(file: &Path) -> Loaded {
     let mut text = String::new();
-    let opened = std::fs::File::open(file);
-    let file_handle = match opened {
+    let file_handle = match std::fs::File::open(file) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Missing,
         Err(e) => {
-            log::warn!("launcher history: {}: {e}", file.display());
-            return Loaded::Damaged;
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("launcher history: {}: {e}; read as empty", file.display());
+            }
+            return Loaded::Missing;
         }
     };
     // One byte past the cap tells a file that is too large from one that is exactly at it.
@@ -61,6 +63,20 @@ fn read_file(file: &Path) -> Loaded {
                 file.display()
             );
             Loaded::Damaged
+        }
+    }
+}
+
+/// Where an unreadable history file is kept when the first new pick is written.
+fn bad_name(file: &Path) -> PathBuf {
+    file.with_extension("json.bad")
+}
+
+/// Deletes `file`; a file that is not there is fine, anything else is one `warn` line.
+fn remove(file: &Path) {
+    if let Err(e) = std::fs::remove_file(file) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            log::warn!("launcher history: cannot delete {}: {e}", file.display());
         }
     }
 }
@@ -111,11 +127,9 @@ impl History {
         self.damaged = false;
         self.due = None;
         if let Some(file) = &self.file {
-            if let Err(e) = std::fs::remove_file(file) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    log::warn!("launcher history: cannot delete {}: {e}", file.display());
-                }
-            }
+            // The `.bad` copy of an unreadable file is history too: it goes with the file.
+            remove(file);
+            remove(&bad_name(file));
         }
     }
 
@@ -178,14 +192,18 @@ impl History {
             return;
         };
         if self.damaged {
-            let kept = file.with_extension("json.bad");
-            match std::fs::rename(file, &kept) {
-                Ok(()) => log::info!(
-                    "launcher history: the unreadable file is kept as {}",
-                    kept.display()
-                ),
-                Err(e) => log::warn!("launcher history: cannot keep the unreadable file: {e}"),
+            let kept = bad_name(file);
+            if let Err(e) = std::fs::rename(file, &kept) {
+                // Writing now would destroy the only copy: the file stays damaged and the next pick tries again.
+                log::warn!(
+                    "launcher history: cannot keep the unreadable file, nothing written: {e}"
+                );
+                return;
             }
+            log::info!(
+                "launcher history: the unreadable file is kept as {}",
+                kept.display()
+            );
             self.damaged = false;
         }
         if let Err(e) = dbb_config::atomic_write(file, &self.usage.to_json()) {

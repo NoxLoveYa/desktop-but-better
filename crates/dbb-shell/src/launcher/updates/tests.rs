@@ -29,6 +29,15 @@ fn no_second_question_while_the_first_has_not_returned() {
 }
 
 #[test]
+fn a_worker_that_did_not_start_leaves_no_call_in_flight() {
+    let t0 = Instant::now();
+    let mut cache = Cache::default();
+    assert!(cache.ask(t0).is_some());
+    cache.not_started();
+    assert!(cache.ask(t0).is_some(), "the next open asks again");
+}
+
+#[test]
 fn an_answer_is_trusted_for_ten_minutes_then_asked_again() {
     let t0 = Instant::now();
     let mut cache = Cache::default();

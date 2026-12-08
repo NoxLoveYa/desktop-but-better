@@ -231,6 +231,38 @@ fn a_resume_drops_the_answer_and_the_next_open_asks_again() {
 }
 
 #[test]
+fn a_worker_that_cannot_start_leaves_no_call_in_flight() {
+    let mut h = running();
+    h.refuse_updates.set(true);
+    h.launcher.panel_opened();
+    assert_eq!(asked(&h), 1);
+    h.launcher.panel_closed();
+    // The next open asks again instead of waiting for an answer that cannot come.
+    h.refuse_updates.set(false);
+    h.launcher.panel_opened();
+    assert_eq!(asked(&h), 2);
+    h.launcher.panel_closed();
+    h.launcher.panel_opened();
+    assert_eq!(asked(&h), 2, "now one call is in flight");
+}
+
+#[test]
+fn a_worker_that_failed_answers_and_the_next_ask_is_allowed() {
+    let mut h = running();
+    h.launcher.panel_opened();
+    // What the drop guard of a worker that panicked posts.
+    assert!(!updates_answer(
+        &mut h,
+        0,
+        Err("ended without an answer".into())
+    ));
+    h.at(11 * 60);
+    h.launcher.panel_closed();
+    h.launcher.panel_opened();
+    assert_eq!(asked(&h), 2);
+}
+
+#[test]
 fn a_failed_question_counts_as_none_pending() {
     let mut h = running();
     h.launcher.panel_opened();

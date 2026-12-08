@@ -1,16 +1,32 @@
 use super::*;
 
-fn link(name: &str, bytes: &[u8], modified: i64) -> RecentLink {
+/// The bytes of a link header as far as the launcher reads it: `attributes` at offset 0x18, ending there.
+const HEADER: usize = 0x1C;
+const ARCHIVE: u32 = 0x20;
+
+fn header(attributes: u32) -> Vec<u8> {
+    let mut bytes = vec![0; HEADER];
+    bytes[ATTRIBUTES_AT..HEADER].copy_from_slice(&attributes.to_le_bytes());
+    bytes
+}
+
+/// A link of a file (attributes `ARCHIVE`) whose fake body is `body`.
+fn link(name: &str, body: &[u8], modified: i64) -> RecentLink {
+    link_with(name, ARCHIVE, body, modified)
+}
+
+fn link_with(name: &str, attributes: u32, body: &[u8], modified: i64) -> RecentLink {
     RecentLink {
         file_name: name.into(),
-        bytes: bytes.to_vec(),
+        bytes: [header(attributes).as_slice(), body].concat(),
         modified,
     }
 }
 
-/// A fake `.lnk` reader: the bytes are the target, `!` gives a link that does not parse, `-` a link without a target.
+/// A fake `.lnk` reader: the bytes after the header are the target, `!` gives a link that does not parse, `-` a link
+/// without a target.
 fn parse(bytes: &[u8]) -> Option<ParsedLink> {
-    match bytes {
+    match bytes.get(HEADER..)? {
         b"!" => None,
         b"-" => Some(ParsedLink::default()),
         target => Some(ParsedLink {
@@ -80,14 +96,32 @@ fn environment_variables_in_a_target_are_expanded() {
 }
 
 #[test]
-fn a_target_without_an_extension_is_taken_for_a_folder() {
+fn a_folder_is_what_the_link_header_says_not_what_the_name_looks_like() {
     let docs = docs_from(
-        &[link("Projects", br"C:\Users\a\Projects", 1)],
+        &[
+            link_with("Projects", 0x10, br"C:\Users\a\Projects", 3),
+            link_with("v1.2", 0x10 | 0x2000, br"C:\Users\a\v1.2", 2),
+            link_with("LICENSE", ARCHIVE, br"C:\Users\a\LICENSE", 1),
+        ],
         parse,
         &no_env,
     );
-    assert!(docs[0].is_folder);
+    assert_eq!(
+        docs.iter().map(|d| d.is_folder).collect::<Vec<_>>(),
+        [true, true, false]
+    );
     assert_eq!(docs[0].type_text, "");
+}
+
+#[test]
+fn a_link_too_short_for_the_attributes_is_not_a_folder() {
+    let full = header(0x10);
+    assert!(targets_folder(&full));
+    assert!(!targets_folder(&full[..HEADER - 1]));
+    assert!(!targets_folder(&full[..ATTRIBUTES_AT]));
+    assert!(!targets_folder(&[]));
+    assert!(!targets_folder(&header(ARCHIVE)));
+    assert!(targets_folder(&header(u32::MAX)));
 }
 
 /// The real Recent folder through the real `.lnk` reader (read only; only counts are printed).

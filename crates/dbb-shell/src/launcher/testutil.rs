@@ -56,6 +56,8 @@ pub(super) enum Call {
 #[derive(Clone)]
 pub(super) struct FakeRunner {
     pub calls: Rc<RefCell<Vec<Call>>>,
+    /// The `app` flag of each launch, in order.
+    pub launched_as_app: Rc<RefCell<Vec<bool>>>,
     pub power_answer: Rc<RefCell<Result<(), PowerError>>>,
 }
 
@@ -63,6 +65,7 @@ impl FakeRunner {
     pub(super) fn new() -> Self {
         Self {
             calls: Rc::default(),
+            launched_as_app: Rc::default(),
             power_answer: Rc::new(RefCell::new(Ok(()))),
         }
     }
@@ -73,7 +76,8 @@ impl FakeRunner {
 }
 
 impl Runner for FakeRunner {
-    fn launch(&self, target: LaunchTarget) {
+    fn launch(&self, target: LaunchTarget, app: bool) {
+        self.launched_as_app.borrow_mut().push(app);
         self.calls.borrow_mut().push(Call::Launch(target));
     }
 
@@ -126,6 +130,8 @@ pub(super) struct FakeOs {
     pub log: Rc<RefCell<Vec<String>>>,
     pub tracking: Rc<Cell<bool>>,
     pub today: Rc<Cell<u32>>,
+    /// The Windows Update worker cannot be started.
+    pub refuse_updates: Rc<Cell<bool>>,
     pub index: FakeIndex,
     pub stops: mpsc::Sender<&'static str>,
 }
@@ -154,8 +160,9 @@ impl Os for FakeOs {
         self.log.borrow_mut().push(format!("recent {token}"));
     }
 
-    fn ask_updates(&self, _: Arc<Mailbox>, epoch: u64) {
+    fn ask_updates(&self, _: Arc<Mailbox>, epoch: u64) -> bool {
         self.log.borrow_mut().push(format!("updates {epoch}"));
+        !self.refuse_updates.get()
     }
 
     fn read_user(&self, _: Arc<Mailbox>) {
@@ -187,6 +194,7 @@ pub(super) struct Harness {
     pub runner: FakeRunner,
     pub index: FakeIndex,
     pub tracking: Rc<Cell<bool>>,
+    pub refuse_updates: Rc<Cell<bool>>,
     pub now: Rc<Cell<Instant>>,
     pub stopped: mpsc::Receiver<&'static str>,
     pub posts: Arc<AtomicUsize>,
@@ -199,6 +207,7 @@ impl Harness {
         let (stops, stopped) = mpsc::channel();
         let log = Rc::new(RefCell::new(Vec::new()));
         let tracking = Rc::new(Cell::new(true));
+        let refuse_updates = Rc::new(Cell::new(false));
         let index = FakeIndex::default();
         let runner = FakeRunner::new();
         let start = Instant::now();
@@ -208,6 +217,7 @@ impl Harness {
             log: Rc::clone(&log),
             tracking: Rc::clone(&tracking),
             today: Rc::new(Cell::new(20_000)),
+            refuse_updates: Rc::clone(&refuse_updates),
             index: index.clone(),
             stops,
         };
@@ -230,6 +240,7 @@ impl Harness {
             runner,
             index,
             tracking,
+            refuse_updates,
             now,
             stopped,
             posts,

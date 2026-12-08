@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use dbb_launcher::catalog::Folded;
 use dbb_launcher::settings_index::{self, RawPage};
 use dbb_win::settings_pages;
 use windows::Win32::System::Threading::{
@@ -18,7 +19,8 @@ use windows::Win32::System::Threading::{
 };
 
 use super::settings_match::match_page;
-use super::{Mailbox, Msg, Words};
+use super::{Mailbox, Msg, RawWords, Words};
+use crate::launcher::catalog::fold_text;
 
 /// An index file larger than this is skipped (the three on the build PC hold about 2 MB each).
 const MAX_FILE_BYTES: u64 = 32 << 20;
@@ -63,7 +65,7 @@ fn words_of(text: &str) -> impl Iterator<Item = &str> {
 /// `resolve` turns one indirect string into text (`settings_pages::resolve`; a fake in the tests). A page that fills
 /// its row's cap is not resolved any further.
 pub(super) fn collect(
-    out: &mut Words,
+    out: &mut RawWords,
     pages: &[RawPage],
     resolve: &dyn Fn(&str) -> Option<String>,
 ) {
@@ -101,9 +103,23 @@ fn read_capped(path: &Path) -> Option<String> {
     (bytes.len() as u64 <= MAX_FILE_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The words of `raw` folded with `fold`; a word that folds to nothing goes.
+pub(super) fn fold_words(raw: RawWords, fold: &dyn Fn(&str) -> Folded) -> Words {
+    raw.into_iter()
+        .map(|(uri, words)| {
+            let folded = words
+                .iter()
+                .map(|w| fold(w))
+                .filter(|f| !f.text.is_empty())
+                .collect();
+            (uri, folded)
+        })
+        .collect()
+}
+
 /// Reads every index file of this PC. Blocking.
-fn load() -> Words {
-    let mut words = Words::new();
+fn load() -> RawWords {
+    let mut words = RawWords::new();
     for file in settings_pages::files() {
         match read_capped(&file) {
             Some(xml) => collect(&mut words, &settings_index::parse(&xml), &|s| {
@@ -141,9 +157,10 @@ pub(super) fn spawn(mail: Arc<Mailbox>, epoch: u64) {
         .name("dbb-launcher-settings".into())
         .spawn(move || {
             let started = Instant::now();
+            // Folded here, once, so a catalog rebuild on the UI thread never folds these words again.
             let words = {
                 let _background = Background::enter();
-                load()
+                fold_words(load(), &fold_text)
             };
             log::debug!(
                 "settings index: words for {} page(s) in {} ms",

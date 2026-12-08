@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dbb_win::search_index::Index;
 use dbb_win::session::{self, updates};
@@ -50,9 +50,54 @@ impl FileIndex for Index {
 }
 
 /// Runs `body` on a thread named `name`; a thread that cannot start is one `warn` line and the work is skipped.
-fn spawn(name: &str, body: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(body) {
-        log::warn!("{name}: cannot start the worker thread: {e}");
+/// Whether the thread started.
+fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.into()).spawn(body) {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("{name}: cannot start the worker thread: {e}");
+            false
+        }
+    }
+}
+
+/// A `reboot_required` call slower than this is logged (the call has no timeout of its own).
+const SLOW_UPDATE_CHECK: Duration = Duration::from_secs(1);
+
+/// The one answer the Windows Update worker owes the launcher. Dropped without [`UpdatesReply::send`] (the worker
+/// panicked or left early), it posts a failure, so the cache never keeps a call "in flight" that is gone.
+pub(super) struct UpdatesReply {
+    mail: Arc<Mailbox>,
+    epoch: u64,
+    sent: bool,
+}
+
+impl UpdatesReply {
+    pub(super) fn new(mail: Arc<Mailbox>, epoch: u64) -> Self {
+        Self {
+            mail,
+            epoch,
+            sent: false,
+        }
+    }
+
+    pub(super) fn send(mut self, answer: Result<bool, String>) {
+        self.sent = true;
+        self.mail.push(Msg::Updates {
+            epoch: self.epoch,
+            answer,
+        });
+    }
+}
+
+impl Drop for UpdatesReply {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.mail.push(Msg::Updates {
+                epoch: self.epoch,
+                answer: Err("the update check ended without an answer".into()),
+            });
+        }
     }
 }
 
@@ -83,17 +128,18 @@ impl Os for System {
         super::recent::spawn(mail, token);
     }
 
-    fn ask_updates(&self, mail: Arc<Mailbox>, epoch: u64) {
+    fn ask_updates(&self, mail: Arc<Mailbox>, epoch: u64) -> bool {
         spawn("dbb-launcher-wu", move || {
+            let reply = UpdatesReply::new(mail, epoch);
             let started = Instant::now();
             let answer = updates::reboot_required();
-            log::debug!(
-                "reboot_required: {:?} in {} ms",
-                answer,
-                started.elapsed().as_millis()
-            );
-            mail.push(Msg::Updates { epoch, answer });
-        });
+            let took = started.elapsed();
+            log::debug!("reboot_required: {:?} in {} ms", answer, took.as_millis());
+            if took > SLOW_UPDATE_CHECK {
+                log::info!("reboot_required took {} ms", took.as_millis());
+            }
+            reply.send(answer);
+        })
     }
 
     fn read_user(&self, mail: Arc<Mailbox>) {
@@ -120,6 +166,8 @@ impl Os for System {
     }
 
     fn today(&self) -> u32 {
+        // UTC days, not local ones: the usage file only needs a day number that never goes back, and a day that ends
+        // at midnight UTC instead of local midnight moves a pick's age by hours at most.
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());

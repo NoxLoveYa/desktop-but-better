@@ -5,6 +5,7 @@ use dbb_launcher::catalog::Kind;
 use dbb_launcher::intent::Target;
 
 use super::*;
+use crate::launcher::catalog::fold_text;
 
 fn cpl_item(id: &str, name: &str, canonical: Option<&str>) -> CplItem {
     CplItem {
@@ -89,15 +90,41 @@ fn an_app_list_rebuilds_the_catalog_and_reports_a_change() {
 }
 
 #[test]
-fn a_failed_read_does_not_make_the_list_loaded() {
+fn a_failed_read_is_a_loaded_empty_list_and_the_settings_words_are_still_read() {
     let mut h = running();
     let epoch = h.launcher.apps_epoch;
     h.launcher.mail.push(Msg::Apps {
         epoch,
         event: AppsEvent::Failed("boom".into()),
     });
-    assert!(!h.launcher.on_data());
-    assert!(!h.launcher.facts().apps_loaded);
+    assert!(h.launcher.on_data());
+    assert!(h.launcher.facts().apps_loaded);
+    assert!(!h
+        .launcher
+        .catalog()
+        .entries
+        .iter()
+        .any(|e| e.kind == Kind::App));
+    assert!(has_key(&h.launcher.catalog(), "set:ms-settings:display"));
+    assert_eq!(
+        h.take_log(),
+        [format!("settings {}", h.launcher.words_epoch)]
+    );
+}
+
+#[test]
+fn the_control_panel_thread_waits_for_a_panel_again_after_the_launcher_was_off() {
+    let mut h = running();
+    h.launcher.panel_opened();
+    assert!(h.take_log().iter().any(|l| l.starts_with("cpl ")));
+    h.launcher.panel_closed();
+    h.launcher.apply_settings(&dbb_config::Settings::default());
+    h.take_log();
+    h.launcher.apply_settings(&enabled());
+    let log = h.take_log();
+    assert!(!log.iter().any(|l| l.starts_with("cpl ")), "{log:?}");
+    h.launcher.panel_opened();
+    assert!(h.take_log().iter().any(|l| l.starts_with("cpl ")));
 }
 
 #[test]
@@ -150,7 +177,7 @@ fn the_index_words_become_keywords_of_the_built_in_row() {
     h.launcher.on_data();
     let epoch = h.launcher.words_epoch;
     let mut words = Words::new();
-    words.insert("ms-settings:powersleep", vec!["Charge".into()]);
+    words.insert("ms-settings:powersleep", vec![fold_text("Charge")]);
     h.launcher.mail.push(Msg::Words {
         epoch,
         words: Arc::new(words),
@@ -171,7 +198,7 @@ fn words_of_another_epoch_are_ignored() {
     deliver_apps(&mut h, &[]);
     h.launcher.on_data();
     let mut words = Words::new();
-    words.insert("ms-settings:powersleep", vec!["ghost".into()]);
+    words.insert("ms-settings:powersleep", vec![fold_text("ghost")]);
     h.launcher.mail.push(Msg::Words {
         epoch: h.launcher.words_epoch + 5,
         words: Arc::new(words),

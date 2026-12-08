@@ -32,10 +32,6 @@ pub(super) fn deliver_apps(h: &mut Harness, entries: &[AppEntry]) {
     });
 }
 
-pub(super) fn keys(c: &Catalog) -> Vec<&str> {
-    c.entries.iter().map(|e| e.key.as_str()).collect()
-}
-
 pub(super) fn has_key(c: &Catalog, key: &str) -> bool {
     c.entries.iter().any(|e| e.key == key)
 }
