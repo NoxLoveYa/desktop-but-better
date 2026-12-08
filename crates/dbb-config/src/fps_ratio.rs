@@ -1,5 +1,5 @@
 //! `motion.fps_ratio`: the frame-rate limit of the animations of the dock and the top bar, per monitor, as a ratio of that
-//! monitor's refresh rate (`docs/shell-design.md` 7, `docs/visual-design.md` 4).
+//! monitor's refresh rate (`docs/shell-design.md` 7, `docs/visual-design.md` 1).
 
 use std::collections::BTreeMap;
 
@@ -7,8 +7,9 @@ use crate::range;
 
 /// `motion.fps_ratio`: for each monitor (keyed by its device name, `\\.\DISPLAY1`, as every per-monitor value of the
 /// shell) the share of its refresh rate that the animations may draw: 0.25 to 1.0, default 0.5 (half; never below
-/// [`MIN_FPS`] frames a second, see [`target_fps`]). 1.0 is one frame per refresh of that monitor. In the file it is an object (`"\\\\.\\DISPLAY1": 0.5`, and `"*"` for the monitors that are not listed); a single number is read as the value
-/// of every monitor.
+/// [`MIN_FPS`] frames a second, see [`target_fps`]). 1.0 is one frame per refresh of that monitor. In the file it is
+/// an object (`"\\\\.\\DISPLAY1": 0.5`, and `"*"` for the monitors that are not listed); a single number is read as the
+/// value of every monitor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FpsRatio {
     /// The value of a monitor that has no entry of its own.
