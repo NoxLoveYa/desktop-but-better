@@ -7,7 +7,7 @@
 //! is written until the user picks something, and then the old file is kept beside the new one as `.bad` (when it cannot
 //! be kept, nothing is written). A file that cannot be opened now is not damaged: the history starts empty and the first
 //! pick writes a new file. `launcher.history` off: nothing is recorded, memory is cleared and the file and its `.bad` copy are
-//! deleted. File paths are never stored: only app, Settings and Control Panel keys are recorded.
+//! deleted. File paths are never stored: only app, Settings, Control Panel and place keys are recorded (a place key is a fixed id such as `place:downloads`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ const MAX_BYTES: u64 = 256 * 1024;
 /// The time after the last pick before the file is written.
 const WRITE_DELAY: Duration = Duration::from_secs(5);
 /// The keys a pick may record (`file:` and `act:` keys never do).
-const RECORDED: [&str; 3] = ["app:", "set:", "cpl:"];
+const RECORDED: [&str; 4] = ["app:", "set:", "cpl:", "place:"];
 
 /// What reading the file gave.
 enum Loaded {

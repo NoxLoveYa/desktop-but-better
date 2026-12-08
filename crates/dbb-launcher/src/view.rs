@@ -11,6 +11,7 @@ pub enum Section {
     Calc,
     Apps,
     Settings,
+    Places,
     Actions,
     Files,
     Pinned,

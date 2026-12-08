@@ -16,6 +16,7 @@ mod files;
 mod guard;
 mod late;
 mod menus;
+mod places;
 mod power;
 
 pub(super) const T0: u64 = 10_000;

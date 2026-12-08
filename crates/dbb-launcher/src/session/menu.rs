@@ -172,7 +172,8 @@ impl Session {
                 }),
                 None => Vec::new(),
             },
-            Kind::Setting | Kind::ControlPanel => match self.entry(&row.key) {
+            // Settings pages, Control Panel items and places: Open only (no admin, no location, no pins).
+            Kind::Setting | Kind::ControlPanel | Kind::Place => match self.entry(&row.key) {
                 Some(e) => vec![item(
                     "Open",
                     Intent::Open {

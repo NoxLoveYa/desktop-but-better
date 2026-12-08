@@ -19,11 +19,11 @@ pub(super) fn is_file_path(path: &str) -> bool {
     matches!(bytes, [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
 }
 
-/// The kind of a tile or catalog key (`app`, `set`, `cpl`, `act`, `file`), for log lines: the rest of a key can be a
-/// user's file path, which the log never holds.
+/// The kind of a tile or catalog key (`app`, `set`, `cpl`, `place`, `act`, `file`), for log lines: the rest of a key can
+/// be a user's file path, which the log never holds.
 pub(super) fn kind_of(key: &str) -> &str {
     match key.split_once(':') {
-        Some((kind @ ("app" | "set" | "cpl" | "act" | "file"), _)) => kind,
+        Some((kind @ ("app" | "set" | "cpl" | "place" | "act" | "file"), _)) => kind,
         _ => "unknown",
     }
 }

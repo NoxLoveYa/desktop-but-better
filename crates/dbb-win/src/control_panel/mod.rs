@@ -8,6 +8,8 @@ mod enumerate;
 mod modules;
 mod watch;
 
+pub(crate) use enumerate::display;
+
 #[cfg(test)]
 mod tests;
 

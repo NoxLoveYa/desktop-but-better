@@ -1,5 +1,8 @@
 use std::collections::HashSet;
 
+use dbb_launcher::rank;
+use dbb_launcher::usage::Usage;
+
 use super::*;
 
 fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {
@@ -20,7 +23,15 @@ fn item(id: &str, name: &str, canonical: Option<&str>) -> CplItem {
 
 /// The catalog of the lists, folded without the system call (the tests' text is plain).
 fn built(apps: &[AppEntry], cpl: &[CplItem], words: &Words) -> Catalog {
-    build(&Lists { apps, cpl, words }, &fold::fold)
+    build(
+        &Lists {
+            apps,
+            cpl,
+            places: &[],
+            words,
+        },
+        &fold::fold,
+    )
 }
 
 fn find<'a>(c: &'a Catalog, key: &str) -> &'a Entry {
@@ -251,6 +262,7 @@ fn a_rebuild_of_three_thousand_entries_stays_cheap() {
         &Lists {
             apps: &apps,
             cpl: &[],
+            places: &[],
             words: &words,
         },
         &fold_text,
@@ -265,6 +277,121 @@ fn a_rebuild_of_three_thousand_entries_stays_cheap() {
     assert!(took < std::time::Duration::from_millis(500), "{took:?}");
 }
 
+fn place(id: &'static str, name: &str, open: &str, system: bool, words: &[&'static str]) -> Place {
+    Place {
+        id,
+        name: name.into(),
+        open: open.into(),
+        system,
+        words: words.to_vec(),
+    }
+}
+
+/// The catalog of `places` over the built-in Settings pages, folded without the system call.
+fn built_with_places(places: &[Place]) -> Catalog {
+    build(
+        &Lists {
+            apps: &[],
+            cpl: &[],
+            places,
+            words: &Words::new(),
+        },
+        &fold::fold,
+    )
+}
+
+#[test]
+fn a_place_has_its_key_detail_launch_and_english_words_and_never_an_admin_path() {
+    let places = [
+        place(
+            "recycle-bin",
+            "Corbeille",
+            "shell:RecycleBinFolder",
+            true,
+            &["Recycle Bin", "trash", "bin"],
+        ),
+        place(
+            "downloads",
+            "T\u{e9}l\u{e9}chargements",
+            r"C:\Users\Ada\Downloads",
+            false,
+            &["Downloads"],
+        ),
+    ];
+    let c = built_with_places(&places);
+    let bin = find(&c, "place:recycle-bin");
+    assert_eq!(bin.kind, Kind::Place);
+    assert_eq!(bin.name, "Corbeille");
+    assert_eq!(bin.detail, "System");
+    assert_eq!(bin.launch, Target::Path("shell:RecycleBinFolder".into()));
+    assert!(has_keyword(bin, "recycle bin") && has_keyword(bin, "trash"));
+    let dl = find(&c, "place:downloads");
+    assert_eq!(dl.detail, "Folder");
+    assert_eq!(dl.launch, Target::Path(r"C:\Users\Ada\Downloads".into()));
+    assert!(has_keyword(dl, "downloads"));
+    assert!(c
+        .entries
+        .iter()
+        .filter(|e| e.kind == Kind::Place)
+        .all(|e| e.admin_path.is_none()));
+}
+
+#[test]
+fn a_place_without_a_name_or_a_target_is_left_out() {
+    let places = [
+        place("home", "  ", r"C:\Users\Ada", false, &[]),
+        place("music", "Music", "", false, &[]),
+    ];
+    let c = built_with_places(&places);
+    assert!(c.entries.iter().all(|e| e.kind != Kind::Place));
+}
+
+/// The key of the best entry for `query` over the catalog (the Settings "Storage" page has the words as keywords).
+fn best_for(c: &Catalog, query: &str) -> String {
+    let mut ranked = Vec::new();
+    rank::rank(
+        &c.entries,
+        &fold::fold(query),
+        &Usage::default(),
+        0,
+        false,
+        &mut ranked,
+    );
+    c.entries[ranked[0].0].key.clone()
+}
+
+#[test]
+fn recycle_bin_trash_corbeille_and_downloads_find_the_place_first() {
+    let places = [
+        place(
+            "recycle-bin",
+            "Corbeille",
+            "shell:RecycleBinFolder",
+            true,
+            &["Recycle Bin", "trash", "bin"],
+        ),
+        place(
+            "downloads",
+            "Downloads",
+            r"C:\Users\Ada\Downloads",
+            false,
+            &["download"],
+        ),
+    ];
+    let c = built_with_places(&places);
+    assert_eq!(best_for(&c, "corbeille"), "place:recycle-bin");
+    assert_eq!(best_for(&c, "trash"), "place:recycle-bin");
+    assert_eq!(best_for(&c, "downloads"), "place:downloads");
+    // An English shell: the name itself is "Recycle Bin", ahead of any Settings keyword.
+    let english = built_with_places(&[place(
+        "recycle-bin",
+        "Recycle Bin",
+        "shell:RecycleBinFolder",
+        true,
+        &["Recycle Bin", "trash"],
+    )]);
+    assert_eq!(best_for(&english, "recycle bin"), "place:recycle-bin");
+}
 #[test]
 fn the_real_fold_drops_accents_through_the_system_decomposition() {
     assert_eq!(fold_text("Café Ünï").text, "cafe uni");

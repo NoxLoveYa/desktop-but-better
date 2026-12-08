@@ -272,3 +272,77 @@ fn many_results_make_one_post() {
     h.launcher.mail.push(Msg::User("c".into()));
     assert_eq!(h.posts.load(Ordering::SeqCst), before + 2);
 }
+
+fn recycle_bin(name: &str) -> dbb_win::places::Place {
+    dbb_win::places::Place {
+        id: "recycle-bin",
+        name: name.into(),
+        open: "shell:RecycleBinFolder".into(),
+        system: true,
+        words: vec!["Recycle Bin", "trash"],
+    }
+}
+
+fn deliver_places(h: &mut Harness, epoch: u64, places: Vec<dbb_win::places::Place>) {
+    h.launcher.mail.push(Msg::Places {
+        epoch,
+        places: Arc::new(places),
+    });
+}
+
+#[test]
+fn the_places_are_read_at_each_open_and_join_the_catalog_only_when_they_changed() {
+    let mut h = running();
+    assert!(!has_key(&h.launcher.catalog(), "place:recycle-bin"));
+    h.launcher.panel_opened();
+    let epoch = h.launcher.places_epoch;
+    assert!(h.take_log().contains(&format!("places {epoch}")));
+    deliver_places(&mut h, epoch, vec![recycle_bin("Recycle Bin")]);
+    assert!(h.launcher.on_data());
+    let c = h.launcher.catalog();
+    let e = c
+        .entries
+        .iter()
+        .find(|e| e.key == "place:recycle-bin")
+        .expect("the place");
+    assert_eq!((e.kind, e.detail.as_str()), (Kind::Place, "System"));
+    assert_eq!(e.admin_path, None);
+    // The next open reads again; the same answer changes nothing.
+    h.launcher.panel_closed();
+    h.launcher.panel_opened();
+    let epoch = h.launcher.places_epoch;
+    assert!(h.take_log().contains(&format!("places {epoch}")));
+    deliver_places(&mut h, epoch, vec![recycle_bin("Recycle Bin")]);
+    assert!(!h.launcher.on_data());
+    assert!(Arc::ptr_eq(&c, &h.launcher.catalog()));
+    // A renamed place rebuilds.
+    deliver_places(&mut h, epoch, vec![recycle_bin("Corbeille")]);
+    assert!(h.launcher.on_data());
+    assert!(h
+        .launcher
+        .catalog()
+        .entries
+        .iter()
+        .any(|e| e.name == "Corbeille"));
+}
+
+#[test]
+fn an_older_places_read_and_a_read_after_the_launcher_went_off_are_dropped() {
+    let mut h = running();
+    h.launcher.panel_opened();
+    let old = h.launcher.places_epoch;
+    h.launcher.panel_closed();
+    h.launcher.panel_opened();
+    deliver_places(&mut h, old, vec![recycle_bin("Old")]);
+    assert!(!h.launcher.on_data());
+    assert!(!has_key(&h.launcher.catalog(), "place:recycle-bin"));
+    let epoch = h.launcher.places_epoch;
+    deliver_places(&mut h, epoch, vec![recycle_bin("Recycle Bin")]);
+    h.launcher.on_data();
+    assert!(has_key(&h.launcher.catalog(), "place:recycle-bin"));
+    h.launcher.apply_settings(&dbb_config::Settings::default());
+    assert!(h.launcher.catalog().entries.is_empty());
+    deliver_places(&mut h, epoch, vec![recycle_bin("Recycle Bin")]);
+    h.launcher.on_data();
+    assert!(h.launcher.catalog().entries.is_empty());
+}

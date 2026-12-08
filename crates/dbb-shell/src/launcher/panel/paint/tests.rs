@@ -355,6 +355,8 @@ fn section_titles_kind_names_and_action_glyphs() {
     assert_eq!(kind_name(Kind::App), "App");
     assert_eq!(kind_name(Kind::ControlPanel), "Control Panel");
     assert_eq!(kind_name(Kind::Recent), "File");
+    assert_eq!(kind_name(Kind::Place), "Place");
+    assert_eq!(section_title(Section::Places), Some("Places"));
     for (key, glyph) in [
         ("act:lock", Glyph::Lock),
         ("act:sleep", Glyph::Sleep),
@@ -369,4 +371,22 @@ fn section_titles_kind_names_and_action_glyphs() {
     ] {
         assert_eq!(action_glyph(key), glyph, "{key}");
     }
+}
+
+/// The Enter hint must be a character the bundled font has: GDI draws a missing one as the empty box (U+21B5 was).
+#[test]
+fn the_enter_hint_is_drawn_with_a_glyph_of_the_font() {
+    let style = dbb_win::text::TextStyle::regular(14);
+    let ink = |text: &str| dbb_win::text::rasterize(text, style).expect("text").rgba;
+    let missing = ink("\u{FFFF}");
+    assert_ne!(
+        ink(super::list::ENTER_HINT),
+        missing,
+        "the hint is the empty box"
+    );
+    assert_eq!(
+        ink("\u{21B5}"),
+        missing,
+        "U+21B5 is the empty box in this font: do not use it"
+    );
 }

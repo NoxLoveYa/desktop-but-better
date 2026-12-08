@@ -89,7 +89,7 @@ pub(super) fn is_placeholder_name(name: &str) -> bool {
 }
 
 /// The shell's text for an item in one form, freed through the COM allocator.
-fn display(item: &IShellItem, form: SIGDN) -> Option<String> {
+pub(crate) fn display(item: &IShellItem, form: SIGDN) -> Option<String> {
     // SAFETY: `GetDisplayName` returns a COM-allocated string that this function frees; `to_string` copies it first.
     unsafe {
         let p = item.GetDisplayName(form).ok()?;

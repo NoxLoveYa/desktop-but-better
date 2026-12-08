@@ -23,6 +23,7 @@ pub(in crate::launcher::panel) fn section_title(s: Section) -> Option<&'static s
     Some(match s {
         Section::Apps => "Apps",
         Section::Settings => "Settings",
+        Section::Places => "Places",
         Section::Actions => "Actions",
         Section::Files => "Files",
         Section::Pinned => "Pinned",
@@ -31,12 +32,17 @@ pub(in crate::launcher::panel) fn section_title(s: Section) -> Option<&'static s
     })
 }
 
+/// The "Enter" hint at the right of the top hit: U+23CE RETURN SYMBOL. The bundled font (JetBrainsMono Nerd Font Mono)
+/// has it; it has no U+21B5 (the arrow this was before), which GDI drew as the empty box of a missing glyph.
+pub(in crate::launcher::panel) const ENTER_HINT: &str = "\u{23CE}";
+
 /// The label at the right of the top hit.
 pub(in crate::launcher::panel) fn kind_name(k: Kind) -> &'static str {
     match k {
         Kind::App => "App",
         Kind::Setting => "Settings",
         Kind::ControlPanel => "Control Panel",
+        Kind::Place => "Place",
         Kind::Action => "Action",
         Kind::Recent | Kind::File => "File",
         Kind::Calc => "Calculator",
@@ -85,6 +91,7 @@ pub(super) fn pic(row: &Row, icons: &mut dyn IconSource, cx: &Cx, px: u32) -> Pi
         Kind::Action => Pic::Glyph(action_glyph(&row.key)),
         Kind::ControlPanel => from_target(icons).unwrap_or(Pic::Glyph(Glyph::ControlPanel)),
         Kind::App => from_target(icons).unwrap_or(Pic::Glyph(Glyph::Window)),
+        Kind::Place => from_target(icons).unwrap_or(Pic::Glyph(Glyph::Folder)),
         Kind::File | Kind::Recent => {
             let path = row.key.strip_prefix("file:").unwrap_or_default();
             if cx.folders.contains(path) {
@@ -198,7 +205,7 @@ impl Painter {
         self.text(s, base + 1, &row.detail, second, spot, dim, cx);
     }
 
-    /// The kind label (or the armed text) and the "↵" of the top hit, at the right edge. The width they take.
+    /// The kind label (or the armed text) and the Enter hint of the top hit, at the right edge. The width they take.
     fn top_hit_right(
         &mut self,
         s: &mut dyn Surface,
@@ -213,7 +220,7 @@ impl Painter {
             .text(
                 s,
                 base + 3,
-                "\u{21B5}",
+                ENTER_HINT,
                 small,
                 Spot::right(edge, cy),
                 dim,

@@ -160,6 +160,10 @@ impl Os for FakeOs {
         self.log.borrow_mut().push(format!("recent {token}"));
     }
 
+    fn read_places(&self, _: Arc<Mailbox>, epoch: u64) {
+        self.log.borrow_mut().push(format!("places {epoch}"));
+    }
+
     fn ask_updates(&self, _: Arc<Mailbox>, epoch: u64) -> bool {
         self.log.borrow_mut().push(format!("updates {epoch}"));
         !self.refuse_updates.get()

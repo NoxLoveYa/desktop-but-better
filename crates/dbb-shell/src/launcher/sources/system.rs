@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dbb_win::search_index::Index;
 use dbb_win::session::{self, updates};
-use dbb_win::{apps_folder, control_panel, recent};
+use dbb_win::{apps_folder, control_panel, places, recent};
 use windows::{
     core::PCWSTR,
     Win32::{
@@ -126,6 +126,26 @@ impl Os for System {
 
     fn read_recent(&self, mail: Arc<Mailbox>, token: u64) {
         super::recent::spawn(mail, token);
+    }
+
+    fn read_places(&self, mail: Arc<Mailbox>, epoch: u64) {
+        spawn("dbb-launcher-places", move || {
+            let started = Instant::now();
+            let places = places::read();
+            let took = started.elapsed();
+            log::debug!("places: {} read in {} ms", places.len(), took.as_millis());
+            if crate::trace::enabled() {
+                log::info!(
+                    "trace: launcher places {} took {:.1} ms",
+                    places.len(),
+                    took.as_secs_f64() * 1000.0
+                );
+            }
+            mail.push(Msg::Places {
+                epoch,
+                places: Arc::new(places),
+            });
+        });
     }
 
     fn ask_updates(&self, mail: Arc<Mailbox>, epoch: u64) -> bool {

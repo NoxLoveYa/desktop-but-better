@@ -16,6 +16,7 @@ pub enum Kind {
     App,
     Setting,
     ControlPanel,
+    Place,
     Action,
     Recent,
     File,
@@ -25,13 +26,14 @@ pub enum Kind {
 /// One instant search item.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
-    /// `"app:<id>"`, `"set:<ms-settings uri>"`, `"cpl:<parsing name>"`, `"act:<action id>"`.
+    /// `"app:<id>"`, `"set:<ms-settings uri>"`, `"cpl:<parsing name>"`, `"place:<place id>"`,
+    /// `"act:<action id>"`.
     pub key: String,
     pub kind: Kind,
     pub name: String,
     pub folded: Folded,
     pub keywords: Vec<Folded>,
-    /// The second text: `"Settings"`, `"Control Panel"`, `""` for apps.
+    /// The second text: `"Settings"`, `"Control Panel"`, `"Folder"` or `"System"` for places, `""` for apps.
     pub detail: String,
     /// What Enter opens.
     pub launch: Target,

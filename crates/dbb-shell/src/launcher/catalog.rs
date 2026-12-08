@@ -15,6 +15,7 @@ use dbb_launcher::settings_fallback;
 use dbb_win::apps_folder::AppEntry;
 use dbb_win::control_panel::{canonical_words, CplItem};
 use dbb_win::nls;
+use dbb_win::places::Place;
 
 use super::path::{is_file_path, stem_of};
 use super::sources::Words;
@@ -24,10 +25,16 @@ const SETTINGS_DETAIL: &str = "Settings";
 /// The second text of a Control Panel row.
 const CONTROL_PANEL_DETAIL: &str = "Control Panel";
 
+/// The second text of a place that is a folder of the user's.
+const FOLDER_DETAIL: &str = "Folder";
+/// The second text of a system place (Recycle Bin, This PC, Network, Control Panel).
+const SYSTEM_DETAIL: &str = "System";
+
 /// The lists a catalog is built from.
 pub(super) struct Lists<'a> {
     pub apps: &'a [AppEntry],
     pub cpl: &'a [CplItem],
+    pub places: &'a [Place],
     /// Extra words of the built-in Settings pages, by `ms-settings:` URI, already folded.
     pub words: &'a Words,
 }
@@ -114,8 +121,29 @@ fn cpl_entry(item: &CplItem, fold: &dyn Fn(&str) -> Folded) -> Entry {
     }
 }
 
-/// The catalog of `lists`: apps, then the built-in Settings pages, the Control Panel items and the actions, each key
-/// once (the first wins). An entry without a name or an id is left out.
+/// A place: its name is the shell's (localized, follows a moved folder), its English name and words are keywords.
+fn place_entry(place: &Place, fold: &dyn Fn(&str) -> Folded) -> Entry {
+    let folded = fold(&place.name);
+    Entry {
+        key: format!("place:{}", place.id),
+        kind: Kind::Place,
+        name: place.name.clone(),
+        keywords: keywords_of(&folded, place.words.iter().copied(), fold),
+        folded,
+        detail: if place.system {
+            SYSTEM_DETAIL
+        } else {
+            FOLDER_DETAIL
+        }
+        .to_owned(),
+        launch: Target::Path(place.open.clone()),
+        // Never "Run as administrator" or "Open file location" for a place, and it is not pinnable.
+        admin_path: None,
+    }
+}
+
+/// The catalog of `lists`: apps, then the built-in Settings pages, the Control Panel items, the places and the
+/// actions, each key once (the first wins). An entry without a name or an id is left out.
 pub(super) fn build(lists: &Lists, fold: &dyn Fn(&str) -> Folded) -> Catalog {
     let apps = lists
         .apps
@@ -131,10 +159,16 @@ pub(super) fn build(lists: &Lists, fold: &dyn Fn(&str) -> Folded) -> Catalog {
         .iter()
         .filter(|c| !c.id.is_empty() && !c.name.trim().is_empty())
         .map(|c| cpl_entry(c, fold));
+    let places = lists
+        .places
+        .iter()
+        .filter(|p| !p.open.is_empty() && !p.name.trim().is_empty())
+        .map(|p| place_entry(p, fold));
     let mut keys = HashSet::new();
     let entries = apps
         .chain(settings)
         .chain(panel)
+        .chain(places)
         .chain(actions::entries())
         .filter(|e| keys.insert(e.key.clone()))
         .collect();
