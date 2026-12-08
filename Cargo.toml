@@ -103,6 +103,8 @@ windows = { version = "=0.62.2", features = [
     # service state, IME placement, account name, packaged apps. Added up front so the wave 1 packages never edit this line.
     "Win32_System_Search", "Win32_System_Search_Common", "Win32_System_Shutdown", "Win32_System_UpdateAgent",
     "Win32_System_Services", "Win32_UI_Input_Ime", "Win32_Security_Authentication_Identity", "ApplicationModel",
+    # Start launcher L7c: the local account's full name (NetUserGetInfo level 10) when GetUserNameExW has no display name.
+    "Win32_NetworkManagement_NetManagement",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;
