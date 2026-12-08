@@ -84,7 +84,7 @@ pub enum Ahead {
     Drop,
 }
 
-/// Where the mask key of a held Win key may be sent (`docs/start-launcher.md` 2.1, "Strategies"). The machine never
+/// Where the mask key of a held Win key may be sent (`docs/start-launcher.md` 2.1). The machine never
 /// swallows a Win event; the caller may, for the `Up` of a hold, replace the real up by its own injected one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tap {
