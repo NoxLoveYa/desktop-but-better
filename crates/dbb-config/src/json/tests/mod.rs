@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
-    Accent, AccentColor, Choice, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
-    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Pin, Scheme, Switcher,
-    TrayExpanded,
+    Accent, AccentColor, Choice, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
+    IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Pin,
+    Scheme, Switcher, TrayExpanded,
 };
 
 mod diff;
+mod fps;
 mod items;
 mod keys;
 mod values;
@@ -164,6 +165,10 @@ fn every_key_survives_a_round_trip() {
     s.motion = Motion {
         animations: false,
         speed: 1.75,
+        fps_ratio: FpsRatio {
+            default: 0.75,
+            monitors: [(r"\\.\DISPLAY1".to_string(), 0.5)].into_iter().collect(),
+        },
     };
     s.accent = Accent {
         color: AccentColor::Rgb([0xff, 0x88, 0x00]),

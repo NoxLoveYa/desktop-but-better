@@ -7,7 +7,7 @@ use dbb_glass::RectF;
 
 use super::shared::{label_changed, slide_end, Shared, SlideCheck};
 use super::{anim_id, Clock, View, BOUNCE, PRESS, SCALE, SHIFT};
-use crate::anim::{Anim, Animator, Magnify};
+use crate::anim::{Anim, Animator, FrameLimit, Magnify};
 use crate::appbar::Placed;
 use crate::bar::window::BarWindow;
 use crate::bar::{scale, Piece, Rect};
@@ -46,6 +46,7 @@ impl View {
         Self {
             app_hwnd,
             animator,
+            limit: FrameLimit::default(),
             settings: Dock::default(),
             accent: render::DEFAULT_ACCENT,
             slots: Vec::new(),
@@ -357,55 +358,6 @@ impl View {
             }
         }
         glass.draw();
-    }
-
-    /// One frame of the clock at `target` (the clock was acknowledged by `DockUi`): advance the animations and draw.
-    pub(super) fn on_frame(
-        &mut self,
-        sh: &mut Shared,
-        bar: &mut BarWindow,
-        monitors: &[MonitorDesc],
-        target: i64,
-    ) {
-        let sliding = self.is_sliding();
-        let running = self.animator.on_frame(target);
-        self.step_slide(sh, bar, monitors);
-        self.step_hide(bar);
-        // The window moved under a cursor that may be still: the hover follows it, in the same turn as the slide.
-        if sliding {
-            self.sync_cursor(sh, bar, None);
-        }
-        // A refraction frame that arrives while the dock animates rides on this tick's present (and the next ones).
-        bar.glass().set_animating(running || self.slide.is_some());
-        self.render(bar.glass());
-        if !running && !self.state.inside {
-            // Everything is at rest: forget the values (they equal the defaults).
-            for it in self.slots.iter().filter_map(Slot::item) {
-                self.animator.cancel(anim_id(it.hash(), SCALE));
-                self.animator.cancel(anim_id(it.hash(), PRESS));
-                if self.drag.is_none() {
-                    self.animator.cancel(anim_id(it.hash(), SHIFT));
-                }
-            }
-        }
-    }
-
-    /// `UISettings.AnimationsEnabled`. Off: running animations end where they were going.
-    pub(super) fn set_animations(
-        &mut self,
-        sh: &mut Shared,
-        bar: &mut BarWindow,
-        monitors: &[MonitorDesc],
-        on: bool,
-    ) {
-        if self.animator.set_enabled(on) {
-            // A running slide is finished: its phases run through now (no frame will come for them).
-            if self.slide.is_some() {
-                self.step_slide(sh, bar, monitors);
-            }
-            self.step_hide(bar);
-            self.render(bar.glass());
-        }
     }
 
     // --- hover, input region -------------------------------------------------------------------------------------

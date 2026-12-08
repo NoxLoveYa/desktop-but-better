@@ -113,6 +113,12 @@ fn the_bundled_file_has_nothing_personal_or_machine_specific() {
     // The tray row's state is the default for every monitor, never one monitor's device name.
     let tray = root["top_bar"]["tray_expanded"].as_object().unwrap();
     assert_eq!(tray.keys().collect::<Vec<_>>(), ["*"]);
+    // The frame-rate limit follows this PC's monitors: not in the release defaults.
+    let limited = root
+        .get("motion")
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.contains_key("fps_ratio"));
+    assert!(!limited, "motion.fps_ratio");
     let text = RELEASE_DEFAULTS_JSON.to_ascii_lowercase();
     for needle in ["users", "appdata", "c:\\", ".exe", "aumid", "\\\\"] {
         assert!(!text.contains(needle), "{needle}");

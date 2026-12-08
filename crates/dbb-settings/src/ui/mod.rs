@@ -57,6 +57,9 @@ pub enum Action {
     },
     /// A slider was let go: write what is queued now.
     WriteNow,
+    /// A monitor's frame-rate slider moved: the ratios of every monitor as they should be now (the others keep what they
+    /// have). Written like a slider that is still moving.
+    SetFpsRatio(dbb_config::FpsRatio),
     /// The pinned apps as they should be now (removed, moved).
     SetPins(Vec<Pin>),
     AddPin,
@@ -118,6 +121,8 @@ pub struct Env {
     pub glass: bool,
     /// The file picker is open.
     pub picking: bool,
+    /// The connected monitors (the Animation frame rate card): read at the start and on a display change.
+    pub monitors: Vec<crate::fps::Display>,
 }
 
 /// Everything a frame reads.

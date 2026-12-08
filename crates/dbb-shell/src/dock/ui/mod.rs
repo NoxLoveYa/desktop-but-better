@@ -24,6 +24,7 @@
 
 mod dock_hide;
 mod dock_ui;
+mod frame;
 mod hide;
 mod icons;
 mod pointer;
@@ -31,6 +32,7 @@ mod preview;
 mod shared;
 mod slide;
 mod strip;
+mod tick;
 mod view;
 
 pub(crate) use shared::launch_done;
@@ -40,7 +42,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dbb_config::Dock;
+use dbb_config::{Dock, FpsRatio};
 use dbb_win::frame_clock::FrameClock;
 use windows::Win32::{
     Foundation::{HWND, LPARAM},
@@ -52,7 +54,7 @@ use super::items::{self, Slot};
 use super::layout::{Frame, Kind, Pose};
 use super::trigger::Trigger;
 use super::{input, Geometry};
-use crate::anim::{AnimId, Animator, ClockControl};
+use crate::anim::{AnimId, Animator, ClockControl, FrameLimit};
 use crate::bar::window::BarWindow;
 use crate::bar::Rect;
 
@@ -62,6 +64,8 @@ const PRESS: u64 = 1;
 const BOUNCE: u64 = 2;
 /// The sideways offset of a pinned icon from its place while icons are reordered (px).
 const SHIFT: u64 = 3;
+/// The run that holds the frame clock while a pinned icon is dragged (`Anim::Hold`; cancelled by `View::end_drag`).
+const DRAG: AnimId = AnimId(0x4452_4147_5F52_554E);
 /// The slide between monitors (W13): 0 at rest, 1 when the window is just below the monitor's bottom edge.
 const SLIDE: AnimId = AnimId(0x534C_4944_455F_5731);
 /// The slide of an auto-hiding dock (`dock.space = autohide`): 1 when hidden below the monitor's bottom edge, 0 when shown.
@@ -106,6 +110,8 @@ pub struct DockUi {
     animations: bool,
     /// `motion.speed` (the views made later start with it).
     speed: f32,
+    /// `motion.fps_ratio`: each dock's frames per second as a share of its monitor's refresh rate.
+    fps_ratio: FpsRatio,
     /// `--show-label`: the item whose label every dock shows without a hover.
     dev_label: Option<usize>,
     /// When the one leave timer of the auto-hiding docks is set to fire (`sync_timer`), `None` when it is not set.
@@ -144,6 +150,8 @@ fn each(views: &mut [View], bars: &mut [BarWindow], mut f: impl FnMut(&mut View,
 struct View {
     app_hwnd: isize,
     animator: Animator<Clock>,
+    /// The frame-rate limit of this dock's monitor (`motion.fps_ratio`), set by `DockUi` before each frame.
+    limit: FrameLimit,
     settings: Dock,
     /// The accent colour for `dock.indicator_color = accent` (`Shared::accent`, taken at each layout).
     accent: [f32; 3],

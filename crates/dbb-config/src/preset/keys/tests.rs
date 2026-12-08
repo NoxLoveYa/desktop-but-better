@@ -33,6 +33,7 @@ fn busy() -> Settings {
     s.dock.unpinned.push("y".into());
     s.dock.hover_effect = HoverEffect::Lift;
     s.top_bar.tray_expanded.set("\\\\.\\DISPLAY1", true);
+    s.motion.fps_ratio.set("\\\\.\\DISPLAY1", 0.75);
     s
 }
 
@@ -80,6 +81,7 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         "top_bar.enabled",
         "top_bar.tray",
         "top_bar.tray_expanded",
+        "motion.fps_ratio",
         "dock.enabled",
         "dock.monitor",
         "dock.pinned",

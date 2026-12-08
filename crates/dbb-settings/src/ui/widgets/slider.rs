@@ -10,7 +10,7 @@ use crate::ui::Action;
 /// A thin track and a round white knob, no value text. The value follows the pointer (and the arrow keys when it has
 /// the focus) and is rounded to the control's step. Returns the new value when it differs from `now`, and whether the
 /// pointer was let go this frame (the value is final).
-fn slider_bar(
+pub(super) fn slider_bar(
     ui: &mut Ui,
     pal: &Palette,
     width: f32,

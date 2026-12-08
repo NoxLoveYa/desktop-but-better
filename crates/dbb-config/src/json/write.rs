@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 
 use super::{Obj, ALL_MONITORS};
-use crate::{Choice, Pin, Settings, TrayExpanded, FILE_VERSION};
+use crate::{Choice, FpsRatio, Pin, Settings, TrayExpanded, FILE_VERSION};
 
 /// Five decimals, so the file shows `0.25`, not `0.25000000298`, and a value does not drift on a round trip.
 fn float(v: f32) -> Value {
@@ -38,6 +38,19 @@ fn tray_expanded_value(t: &TrayExpanded) -> Value {
     }
     for (device, on) in &t.monitors {
         m.insert(device.clone(), Value::Bool(*on));
+    }
+    Value::Object(m)
+}
+
+/// `motion.fps_ratio` as the file shows it: an object, `"*"` first and only when it differs from the code's default (a
+/// star that repeated today's default would freeze it in the file, and a later change of the default would not reach it).
+fn fps_ratio_value(f: &FpsRatio) -> Value {
+    let mut m = Obj::new();
+    if f.default != FpsRatio::default().default {
+        m.insert(ALL_MONITORS.into(), float(f.default));
+    }
+    for (device, ratio) in &f.monitors {
+        m.insert(device.clone(), float(*ratio));
     }
     Value::Object(m)
 }
@@ -140,6 +153,7 @@ pub fn to_value(s: &Settings) -> Value {
         "motion": {
             "animations": s.motion.animations,
             "speed": float(s.motion.speed),
+            "fps_ratio": fps_ratio_value(&s.motion.fps_ratio),
         },
         "accent": {
             "color": s.accent.color.to_text(),

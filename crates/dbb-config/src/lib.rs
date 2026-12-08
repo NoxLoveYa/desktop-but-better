@@ -10,6 +10,7 @@
 
 mod accent;
 mod choices;
+mod fps_ratio;
 mod json;
 pub mod preset;
 mod release;
@@ -17,6 +18,14 @@ mod store;
 
 pub use accent::AccentColor;
 pub use choices::*;
+pub use fps_ratio::{
+    clamp_ratio, effective_ratio, refresh_or_assumed, target_fps, FpsRatio, ASSUMED_REFRESH_HZ,
+    MIN_FPS,
+};
+
+/// Keys whose object is one value: its own keys are device names (`\\.\DISPLAY1`, with dots), not settings keys. Walks
+/// that flatten the settings into dotted leaves (`json::diff`, `preset::tree`) stop at these.
+pub(crate) const LEAF_OBJECTS: [&str; 2] = ["top_bar.tray_expanded", "motion.fps_ratio"];
 pub use json::{changed_keys, parse, to_json, to_value, Parsed};
 pub use release::{load_or_seed, release_defaults, seed_first_run, RELEASE_DEFAULTS_JSON};
 pub use store::{
@@ -87,6 +96,8 @@ pub mod range {
     pub const DOCK_MAGNIFY_SPREAD: Num = Num::new(1.5, 4.0, 2.5);
     /// Speed of the dock and menu animations (`motion.speed`).
     pub const MOTION_SPEED: Num = Num::new(0.5, 2.0, 1.0);
+    /// Share of a monitor's refresh rate the animations may draw (`motion.fps_ratio`, per monitor); 1 is one frame per refresh of that monitor, the default is half.
+    pub const MOTION_FPS_RATIO: Num = Num::new(0.25, 1.0, 0.5);
 }
 
 /// The longest `clock.date_format`, in characters.
@@ -307,6 +318,9 @@ pub struct Motion {
     pub animations: bool,
     /// 0.5 slow .. 2 fast (`range::MOTION_SPEED`).
     pub speed: f32,
+    /// Frame-rate limit of the animations per monitor, as a ratio of its refresh rate (`range::MOTION_FPS_RATIO`).
+    /// Stays on this machine: never in presets, not in the release defaults.
+    pub fps_ratio: FpsRatio,
 }
 
 /// `accent.*`
@@ -442,6 +456,7 @@ impl Default for Motion {
         Self {
             animations: true,
             speed: range::MOTION_SPEED.default as f32,
+            fps_ratio: FpsRatio::default(),
         }
     }
 }

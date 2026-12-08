@@ -27,6 +27,7 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("clock.date_format", json!("ddd d MMM")),
         ("motion.animations", json!(true)),
         ("motion.speed", json!(1.0)),
+        ("motion.fps_ratio", json!({})),
         ("accent.color", json!("default")),
         ("accent.highlights", json!(false)),
         ("switcher.enabled", json!(false)),
@@ -141,7 +142,7 @@ fn wrong_types_and_unknown_names_take_the_default_with_a_warning() {
                      "magnify_spread": "wide", "reveal_zone_px": "big", "bounce": "no", "multi_window_click": "cycle",
                      "hover_previews": "yes"},
             "clock": {"date_format": 5},
-            "motion": {"animations": 1, "speed": "fast"},
+            "motion": {"animations": 1, "speed": "fast", "fps_ratio": "half"},
             "accent": {"color": "orange", "highlights": "yes"},
             "switcher": {"enabled": "yes", "in_fullscreen": 1},
             "apps": {"admin_windows": "yes"}

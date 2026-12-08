@@ -298,6 +298,24 @@ fn the_bounce_repeats_until_cancelled() {
 }
 
 #[test]
+fn a_hold_keeps_the_clock_until_cancelled_and_moves_nothing() {
+    let mut a = animator();
+    assert!(a.start(A, Anim::Hold));
+    assert_synced(&a);
+    for k in 0..100 {
+        assert!(a.on_frame(k * FRAME), "a hold never ends by itself");
+        assert_eq!(a.value(A), Some(0.0));
+    }
+    assert!(a.clock().running());
+    a.cancel(A);
+    assert!(!a.clock().running());
+    // With animations off nothing runs: no clock is held.
+    a.set_enabled(false);
+    assert!(!a.start(A, Anim::Hold));
+    assert!(!a.clock().running());
+}
+
+#[test]
 fn a_counted_bounce_ends_on_the_ground() {
     let mut a = animator();
     a.start(A, Anim::Bounce { hops: Some(2) });
