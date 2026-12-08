@@ -104,6 +104,8 @@ fn ids_round_trip_and_stay_apart() {
         Cmd::Quit,
         Cmd::About,
         Cmd::RevealTaskbar,
+        Cmd::WindowsSettings,
+        Cmd::TaskManager,
     ];
     all.extend(Page::ALL.map(Cmd::OpenSettings));
     all.extend((0..PRESETS.len()).map(Cmd::Preset));
@@ -153,6 +155,9 @@ fn the_dbb_menu_has_the_rows_of_the_plan_and_none_of_later_milestones() {
         [
             "About",
             "-",
+            "Windows Settings",
+            "Task Manager",
+            "-",
             "Appearance…",
             "Settings…",
             "Show Windows taskbar",
@@ -197,6 +202,9 @@ fn show_windows_taskbar_is_in_the_menu_with_a_guard_and_gone_without_one() {
         labels(&without),
         [
             "About",
+            "-",
+            "Windows Settings",
+            "Task Manager",
             "-",
             "Appearance…",
             "Settings…",
@@ -256,9 +264,14 @@ fn dbb_menu_picks() {
         Outcome::About,
         "the popover, not the settings window's About page"
     );
-    // About, Restart and Quit mean nothing in another menu.
+    assert_eq!(pick("Windows Settings"), Outcome::WindowsSettings);
+    assert_eq!(pick("Task Manager"), Outcome::TaskManager);
+    // About, Restart, Quit and the Windows launchers mean nothing in another menu.
     assert_eq!(resolve(Cmd::Quit.id(), &Ctx::DockEmpty, &s), Outcome::None);
     assert_eq!(resolve(Cmd::About.id(), &Ctx::DockEmpty, &s), Outcome::None);
+    for cmd in [Cmd::WindowsSettings, Cmd::TaskManager] {
+        assert_eq!(resolve(cmd.id(), &Ctx::DockEmpty, &s), Outcome::None);
+    }
 }
 
 #[test]

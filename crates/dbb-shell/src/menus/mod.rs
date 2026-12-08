@@ -1,7 +1,8 @@
 //! The four menus of `docs/visual-design.md` 3 as models, and what a picked row does (docs/shell-design.md 9, W14).
 //!
 //! ```text
-//! dbb menu         right click on the monogram       About, Appearance…, Settings…, Show Windows taskbar, Restart dbb, Quit dbb
+//! dbb menu         right click on the monogram       About, Windows Settings, Task Manager, Appearance…, Settings…,
+//!                                                    Show Windows taskbar, Restart dbb, Quit dbb
 //! app menu         click on the app name             header, New window, Minimise, Hide others, Close window, Quit app,
 //!                                                    Force quit
 //! dock icon menu   right click on a dock icon        windows, New window, Pin/Unpin, Show in Explorer, Close all, Quit,
@@ -152,6 +153,10 @@ enum Cmd {
     About,
     /// Ask the guard to show explorer's taskbar for a moment (3.6); only with a guard.
     RevealTaskbar,
+    /// Windows' Settings app (`ms-settings:`), not dbb's own settings window.
+    WindowsSettings,
+    /// `taskmgr.exe`.
+    TaskManager,
     App(AppCmd),
     /// The `i`-th row of the window list.
     Window(usize),
@@ -168,6 +173,8 @@ const ID_REVEAL: u32 = 0x134;
 const ID_REFRACTION: u32 = 0x135;
 const ID_HIDE_AUTO: u32 = 0x136;
 const ID_START_BUTTON: u32 = 0x137;
+const ID_WINDOWS_SETTINGS: u32 = 0x138;
+const ID_TASK_MANAGER: u32 = 0x139;
 const ID_APP: u32 = 0x140;
 const ID_WINDOW: u32 = 0x200;
 
@@ -187,6 +194,8 @@ impl Cmd {
             Cmd::Quit => ID_QUIT,
             Cmd::About => ID_ABOUT,
             Cmd::RevealTaskbar => ID_REVEAL,
+            Cmd::WindowsSettings => ID_WINDOWS_SETTINGS,
+            Cmd::TaskManager => ID_TASK_MANAGER,
             Cmd::App(c) => ID_APP + AppCmd::ALL.iter().position(|x| *x == c).unwrap_or(0) as u32,
             Cmd::Window(i) => ID_WINDOW + i as u32,
         }
@@ -218,6 +227,8 @@ impl Cmd {
                 ID_QUIT => Some(Cmd::Quit),
                 ID_ABOUT => Some(Cmd::About),
                 ID_REVEAL => Some(Cmd::RevealTaskbar),
+                ID_WINDOWS_SETTINGS => Some(Cmd::WindowsSettings),
+                ID_TASK_MANAGER => Some(Cmd::TaskManager),
                 _ => None,
             }
         }
@@ -261,6 +272,10 @@ fn clip(s: &str, max: usize) -> String {
 pub fn dbb_menu() -> MenuModel {
     grouped(vec![
         vec![row(Cmd::About, "About").with_glyph(Glyph::Info)],
+        vec![
+            row(Cmd::WindowsSettings, "Windows Settings").with_glyph(Glyph::Windows),
+            row(Cmd::TaskManager, "Task Manager").with_glyph(Glyph::Window),
+        ],
         vec![
             row(Cmd::OpenSettings(Page::Appearance), "Appearance…").with_glyph(Glyph::Sun),
             row(Cmd::OpenSettings(Page::General), "Settings…").with_glyph(Glyph::Gear),

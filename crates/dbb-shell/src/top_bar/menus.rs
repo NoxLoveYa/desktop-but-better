@@ -31,8 +31,8 @@ pub struct AppTarget {
     pub name: String,
 }
 
-/// Right click on the monogram: the dbb menu (About, Appearance…, Settings…, Restart dbb, Quit dbb). Opens on the app's
-/// next turn of the loop (`crate::menus`), which is also where the pick arrives; `owner` is that window.
+/// Right click on the monogram: the dbb menu (About, Windows Settings, Task Manager, Appearance…, Settings…, Show
+/// Windows taskbar, Restart dbb, Quit dbb). Opens on the app's next turn of the loop (`crate::menus`), which is also where the pick arrives; `owner` is that window.
 pub fn open_dbb_menu(anchor: Anchor, owner: isize) {
     log::debug!(
         "dbb menu requested under {:?} on {} (owner {owner:#x})",

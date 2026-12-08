@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use crate::actions::{self, Action, AppRef, Step};
+use crate::apps::launch::{allow_foreground, launch, Target};
 use crate::msgs;
 use crate::popover;
 
@@ -57,8 +58,17 @@ pub enum Outcome {
     Quit,
     /// `DBB_REVEAL_TASKBAR` through the guard link.
     RevealTaskbar,
+    /// Windows' Settings app: `ms-settings:` through the shell.
+    WindowsSettings,
+    /// `taskmgr.exe` through the shell (its manifest asks for elevation; Windows shows the prompt).
+    TaskManager,
     None,
 }
+
+/// What the shell opens for [`Outcome::WindowsSettings`].
+const WINDOWS_SETTINGS_URI: &str = "ms-settings:";
+/// What the shell opens for [`Outcome::TaskManager`] (found on the system folders' path).
+const TASK_MANAGER_EXE: &str = "taskmgr.exe";
 
 /// The effect of the row `id` of the menu `ctx` opened for, with the settings as they are now.
 pub fn resolve(id: u32, ctx: &Ctx, settings: &Settings) -> Outcome {
@@ -72,6 +82,8 @@ pub fn resolve(id: u32, ctx: &Ctx, settings: &Settings) -> Outcome {
         (Cmd::Restart, Ctx::Dbb) => Outcome::Restart,
         (Cmd::Quit, Ctx::Dbb) => Outcome::Quit,
         (Cmd::RevealTaskbar, Ctx::Dbb) => Outcome::RevealTaskbar,
+        (Cmd::WindowsSettings, Ctx::Dbb) => Outcome::WindowsSettings,
+        (Cmd::TaskManager, Ctx::Dbb) => Outcome::TaskManager,
         (Cmd::Preset(i), _) => Outcome::Edit(Edit::Appearance(PRESETS[i].0)),
         (Cmd::Scheme(i), _) => Outcome::Edit(Edit::Scheme(SCHEMES[i].0)),
         (Cmd::Magnification, _) => {
@@ -161,8 +173,22 @@ pub fn perform(outcome: Outcome) {
         Outcome::Restart => msgs::post_restart(),
         Outcome::Quit => msgs::post_quit(),
         Outcome::RevealTaskbar => msgs::post_reveal(),
+        Outcome::WindowsSettings => launch_windows(WINDOWS_SETTINGS_URI),
+        Outcome::TaskManager => launch_windows(TASK_MANAGER_EXE),
         Outcome::None => {}
     }
+}
+
+/// Opens `what` through the shell on the launch thread of the dock (never the UI thread), as the dock does for an app:
+/// the foreground is allowed first (the pick is the user's input), so the window comes to the front. A failure is one
+/// `warn` line.
+fn launch_windows(what: &'static str) {
+    allow_foreground();
+    launch(Target::from_path(what), move |result| {
+        if let Err(e) = result {
+            log::warn!("menu: cannot open {what}: {e}");
+        }
+    });
 }
 
 /// `dbb-settings.exe` in the folder of `current` (the running `dbb-shell.exe`).
