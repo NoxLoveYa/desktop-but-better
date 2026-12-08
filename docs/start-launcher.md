@@ -85,7 +85,11 @@ Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
   fake Ctrl of AltGr).
 - `repeat`: the key was **already down before this event**, read with `GetAsyncKeyState(vk) & 0x8000` before the event
   is processed (inside a low-level hook that is still the state before the event). It follows the physical key, so a
-  lost up costs nothing: the next press has `repeat == false` and is a fresh press in every state.
+  lost up costs nothing: the next press has `repeat == false` and is a fresh press in every state. A swallowed down
+  never reaches `GetAsyncKeyState`, so the hook overrides `repeat` for the key it swallowed last (Windows auto-repeats
+  only the key pressed last): a down of that key within 1100 ms (the longest keyboard delay and a margin) of its
+  previous down is a repeat, and each repeat refreshes the tick. The key's up, any other key's down and the end of the
+  launcher's turn (`give_back`) clear the rule, so a lost up costs the next press nothing once 1100 ms have passed.
 - `own`: injected with one of our tags. `time`: the event tick.
 - `wins_down: u8`: which Win keys were **physically down before this event**, read like `repeat`:
   `GetAsyncKeyState(VK_LWIN)` is bit 0 (value 1), `GetAsyncKeyState(VK_RWIN)` is bit 1 (value 2), each `& 0x8000`. The
@@ -1261,8 +1265,9 @@ pub struct View {
   pub fn Switcher::refresh_sticky(&mut self);                     // Sticky Keys changed: read it again (§2.4); SwitchState::refresh_sticky wraps it
   ```
   `switcher::hook` is `pub(crate)`. A key whose down the hook swallowed never reaches `GetAsyncKeyState`, so the thread
-  keeps the set of swallowed downs not yet released (`WinState`) and treats their auto-repeats as repeats: a held Ctrl+Esc
-  opens the panel once.
+  keeps the last swallowed down and its tick (`WinState`) and treats its auto-repeats as repeats (§2.2): a held Ctrl+Esc
+  opens the panel once. The procedure reads the switcher's flag on every event, so a machine that did not run while the
+  flag was off is reset when it turns on. A replay (`send_held`) over a fullscreen app is dropped and counted as lost.
 - **Check:** every existing switcher test passes unchanged; new: the gate truth table (switcher × launcher × fullscreen
   × `in_fullscreen` × locked); `is_own_key` covers the four tags; a lifecycle test with `hook: false` (start, flush
   message, stop: one `EV_ENDED`); the procedure's order through the pure `decide` layer; `top_bar::system` builds tagged

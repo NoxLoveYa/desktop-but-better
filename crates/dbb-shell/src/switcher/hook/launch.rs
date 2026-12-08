@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer}
 use super::cmd::encode;
 use super::decide::Part;
 use super::keyio::{read_physical, send_inputs};
-use super::replay::Held;
+use super::replay::{Batch, Held};
 use super::ui::{front_fullscreen, launcher_active, launcher_facts, COUNTERS, LAST_OPEN};
 use super::winstate::{Stepped, TimerAct, WinState};
 use super::{mouse, post_thread, MSG_ARM_MOUSE, MSG_DISARM_MOUSE, MSG_LOST};
@@ -123,10 +123,19 @@ pub(super) fn post_self(msg: u32, wparam: usize) {
     post_thread(unsafe { GetCurrentThreadId() }, msg, wparam);
 }
 
-/// Replays the held keys with one `SendInput` and counts what was lost (the loop logs it).
+/// What a replay is, with a fullscreen app (not) in front: the batch to send, and the events lost already. Over a
+/// fullscreen app nothing is injected (`docs/start-launcher.md` 2.7): the batch is dropped and its events are lost.
+fn plan_replay(held: Held, fullscreen: bool) -> (Option<Batch>, usize) {
+    match held.replay {
+        Some(batch) if fullscreen => (None, held.lost + batch.inputs().len()),
+        replay => (replay, held.lost),
+    }
+}
+
+/// Replays the held keys with one `SendInput` (not over a fullscreen app) and counts what was lost (the loop logs it).
 fn send_held(held: Held) {
-    let mut lost = held.lost;
-    if let Some(batch) = held.replay {
+    let (replay, mut lost) = plan_replay(held, front_fullscreen());
+    if let Some(batch) = replay {
         let sent = send_inputs(batch.inputs()) as usize;
         COUNTERS.replayed.fetch_add(sent as u32, Ordering::Relaxed);
         lost += batch.inputs().len().saturating_sub(sent);
@@ -190,12 +199,10 @@ pub(super) fn on_sync() {
 }
 
 /// The launcher gives the keyboard back (inactive, or the hook goes): the held keys are replayed, the timer and the
-/// scoped mouse hook go, the machine starts over. Over a fullscreen app the held keys are dropped, not replayed: nothing
-/// is injected into a game (`docs/start-launcher.md` 2.7).
+/// scoped mouse hook go, the machine starts over. Over a fullscreen app [`send_held`] drops the held keys: nothing is
+/// injected into a game (`docs/start-launcher.md` 2.7).
 pub(super) fn give_back() {
-    let replay = !front_fullscreen();
-    let held =
-        with_state(|s| s.give_back(LAST_OPEN.load(Ordering::Acquire), replay)).unwrap_or_default();
+    let held = with_state(|s| s.give_back(LAST_OPEN.load(Ordering::Acquire))).unwrap_or_default();
     kill_timer();
     mouse::remove();
     send_held(held);

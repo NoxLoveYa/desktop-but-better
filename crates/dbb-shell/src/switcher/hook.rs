@@ -262,6 +262,7 @@ fn run(gen: u64, opts: Options, shared: Arc<Shared>) {
     if opts.hook {
         boost_thread();
         MACHINE.set(Machine::new(LAST_SESSION.load(Ordering::Acquire)));
+        SWITCHER_SEEN.set(switcher_active());
         launch::reset();
     }
     HOOKS.with(|h| h.borrow_mut().enabled = opts.hook);
@@ -357,7 +358,7 @@ fn reset_switcher_machine() {
     MACHINE.set(m);
 }
 
-/// `MSG_SYNC` read the switcher's flag. A machine that did not run while the flag was off (the launcher alone held the
+/// The procedure and `MSG_SYNC` read the switcher's flag. A machine that did not run while the flag was off (the launcher alone held the
 /// hook) may still hold the session it had when the flag went off: it must not swallow keys for it once the flag is on.
 fn note_switcher_flag(on: bool) {
     if SWITCHER_SEEN.replace(on) != on && on {

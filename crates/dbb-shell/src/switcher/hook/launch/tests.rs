@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dbb_launcher::winkey::KeyIn;
+
 use super::super::{spawn, Notify, Options, EV_ENDED, EV_READY};
 use super::*;
 
@@ -119,6 +121,53 @@ fn lost_keys_are_logged_at_most_once_a_minute_and_none_are_forgotten() {
     );
     assert_eq!(log.note(5, t0 + Duration::from_secs(230)), Some(5));
     assert_eq!(log.note(1, t0 + Duration::from_secs(231)), None);
+}
+
+fn held_keys(count: usize, lost: usize) -> Held {
+    let key = KeyIn {
+        vk: 0x41,
+        scan: 0,
+        flags: 0,
+        up: false,
+        repeat: false,
+        own: false,
+        alt: false,
+        ctrl: false,
+        shift: false,
+        wins_down: 0,
+        time: 0,
+    };
+    Held {
+        replay: Some(Batch::of(&vec![key; count])),
+        lost,
+    }
+}
+
+#[test]
+fn a_replay_over_a_fullscreen_app_is_dropped_and_every_event_of_it_is_lost() {
+    let (replay, lost) = plan_replay(held_keys(3, 1), true);
+    assert!(replay.is_none(), "nothing is injected into a game");
+    assert_eq!(lost, 4, "the three of the batch and the one lost before");
+}
+
+#[test]
+fn a_replay_with_no_fullscreen_app_in_front_is_sent_whole() {
+    let (replay, lost) = plan_replay(held_keys(3, 1), false);
+    assert_eq!(replay.expect("a batch").inputs().len(), 3);
+    assert_eq!(lost, 1);
+}
+
+#[test]
+fn nothing_held_loses_nothing_over_a_fullscreen_app() {
+    let (replay, lost) = plan_replay(
+        Held {
+            replay: None,
+            lost: 2,
+        },
+        true,
+    );
+    assert!(replay.is_none());
+    assert_eq!(lost, 2);
 }
 
 #[test]

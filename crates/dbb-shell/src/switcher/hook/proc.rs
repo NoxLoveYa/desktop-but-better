@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KBDLLHOOKSTRUCT};
 use super::decide::run_in_order;
 use super::keyio::send_mask_key;
 use super::ui::{switcher_active, COUNTERS};
-use super::{launch, switcher_part, HC_ACTION};
+use super::{launch, note_switcher_flag, switcher_part, HC_ACTION};
 use crate::switcher::rules::is_own_key;
 
 pub(super) unsafe extern "system" fn ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -40,10 +40,13 @@ fn on_key(lparam: LPARAM) -> bool {
     let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
     let flags = kb.flags.0;
     COUNTERS.events.fetch_add(1, Ordering::Relaxed);
+    // The flag as this event sees it, so a flag that turned on between two syncs never meets a stale session.
+    let switcher_on = switcher_active();
+    note_switcher_flag(switcher_on);
     let out = run_in_order(
         is_own_key(flags, kb.dwExtraInfo),
         || launch::key_part(app, kb.vkCode, kb.scanCode, flags, kb.time),
-        switcher_active(),
+        switcher_on,
         || switcher_part(app, kb, flags),
     );
     if out.swallow {

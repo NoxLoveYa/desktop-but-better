@@ -258,6 +258,25 @@ fn a_session_left_in_the_switcher_machine_is_forgotten_when_its_flag_turns_on_ag
 }
 
 #[test]
+fn a_session_open_when_the_flag_is_read_again_is_not_reset() {
+    // Thread-local state: this test's thread starts with its own idle machine and an unseen flag.
+    note_switcher_flag(true);
+    let mut m = MACHINE.get();
+    let alt_tab = Key {
+        vk: 0x09,
+        alt: true,
+        now: 100,
+        ..Key::default()
+    };
+    assert!(m.step(alt_tab, UiState { acked: 0, ended: 0 }).swallow);
+    MACHINE.set(m);
+    // Every event of the procedure reads the flag: still on, the open session stays.
+    note_switcher_flag(true);
+    note_switcher_flag(true);
+    assert!(MACHINE.get().is_open());
+}
+
+#[test]
 fn the_default_options_install_the_hook_and_post_to_the_app() {
     let o = Options::default();
     assert!(o.hook);

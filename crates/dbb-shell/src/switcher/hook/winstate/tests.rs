@@ -76,7 +76,7 @@ fn a_launcher_that_was_never_active_is_skipped_and_one_that_was_runs_until_given
     assert!(!s.runs(false) && s.runs(true));
     s.key(down(0x41, 10), facts(0));
     assert!(s.engaged() && s.runs(false));
-    s.give_back(0, true);
+    s.give_back(0);
     assert!(!s.engaged() && !s.runs(false));
 }
 
@@ -282,12 +282,50 @@ fn giving_the_keyboard_back_forgets_the_swallowed_keys() {
         ..down(ESC, time)
     };
     s.key(ctrl_esc(100), facts(0));
-    s.give_back(1, true);
+    s.give_back(1);
     let st = s.key(ctrl_esc(300), facts(1));
     assert!(
         st.verdict.post.is_some(),
         "a lost up must not turn a new press into a repeat"
     );
+}
+
+#[test]
+fn a_lost_esc_up_costs_no_later_press_once_the_repeat_window_has_passed() {
+    let mut s = WinState::new(0);
+    let ctrl_esc = |time| KeyIn {
+        ctrl: true,
+        ..down(ESC, time)
+    };
+    let first = s.key(ctrl_esc(100), facts(0));
+    assert!(first.verdict.post.is_some());
+    s.posted(true);
+    // The Esc up never arrives (the machine is `EscHeld`). A repeat inside the window still is one...
+    let again = s.key(ctrl_esc(530), facts(1));
+    assert!(again.verdict.swallow && again.verdict.post.is_none());
+    // ...a press more than 1100 ms after the last down is a fresh press.
+    let fresh = s.key(ctrl_esc(530 + REPEAT_WINDOW_MS + 1), facts(1));
+    assert!(fresh.verdict.post.is_some(), "a new press toggles");
+}
+
+#[test]
+fn a_repeat_refreshes_the_window_and_another_keys_down_ends_it() {
+    let mut s = WinState::new(0);
+    let ctrl_esc = |time| KeyIn {
+        ctrl: true,
+        ..down(ESC, time)
+    };
+    s.key(ctrl_esc(100), facts(0));
+    s.posted(true);
+    // Repeats each inside the window keep it alive past 1100 ms from the first down.
+    for time in [900, 1700, 2500] {
+        let again = s.key(ctrl_esc(time), facts(1));
+        assert!(again.verdict.post.is_none(), "{time}: still a repeat");
+    }
+    // Another key's down (a Shift that passes) ends the repeat run: Esc after it is a new press.
+    s.key(down(0xA0, 2600), facts(1));
+    let fresh = s.key(ctrl_esc(2700), facts(1));
+    assert!(fresh.verdict.post.is_some());
 }
 
 #[test]
@@ -324,7 +362,7 @@ fn giving_the_keyboard_back_replays_what_is_held_and_starts_over() {
     open_panel(&mut s);
     s.set_timer(true);
     s.key(down(0x41, 200), facts(1));
-    let held = s.give_back(1, true);
+    let held = s.give_back(1);
     assert_eq!(vks(&held), [(0x41, false)]);
     assert!(!s.is_opening() && !s.engaged());
     assert_eq!(
@@ -345,18 +383,6 @@ fn giving_the_keyboard_back_replays_what_is_held_and_starts_over() {
 }
 
 #[test]
-fn a_fullscreen_app_in_front_drops_the_held_keys_instead_of_replaying_them() {
-    let mut s = WinState::new(0);
-    open_panel(&mut s);
-    s.key(down(0x41, 200), facts(1));
-    s.key(down(0x42, 210), facts(1));
-    let held = s.give_back(1, false);
-    assert!(held.replay.is_none(), "nothing is injected into a game");
-    assert_eq!(held.lost, 2, "the two are counted");
-    assert!(!s.is_opening() && !s.engaged());
-}
-
-#[test]
 fn the_mouse_hook_is_wanted_only_for_a_hold_that_asked_for_it_and_is_not_over() {
     let mut s = WinState::new(0);
     assert!(!s.mouse_wanted());
@@ -374,7 +400,7 @@ fn the_mouse_hook_is_wanted_only_for_a_hold_that_asked_for_it_and_is_not_over() 
     assert!(!s.mouse_wanted());
     // Giving the keyboard back clears it.
     s.key(down(LWIN, 600), facts(1));
-    s.give_back(1, true);
+    s.give_back(1);
     assert!(!s.mouse_wanted());
 }
 
