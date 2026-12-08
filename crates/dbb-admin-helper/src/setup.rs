@@ -3,8 +3,9 @@
 //! The helper runs elevated through a Task Scheduler task that runs a copy in `%ProgramFiles%\desktop-but-better\`, a folder
 //! only administrators can write: a task that ran a file the user can write would give every program of the user silent
 //! admin rights. [`request`] (unelevated, from the settings window or dbb-shell's automatic update) starts the helper's own
-//! `--install` or `--uninstall` through one UAC prompt, one at a time on the machine; [`elevated`] is what that elevated run
-//! does. [`status`] says whether the copy exists, is registered and is the one that ships next to the settings window;
+//! `--install` or `--uninstall` through one UAC prompt, one at a time on the machine; [`claim`] is the same in two steps, so
+//! the caller can look again once it holds the claim. [`elevated`] is what that elevated run does, behind a lock of its own
+//! ([`lock`]) so two approved runs never overlap. [`status`] says whether the copy exists, is registered and is the one that ships next to the settings window;
 //! [`inspect`] gives the facts behind it.
 
 use std::path::{Path, PathBuf};
@@ -25,12 +26,13 @@ use crate::{
 
 mod acl;
 mod elevated;
+mod lock;
 mod request;
 mod source;
 mod xml;
 
 pub use elevated::{install, uninstall};
-pub use request::{request, RequestError};
+pub use request::{claim, request, Claim, RequestError};
 pub use xml::task_xml;
 
 fn known_folder_program_files() -> Option<PathBuf> {

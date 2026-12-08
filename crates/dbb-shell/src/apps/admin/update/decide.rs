@@ -15,11 +15,12 @@ pub struct Facts {
     pub client_matches: Option<bool>,
     /// The Hello handshake did not say the helper speaks another protocol version.
     pub protocol_current: bool,
-    /// The SHA-256 of the helper file next to the shell (`None`: it cannot be read, so there is nothing to install).
+    /// The SHA-256 of the helper file next to the shell, read only when there is a [`reason`] (`None`: not read, or it
+    /// cannot be read, so there is nothing to install).
     pub shipped: Option<Hash>,
-    /// The hash of the helper file the user already turned down (a cancelled prompt or a failed run).
+    /// The hash of the helper file the user already turned down (a cancelled prompt or a failed run); read with `shipped`.
     pub declined: Option<Hash>,
-    /// A fullscreen app is in front on some monitor.
+    /// A fullscreen app is in front on some monitor, or no verdict was made yet.
     pub fullscreen: bool,
 }
 
@@ -32,7 +33,8 @@ pub enum Reason {
     OutOfDate,
     /// The registration names another `dbb-shell.exe`: the helper would refuse this one.
     OtherClient,
-    /// The helper speaks another protocol version.
+    /// The helper speaks another protocol version and is not known to be the shipped file (a backstop to
+    /// [`Reason::OutOfDate`], which catches the same helper by its bytes).
     OtherProtocol,
 }
 
@@ -69,11 +71,20 @@ pub fn reason(f: &Facts) -> Option<Reason> {
         Some(Reason::OutOfDate)
     } else if f.client_matches == Some(false) {
         Some(Reason::OtherClient)
-    } else if !f.protocol_current {
+    } else if !f.protocol_current && f.bytes_equal != Some(true) {
+        // Not when the installed copy already is the shipped file: installing the same bytes again cannot change what it
+        // says, and the prompt would come back at every start (see [`shipped_is_stale`]).
         Some(Reason::OtherProtocol)
     } else {
         None
     }
+}
+
+/// The helper is the shipped file, byte for byte, and still speaks another protocol than this program: the file next to
+/// the shell is itself out of date (a partial rebuild), and no reinstall can help. No reason, so no prompt; the caller says
+/// so in the log, once.
+pub fn shipped_is_stale(f: &Facts) -> bool {
+    !f.protocol_current && reason(f).is_none()
 }
 
 /// The decision: nothing, skip (turned down for this helper file), wait (fullscreen) or prompt.

@@ -152,6 +152,8 @@ fn run(rx: Receiver<Msg>) {
     let mut failed_at: Option<Instant> = None;
     while let Ok(msg) = rx.recv() {
         match msg {
+            // Off by now: a `Start` queued before a `sync(false)` (the automatic update's reconnect) starts nothing.
+            Msg::Start { .. } if !enabled() => {}
             Msg::Start { force } => {
                 let since = failed_at.map(|t| t.elapsed().as_millis() as u64);
                 if let Some(c) = &conn {

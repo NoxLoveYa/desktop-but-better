@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{
-    acl, install_dir, registration_path,
+    acl, install_dir, lock, registration_path,
     source::{open_running_image, Source},
     system_dir, task_xml,
 };
@@ -145,6 +145,10 @@ pub fn install(sid: &str) -> i32 {
     if winproc::current_user_sid().as_deref() != Some(sid) {
         return exit::OTHER_USER;
     }
+    // One elevated setup or removal at a time: before anything is read or touched, held until this function returns.
+    let Some(_one_at_a_time) = lock::acquire() else {
+        return exit::BUSY;
+    };
     let Some(dir) = install_dir() else {
         return exit::COPY_FAILED;
     };
@@ -193,6 +197,9 @@ pub fn uninstall() -> i32 {
     if !winproc::is_elevated() {
         return exit::NOT_ELEVATED;
     }
+    let Some(_one_at_a_time) = lock::acquire() else {
+        return exit::BUSY;
+    };
     let Some(dir) = install_dir() else {
         return exit::REMOVE_FAILED;
     };

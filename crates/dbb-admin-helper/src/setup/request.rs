@@ -30,7 +30,8 @@ use crate::{
 /// Why a request did not end well.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestError {
-    /// Another request (from this program or the other one) is running: nothing was started.
+    /// Another request (from this program or the other one) is in its prompt, or an elevated run of an earlier one is still
+    /// going: nothing was changed.
     Busy,
     /// The UAC prompt was dismissed.
     Cancelled,
@@ -41,20 +42,30 @@ pub enum RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Busy => f.write_str("Another request for the admin helper is running."),
+            Self::Busy => f.write_str(
+                "dbb is already showing an administrator prompt for the admin helper, or its setup is still running.",
+            ),
             Self::Cancelled => f.write_str("The administrator prompt was cancelled."),
             Self::Failed(text) => f.write_str(text),
         }
     }
 }
 
-/// Claims the one request: a mutex in the session's namespace that exists as long as a request runs (an existing one is
-/// somebody's running request; a process that ends takes its handle with it, so no request can leave it behind).
-fn claim() -> Result<Handle, RequestError> {
+/// The one request of this session, held: nothing else of this user's session starts a prompt while it lives.
+#[derive(Debug)]
+pub struct Claim {
+    _held: Handle,
+}
+
+/// Claims the one request: a mutex in the session's namespace that exists as long as the claim does (an existing one is
+/// somebody's request in the prompt; a process that ends takes its handle with it, so a claim cannot outlive its program.
+/// The elevated run it started can, which is why that run takes a lock of its own, [`super::lock`]). A program of the same
+/// session can hold the mutex and so block every request: denial only.
+pub fn claim() -> Result<Claim, RequestError> {
     claim_named(w!("Local\\desktop-but-better.admin-helper-request"))
 }
 
-fn claim_named(name: PCWSTR) -> Result<Handle, RequestError> {
+fn claim_named(name: PCWSTR) -> Result<Claim, RequestError> {
     // SAFETY: plain calls; `GetLastError` is read right after the create, on the same thread.
     unsafe {
         let mutex = CreateMutexW(None, false, name)
@@ -63,14 +74,25 @@ fn claim_named(name: PCWSTR) -> Result<Handle, RequestError> {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Err(RequestError::Busy);
         }
-        Ok(mutex)
+        Ok(Claim { _held: mutex })
     }
 }
 
 /// Runs `helper --install --sid <this user>` (`on`) or `helper --uninstall` elevated and waits. `helper` is the
 /// `dbb-admin-helper.exe` that ships next to the running program. `Ok` when the run exited 0.
 pub fn request(helper: &Path, on: bool) -> Result<(), RequestError> {
-    let _one_at_a_time = claim()?;
+    claim()?.request(helper, on)
+}
+
+impl Claim {
+    /// [`request`] while holding the claim: the caller looks at what it needs between [`claim`] and this, and drops the
+    /// claim to start nothing.
+    pub fn request(self, helper: &Path, on: bool) -> Result<(), RequestError> {
+        run_elevated(helper, on)
+    }
+}
+
+fn run_elevated(helper: &Path, on: bool) -> Result<(), RequestError> {
     let args = if on {
         let sid = winproc::current_user_sid()
             .ok_or_else(|| RequestError::Failed("could not read your user".into()))?;
@@ -118,6 +140,8 @@ pub fn request(helper: &Path, on: bool) -> Result<(), RequestError> {
         .map_err(|e| RequestError::Failed(format!("Could not read the helper's result: {e}")))?;
     match code as i32 {
         exit::OK => Ok(()),
+        // Another elevated run (one a restarted dbb-shell lost track of) held the setup lock: nothing was changed.
+        exit::BUSY => Err(RequestError::Busy),
         other => Err(RequestError::Failed(message_for_exit(other, on))),
     }
 }

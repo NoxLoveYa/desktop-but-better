@@ -49,8 +49,10 @@ fn each_of_the_four_causes_asks_for_the_prompt() {
             Reason::OtherClient,
         ),
         (
+            // The installed copy cannot be compared, so nothing says it is the shipped file.
             Facts {
                 protocol_current: false,
+                bytes_equal: None,
                 ..current()
             },
             Reason::OtherProtocol,
@@ -59,6 +61,41 @@ fn each_of_the_four_causes_asks_for_the_prompt() {
     for (facts, why) in cases {
         assert_eq!(decide(&facts), Decision::Prompt(why), "{why:?}");
     }
+}
+
+#[test]
+fn another_protocol_from_the_shipped_file_itself_is_no_reason_to_reinstall() {
+    // The installed copy equals the file next to the shell and still speaks another protocol: the same bytes again would
+    // change nothing, and asking would repeat at every start.
+    let f = Facts {
+        protocol_current: false,
+        ..current()
+    };
+    assert_eq!(reason(&f), None);
+    assert_eq!(decide(&f), Decision::Nothing);
+    assert!(shipped_is_stale(&f), "the log says the shipped file is old");
+    // A fullscreen app or an earlier refusal changes nothing about that.
+    let game = Facts {
+        fullscreen: true,
+        declined: Some(H1),
+        ..f
+    };
+    assert_eq!(decide(&game), Decision::Nothing);
+    // A copy that differs is reinstalled, and a registration for another client too: both can fix the protocol.
+    for other in [
+        Facts {
+            bytes_equal: Some(false),
+            ..f
+        },
+        Facts {
+            client_matches: Some(false),
+            ..f
+        },
+    ] {
+        assert!(matches!(decide(&other), Decision::Prompt(_)));
+        assert!(!shipped_is_stale(&other));
+    }
+    assert!(!shipped_is_stale(&current()));
 }
 
 #[test]

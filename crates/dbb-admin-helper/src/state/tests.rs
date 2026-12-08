@@ -37,6 +37,7 @@ fn every_exit_code_has_a_sentence_and_success_none() {
         exit::REMOVE_FAILED,
         exit::UNSAFE_FOLDER,
         exit::SOURCE_CHANGED,
+        exit::BUSY,
         99,
     ] {
         assert!(!message_for_exit(code, true).is_empty(), "{code}");

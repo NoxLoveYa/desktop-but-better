@@ -32,5 +32,7 @@ fn the_errors_read_as_sentences_for_the_window() {
         "The administrator prompt was cancelled."
     );
     assert_eq!(RequestError::Failed("x".into()).to_string(), "x");
-    assert!(RequestError::Busy.to_string().contains("running"));
+    assert!(RequestError::Busy
+        .to_string()
+        .contains("already showing an administrator prompt"));
 }
