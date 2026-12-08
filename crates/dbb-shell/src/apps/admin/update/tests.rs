@@ -33,6 +33,45 @@ fn the_wait_ends_at_a_verdict_of_no_fullscreen_app() {
     wait_for_no_fullscreen();
 }
 
+#[test]
+fn the_end_of_the_install_clears_skips_or_records() {
+    use Reason::{NotInstalled, OtherProtocol, OutOfDate};
+    let ok = Ok(());
+    // Installed: clears, also when the protocol cause is fixed (the new helper is ready).
+    assert_eq!(outcome(&ok, OutOfDate, HelperState::Ready), Outcome::Clear);
+    assert_eq!(
+        outcome(&ok, OtherProtocol, HelperState::Ready),
+        Outcome::Clear
+    );
+    // Installed for another cause: a helper out of date is not this install's doing, nothing is recorded.
+    assert_eq!(
+        outcome(&ok, NotInstalled, HelperState::OutOfDate),
+        Outcome::Clear
+    );
+    // The protocol cause still out of date after the reconnect: recorded, or it would prompt at every start.
+    assert!(matches!(
+        outcome(&ok, OtherProtocol, HelperState::OutOfDate),
+        Outcome::Decline(_)
+    ));
+    // Cancelled, failed, setup lock held by another program or run: recorded, with the window's sentence.
+    for e in [
+        RequestError::Cancelled,
+        RequestError::Failed("x".into()),
+        RequestError::SetupBusy,
+    ] {
+        assert_eq!(
+            outcome(&Err(e.clone()), OutOfDate, HelperState::Off),
+            Outcome::Decline(e.to_string()),
+            "{e:?}"
+        );
+    }
+    // Another request's prompt: nothing started, nothing recorded.
+    assert_eq!(
+        outcome(&Err(RequestError::Busy), OutOfDate, HelperState::Off),
+        Outcome::Skip
+    );
+}
+
 fn found(registered_for: Option<&str>, installed: bool, same: Option<bool>) -> Found {
     Found {
         registration: registered_for.map(|client| Registration {

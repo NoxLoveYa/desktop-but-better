@@ -224,28 +224,54 @@ fn claim_and_install(shipped: &Path) -> bool {
     true
 }
 
-/// The elevated install, the same one the settings toggle starts, and what follows from its end. A cancel and any failure
-/// (before or after the approval) are recorded as turned down for this helper file.
+/// What the end of the elevated install leads to.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Installed and the helper is as it should be: forget an earlier refusal.
+    Clear,
+    /// Another request holds the claim: nothing was started, nothing is recorded.
+    Skip,
+    /// Turned down for this helper file: record it with this reason, ask again only for another file.
+    Decline(String),
+}
+
+/// What follows from the result of the elevated install. A cancel, a failure (before or after the approval), a setup lock
+/// another program holds ([`RequestError::SetupBusy`]: a squatted name would prompt at every start) and a helper that still
+/// speaks another protocol after a reinstall for that cause (`after`: the state once the new helper was connected) are
+/// recorded; only the plain [`RequestError::Busy`] is not. Pure.
+fn outcome(result: &Result<(), RequestError>, reason: Reason, after: HelperState) -> Outcome {
+    match result {
+        Ok(()) if reason == Reason::OtherProtocol && after == HelperState::OutOfDate => {
+            Outcome::Decline("the helper still speaks another protocol after the reinstall".into())
+        }
+        Ok(()) => Outcome::Clear,
+        Err(RequestError::Busy) => Outcome::Skip,
+        Err(e) => Outcome::Decline(e.to_string()),
+    }
+}
+
+/// The elevated install, the same one the settings toggle starts, and what follows from its end ([`outcome`]).
 fn install(claim: Claim, shipped: &Path, reason: Reason, hash: Hash) {
     log::info!(
         "admin helper update: needed ({}); showing the administrator prompt",
         reason.label()
     );
-    match claim.request(shipped, true) {
-        Ok(()) => {
-            log::info!("admin helper update: installed; connecting to the new helper");
-            declined::clear();
-            worker::reconnect();
-        }
-        Err(RequestError::Busy) => log::info!(
-            "admin helper update: another setup of the helper is running (the settings window, or a run an earlier dbb-shell started); skipped this run"
+    let result = claim.request(shipped, true);
+    let mut after = state::state();
+    if result.is_ok() {
+        log::info!("admin helper update: installed; connecting to the new helper");
+        worker::reconnect();
+        // The protocol cause reads the handshake of the new helper.
+        after = state::wait_while_starting(HANDSHAKE_WAIT);
+    }
+    match outcome(&result, reason, after) {
+        Outcome::Clear => declined::clear(),
+        Outcome::Skip => log::info!(
+            "admin helper update: another request for the helper is in its prompt; skipped this run"
         ),
-        Err(e) => {
-            log::info!("admin helper update: declined ({e}); not asking again for this version");
-            declined::save(&Declined {
-                hash,
-                reason: e.to_string(),
-            });
+        Outcome::Decline(why) => {
+            log::info!("admin helper update: declined ({why}); not asking again for this version");
+            declined::save(&Declined { hash, reason: why });
         }
     }
 }

@@ -35,4 +35,31 @@ fn the_errors_read_as_sentences_for_the_window() {
     assert!(RequestError::Busy
         .to_string()
         .contains("already showing an administrator prompt"));
+    let locked = RequestError::SetupBusy.to_string();
+    assert!(
+        locked.contains("locked by another program or another run")
+            && !locked.contains("still running"),
+        "{locked}"
+    );
+}
+
+#[test]
+fn the_exit_code_of_the_elevated_run_becomes_the_error() {
+    assert_eq!(result_of_exit(exit::OK, true), Ok(()));
+    // 11: the setup lock was not taken. Not the plain `Busy` of the unelevated claim: the update records the two apart.
+    assert_eq!(
+        result_of_exit(exit::BUSY, true),
+        Err(RequestError::SetupBusy)
+    );
+    assert_eq!(
+        result_of_exit(exit::BUSY, false),
+        Err(RequestError::SetupBusy)
+    );
+    assert_eq!(
+        result_of_exit(exit::BUSY + 100, true),
+        Err(RequestError::Failed(message_for_exit(
+            exit::BUSY + 100,
+            true
+        )))
+    );
 }

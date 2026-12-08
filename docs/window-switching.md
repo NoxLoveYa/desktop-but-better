@@ -464,10 +464,14 @@ elevated run:
 - first takes a machine-wide mutex, `Global\desktop-but-better.admin-helper-setup` (`setup::lock`), before it reads or
   touches anything, and waits for it at most 30 s; `--install` and `--uninstall` both take it and hold it until they end. When
   another run holds it all that time (or the mutex cannot be opened), the run ends with **exit code 11** (`exit::BUSY`),
-  changes nothing, and the unelevated side reads it as `RequestError::Busy`. The unelevated request mutex below dies with
+  changes nothing, and the unelevated side reads it as `RequestError::SetupBusy` (not the plain `Busy` of the request
+  mutex below). The unelevated request mutex below dies with
   the program that holds it: a dbb-shell that restarts during an open prompt could start a second prompt while the first
   elevated run goes on, and two approved runs would delete and rename the same files; the lock makes the second one wait.
-  A program of the user can create that name first and so make every run end with 11 (denial only, accepted);
+  Any local account can create that name first, with no privilege: a `Global\` mutex made at medium integrity gets the DACL
+  `D:(A;;0x1f0001;;;SY)(A;;0x120001;;;<logon SID>)(A;;0x1f0001;;;<user>)`, with no Administrators entry. The same user's
+  elevated run opens it and waits 30 s; another account's run (any session) fails at `CreateMutexW` with access denied and
+  ends with 11 at once. Denial only, accepted; no private namespace, the elevated code stays minimal;
 - copies the helper into `%ProgramFiles%\desktop-but-better\` (the folder keeps its inherited permissions: administrators
   write, users do not), because a task that ran a file the user can write would give every program of the user silent
   admin rights. What is copied is **the running file itself, not a path**: the elevated run starts from the folder of
@@ -525,10 +529,12 @@ waited for without a time limit, and the toggle stays busy until it ends, so a s
 still running; it starts in the system folder. One named mutex (`Local\desktop-but-better.admin-helper-request`) is held for
 the length of every request (`setup::request`, in `dbb-admin-helper`, which both programs call), so the settings window and
 dbb-shell never run two elevated installs together; the one that comes second gets `RequestError::Busy` and starts nothing.
+(The setup lock above is a different one: an elevated run that cannot take it is `RequestError::SetupBusy`.)
 `setup::claim` takes the mutex and `Claim::request` runs the elevated install while holding it (`setup::request` is both),
 so a caller can look at its own state between the two. Busy says why: "dbb is already showing an administrator prompt for the
-admin helper, or its setup is still running." A process of the same session can hold this mutex and so block both the
-automatic update and the toggle (denial only, accepted).
+admin helper." `SetupBusy` says: "The admin helper's setup is locked by another program or another run; try again later."
+A process of the same session can hold the request mutex and so block both the automatic update and the toggle (denial only,
+accepted).
 
 **Automatic update** (owner decision 2026-12-08; `apps::admin::update` in dbb-shell). With `apps.admin_windows` on, dbb-shell
 reinstalls an outdated helper by itself, at its own start, with no toggle needed. It needs a reinstall when any of these holds
@@ -566,9 +572,14 @@ switched off does nothing).
   `%LOCALAPPDATA%\desktop-but-better\admin-helper-declined.txt` (not in `settings.json`): `helper=<64 hex digits, the SHA-256 of
   the helper file next to dbb-shell.exe>` and `reason=<one line, at most 200 characters>`. While that hash equals the shipped
   file's, the shell does not ask again; the next version has another hash and asks once. A missing, oversized or corrupt file
-  counts as "nothing was turned down". A success deletes the file. A request that finds another one running (the settings
-  window's, or an elevated run that exited with 11) is skipped and not recorded. The settings window keeps saying "out of date" and its toggle (off, on) still works as
-  the manual path.
+  counts as "nothing was turned down". A success deletes the file. A request that finds another one in its prompt
+  (`RequestError::Busy`, the settings window's) is skipped and not recorded. An elevated run that exited with 11 (the setup
+  lock, `RequestError::SetupBusy`: another run, or another account that holds the name) **is** recorded, or a squatted name
+  would prompt at every start. So is the protocol cause when the helper is still `OutOfDate` after the reinstall and the
+  reconnect (the update waits for the handshake of the new helper, at most 15 s). The settings window keeps saying "out of
+  date" and its toggle (off, on) still works as the manual path. Two different dbb copies run in turn (other paths) prompt at
+  each switch, through the client cause (`client=` names the other `dbb-shell.exe`); the record holds the helper file's hash,
+  which is the same for both, so it does not stop that, and the cause is accepted.
 - *Log.* One `info` line per decision, from `dbb-admin-update`: `needed (<reason>); showing the administrator prompt`,
   `... a fullscreen app is in front: waiting until it leaves`, `... turned down for this version already: not asking again`,
   `installed; connecting to the new helper`, `declined (<why>); not asking again for this version`, and the `warn` that the

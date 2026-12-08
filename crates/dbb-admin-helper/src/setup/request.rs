@@ -30,9 +30,12 @@ use crate::{
 /// Why a request did not end well.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestError {
-    /// Another request (from this program or the other one) is in its prompt, or an elevated run of an earlier one is still
-    /// going: nothing was changed.
+    /// Another request (from this program or the other one) is in its prompt: nothing was started.
     Busy,
+    /// The elevated run ended with [`exit::BUSY`]: it could not take the machine-wide setup lock ([`super::lock`]), because
+    /// another run held it for 30 s or because another account holds the name (the open is refused at once). Nothing was
+    /// changed.
+    SetupBusy,
     /// The UAC prompt was dismissed.
     Cancelled,
     /// Anything else, in a sentence for the user.
@@ -43,7 +46,10 @@ impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => f.write_str(
-                "dbb is already showing an administrator prompt for the admin helper, or its setup is still running.",
+                "dbb is already showing an administrator prompt for the admin helper.",
+            ),
+            Self::SetupBusy => f.write_str(
+                "The admin helper's setup is locked by another program or another run; try again later.",
             ),
             Self::Cancelled => f.write_str("The administrator prompt was cancelled."),
             Self::Failed(text) => f.write_str(text),
@@ -138,10 +144,15 @@ fn run_elevated(helper: &Path, on: bool) -> Result<(), RequestError> {
     // SAFETY: `code` is a live local.
     unsafe { GetExitCodeProcess(process.raw(), &mut code) }
         .map_err(|e| RequestError::Failed(format!("Could not read the helper's result: {e}")))?;
-    match code as i32 {
+    result_of_exit(code as i32, on)
+}
+
+/// What the exit code of the elevated run means.
+fn result_of_exit(code: i32, on: bool) -> Result<(), RequestError> {
+    match code {
         exit::OK => Ok(()),
-        // Another elevated run (one a restarted dbb-shell lost track of) held the setup lock: nothing was changed.
-        exit::BUSY => Err(RequestError::Busy),
+        // The setup lock was not ours (another run, or another account holds the name): nothing was changed.
+        exit::BUSY => Err(RequestError::SetupBusy),
         other => Err(RequestError::Failed(message_for_exit(other, on))),
     }
 }
