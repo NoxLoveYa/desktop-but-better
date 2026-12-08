@@ -70,7 +70,7 @@ fn json_round_trip() {
     u.record("w\"q\\é\n", "set:ms-settings:network", 102);
     let text = u.to_json();
     assert!(text.starts_with("{\"version\":1,\"items\":{"));
-    let back = Usage::from_json(&text);
+    let back = Usage::from_json(&text).unwrap();
     assert_eq!(back.learned("note"), Some("app:notepad"));
     assert_eq!(back.learned("w\"q\\é\n"), Some("set:ms-settings:network"));
     assert!((back.weight("app:notepad", 101) - u.weight("app:notepad", 101)).abs() < 1e-3);
@@ -79,13 +79,14 @@ fn json_round_trip() {
 
 #[test]
 fn documented_shape_is_read() {
-    let u = Usage::from_json(r#"{"version":1,"items":{"app:a":[2.5,40]},"picks":{"a":"app:a"}}"#);
+    let u = Usage::from_json(r#"{"version":1,"items":{"app:a":[2.5,40]},"picks":{"a":"app:a"}}"#)
+        .unwrap();
     assert!((u.weight("app:a", 40) - 2.5).abs() < 1e-9);
     assert_eq!(u.learned("a"), Some("app:a"));
 }
 
 #[test]
-fn bad_files_give_an_empty_history() {
+fn damaged_files_give_none() {
     for bad in [
         "",
         "not json",
@@ -99,7 +100,7 @@ fn bad_files_give_an_empty_history() {
         "{\"version\":1,\"items\":{\"a\":\"\\ud800\"}}",
         "\u{feff}{\"version\":1}",
     ] {
-        assert!(Usage::from_json(bad).is_empty(), "{bad:?}");
+        assert_eq!(Usage::from_json(bad), None, "{bad:?}");
     }
 }
 
@@ -107,7 +108,8 @@ fn bad_files_give_an_empty_history() {
 fn entries_of_the_wrong_shape_are_skipped() {
     let u = Usage::from_json(
         r#"{"version":1,"items":{"a":[1],"b":[-1,3],"c":["x",1],"d":[1,2],"e":[1,-5],"f":[1,1,1]},"picks":{"q":5,"":"k","r":"d"}}"#,
-    );
+    )
+    .unwrap();
     assert_eq!(u.weight("a", 0), 0.0);
     assert_eq!(u.weight("b", 3), 0.0);
     assert!(u.weight("d", 2) > 0.9);
@@ -125,14 +127,15 @@ fn hostile_nesting_is_refused_without_a_crash() {
         "[".repeat(5000),
         "]".repeat(5000)
     );
-    assert!(Usage::from_json(&deep).is_empty());
+    assert_eq!(Usage::from_json(&deep), None);
 }
 
 #[test]
 fn unicode_escapes_in_the_file_are_read() {
     let u = Usage::from_json(
         "{\"version\":1,\"items\":{},\"picks\":{\"\\u00e9\\ud83d\\ude00\":\"k\"}}",
-    );
+    )
+    .unwrap();
     assert_eq!(u.learned("é😀"), Some("k"));
 }
 
@@ -153,7 +156,7 @@ fn items_are_capped_at_500_dropping_the_least_recent() {
         "{{\"version\":1,\"items\":{{{}}},\"picks\":{{}}}}",
         items.join(",")
     );
-    let loaded = Usage::from_json(&text);
+    let loaded = Usage::from_json(&text).unwrap();
     assert_eq!(loaded.items.len(), MAX_ITEMS);
     assert!(loaded.weight("k599", 599) > 0.0 && loaded.weight("k099", 599) == 0.0);
 }
@@ -180,10 +183,42 @@ fn picks_are_capped_at_300_dropping_the_least_recent() {
         "{{\"version\":1,\"items\":{{}},\"picks\":{{{}}}}}",
         picks.join(",")
     );
-    let loaded = Usage::from_json(&text);
+    let loaded = Usage::from_json(&text).unwrap();
     assert_eq!(loaded.picks.len(), MAX_PICKS);
     assert_eq!(loaded.learned("q99"), None);
     assert_eq!(loaded.learned("q100"), Some("k"));
+}
+
+#[test]
+fn a_file_with_no_picks_or_items_is_still_a_history() {
+    assert_eq!(Usage::from_json(r#"{"version":1}"#), Some(Usage::default()));
+}
+
+#[test]
+fn a_huge_file_loads_in_linear_time() {
+    let items: Vec<String> = (0..20_000)
+        .map(|i| format!("\"app:{i}\":[1.5,{}]", i % 400))
+        .collect();
+    let picks: Vec<String> = (0..20_000)
+        .map(|i| format!("\"q{i}\":\"app:{i}\""))
+        .collect();
+    let text = format!(
+        "{{\"version\":1,\"items\":{{{}}},\"picks\":{{{}}}}}",
+        items.join(","),
+        picks.join(",")
+    );
+    let start = std::time::Instant::now();
+    let loaded = Usage::from_json(&text).unwrap();
+    let ms = start.elapsed().as_millis();
+    assert!(ms < 1000, "loading took {ms} ms");
+    assert_eq!(loaded.items.len(), MAX_ITEMS);
+    assert_eq!(loaded.picks.len(), MAX_PICKS);
+    assert_eq!(loaded.learned("q19999"), Some("app:19999"));
+    assert_eq!(loaded.learned("q19699"), None);
+    assert_eq!(loaded.learned("q19700"), Some("app:19700"));
+    // The 500 newest items stay: days 390 to 399 hold 50 each; the items of day 0 are gone.
+    assert!(loaded.weight("app:399", 399) > 0.0);
+    assert_eq!(loaded.weight("app:0", 399), 0.0);
 }
 
 #[test]

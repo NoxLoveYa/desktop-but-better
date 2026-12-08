@@ -1,4 +1,4 @@
-//! The action entries (lock, sleep, sign out, restart, shut down, update actions) and their texts (A4.1, A7).
+//! The action entries (lock, sleep, sign out, restart, shut down, update actions) and their texts (§4.1, §7).
 
 use crate::catalog::{Entry, Kind};
 use crate::fold::fold;
@@ -72,8 +72,9 @@ fn action(p: Power) -> &'static Action {
         .expect("every Power has an action")
 }
 
-/// The searchable actions, English names and synonyms. The entries carry an empty `Target::Path`: nothing is opened,
-/// the panel acts on the key (`power_of`). The two update actions are always in the list; `rank` leaves them out while
+/// The searchable actions, English names and synonyms. The entries carry an empty `Target::Path`: nothing is opened.
+/// An action key always goes through `power_of` and never through `Intent::Open`, so that empty path is never
+/// launched. The two update actions are always in the list; `rank` leaves them out while
 /// no update is pending.
 pub fn entries() -> Vec<Entry> {
     ACTIONS
@@ -101,7 +102,7 @@ pub fn power_of(key: &str) -> Option<Power> {
     ACTIONS.iter().find(|a| a.key == key).map(|a| a.power)
 }
 
-/// Whether `p` exists only while updates are pending (A7.1).
+/// Whether `p` exists only while updates are pending (§7.1).
 pub fn is_update(p: Power) -> bool {
     matches!(p, Power::UpdateRestart | Power::UpdateShutDown)
 }

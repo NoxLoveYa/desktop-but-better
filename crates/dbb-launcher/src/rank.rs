@@ -1,4 +1,4 @@
-//! Ranking of the catalog for a query: tiers, kind bonuses, usage, learned picks (A4.1).
+//! Ranking of the catalog for a query: tiers, kind bonuses, usage, learned picks (§4.1).
 
 use std::cmp::Ordering;
 
@@ -14,7 +14,7 @@ pub const UNINSTALLER_PENALTY: i32 = 200;
 /// The best instant item is a top hit from this score up.
 pub const TOP_HIT_MIN: i32 = 500;
 
-/// What a kind adds to the score (A4.1): the Settings page wins a tie of equal names against the Control Panel item.
+/// What a kind adds to the score (§4.1): the Settings page wins a tie of equal names against the Control Panel item.
 const fn kind_bonus(kind: Kind) -> i32 {
     match kind {
         Kind::App => 30,
@@ -24,10 +24,16 @@ const fn kind_bonus(kind: Kind) -> i32 {
     }
 }
 
+/// Folded characters an action needs in the query before it matches ("a" must not find "Update and restart").
+const ACTION_MIN_QUERY_CHARS: usize = 2;
+
 /// The best score of the name and the keywords (a keyword match loses 150). Actions only count at tier word prefix or
-/// better.
+/// better, and only for a query of two or more folded characters.
 fn text_score(entry: &Entry, query: &Folded) -> Option<i32> {
     let strong_only = entry.kind == Kind::Action;
+    if strong_only && query.text.chars().count() < ACTION_MIN_QUERY_CHARS {
+        return None;
+    }
     let keep = |(tier, score): (matcher::Tier, i32), penalty: i32| {
         (!strong_only || tier.is_strong()).then_some(score - penalty)
     };
@@ -55,7 +61,8 @@ fn order(entries: &[Entry], a: &(usize, i32, f64), b: &(usize, i32, f64)) -> Ord
 }
 
 /// Ranks `entries` for the folded `query`: `out` is cleared and filled with `(index into entries, score)`, best first
-/// (ties: higher usage weight, shorter name, then alphabetical). A blank query gives nothing. `day` is the same day
+/// (ties: higher usage weight, shorter name, then alphabetical). A query of only whitespace and separators gives
+/// nothing. `day` is the same day
 /// number the usage was recorded with. Update actions are left out unless `updates_pending`.
 pub fn rank(
     entries: &[Entry],
@@ -66,7 +73,7 @@ pub fn rank(
     out: &mut Vec<(usize, i32)>,
 ) {
     out.clear();
-    if query.text.trim().is_empty() {
+    if !matcher::has_word_chars(query) {
         return;
     }
     let learned = usage

@@ -9,3 +9,6 @@ description = "The pure core of the Start launcher (docs/start-launcher.md): sha
 [lib]
 name = "dbb_launcher"
 path = "src/lib.rs"
+
+[dependencies]
+serde_json = { workspace = true }

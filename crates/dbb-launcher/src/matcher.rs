@@ -1,4 +1,4 @@
-//! The match tiers and scores of a name against a query (A4.1).
+//! The match tiers and scores of a name against a query (§4.1).
 
 use crate::catalog::Folded;
 use crate::fold::is_separator;
@@ -15,7 +15,7 @@ pub enum Tier {
 }
 
 impl Tier {
-    /// Power and update actions only match at these tiers (A4.1 kind rule): word prefix and better, never fuzzy.
+    /// Power and update actions only match at these tiers (§4.1 kind rule): word prefix and better, never fuzzy.
     pub fn is_strong(self) -> bool {
         self >= Tier::WordPrefix
     }
@@ -24,19 +24,31 @@ impl Tier {
 /// The score a keyword match loses against the same tier on the name.
 pub const KEYWORD_PENALTY: i32 = 150;
 
-/// The words of a folded text: from each word start to the next, without trailing separators. A text with no word
-/// starts is one word.
+/// The words of a folded text: from each word start to the next, without trailing separators; empty words are
+/// skipped. A text with no word starts is one word. A hand-built `Folded` with offsets that are out of range or not on
+/// a character boundary gives no word for them instead of a panic.
 fn words(f: &Folded) -> impl Iterator<Item = &str> {
     let starts: &[u32] = if f.word_starts.is_empty() && !f.text.is_empty() {
         &[0]
     } else {
         &f.word_starts
     };
-    (0..starts.len()).map(move |i| {
-        let from = starts[i] as usize;
-        let to = starts.get(i + 1).map_or(f.text.len(), |n| *n as usize);
-        f.text[from..to].trim_end_matches(is_separator)
-    })
+    (0..starts.len())
+        .filter_map(move |i| {
+            let from = starts[i] as usize;
+            let to = starts.get(i + 1).map_or(f.text.len(), |n| *n as usize);
+            f.text.get(from..to)
+        })
+        .map(|w| w.trim_end_matches(is_separator))
+        .filter(|w| !w.is_empty())
+}
+
+/// Whether the query has a character to match: a text of only whitespace and separators (`.`, `-`, `_`) has none.
+pub fn has_word_chars(query: &Folded) -> bool {
+    query
+        .text
+        .chars()
+        .any(|c| !is_separator(c) && !c.is_whitespace())
 }
 
 /// Each query word prefixes a name word, in order.
@@ -86,10 +98,10 @@ fn fuzzy(name: &Folded, query: &Folded) -> Option<i32> {
 
 /// Scores one folded candidate string against the folded query: the best tier it reaches and its base score
 /// (exact 1000; prefix 900 − min(50, 2 × extra chars); word prefix 800; initials 700; substring 500; fuzzy 300 − 15 ×
-/// skipped, floor 150). `None` for an empty query or no match.
+/// skipped, floor 150). `None` for a query without word characters (see `has_word_chars`) or no match.
 pub fn score(name: &Folded, query: &Folded) -> Option<(Tier, i32)> {
     let q = query.text.as_str();
-    if q.is_empty() {
+    if !has_word_chars(query) {
         return None;
     }
     if name.text == q {

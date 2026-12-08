@@ -267,11 +267,43 @@ fn ties_go_to_usage_then_short_name_then_alphabetical() {
     let r = run(&e, "zz", &Usage::default(), false);
     // Equal scores (keyword exact 850): short name first, then alphabetical.
     assert_eq!(names(&e, &r), ["Cc", "Aaa", "Bbb", "Ddd"]);
-    // Usage weight comes before the name length: but the bonus also moves the score; use a tiny day-old weight tie.
+    // Usage weight comes before the name length. A pick 200 days old weighs a little (0.5^(200/14)) but its bonus
+    // rounds to 0, so the scores stay equal and only the tie-break can lift "Ddd".
     let mut u = Usage::default();
     u.record("", "d:Ddd", 100);
-    let r = run(&e, "zz", &u, false);
-    assert_eq!(names(&e, &r)[0], "Ddd");
+    assert!(u.weight("d:Ddd", 300) > 0.0);
+    assert_eq!(u.bonus("d:Ddd", 300), 0);
+    let mut r = Vec::new();
+    rank(&e, &fold("zz"), &u, 300, false, &mut r);
+    assert!(r.iter().all(|(_, score)| *score == r[0].1));
+    assert_eq!(names(&e, &r), ["Ddd", "Cc", "Aaa", "Bbb"]);
+}
+
+#[test]
+fn queries_of_only_separators_and_spaces_match_nothing() {
+    let e = vec![app("Notepad"), app("Visual Studio Code"), app("a-b_c.d")];
+    for q in [".", "-", "_", "- .", " . ", "...", "\t"] {
+        assert!(run(&e, q, &Usage::default(), true).is_empty(), "{q:?}");
+    }
+    // A separator next to a word character still searches.
+    assert_eq!(run(&e, "-note", &Usage::default(), false).len(), 1);
+}
+
+#[test]
+fn actions_need_two_folded_characters() {
+    let e = actions::entries();
+    // "a" is a word prefix of "and" in the update actions and of "Update and restart": still no row.
+    assert!(run(&e, "a", &Usage::default(), true).is_empty());
+    assert!(run(&e, "l", &Usage::default(), true).is_empty());
+    assert!(run(&e, "u", &Usage::default(), true).is_empty());
+    // Two characters are enough.
+    assert_eq!(
+        names(&e, &run(&e, "lo", &Usage::default(), true)),
+        ["Lock", "Sign out"]
+    );
+    // Other kinds still match one character.
+    let apps = vec![app("Alpha")];
+    assert_eq!(run(&apps, "a", &Usage::default(), true).len(), 1);
 }
 
 #[test]
@@ -306,7 +338,7 @@ fn three_thousand_entries_rank_in_under_30_ms() {
         u.record("x", &format!("app:{i}"), 90);
     }
     let mut out = Vec::new();
-    // Warm up once, then time the worst queries: short ones match most, fuzzy ones scan everything.
+    // Time the worst queries: short ones match most, fuzzy ones scan everything.
     for q in ["v", "vsc", "stdc", "zzzq", "e c m"] {
         let query = fold(q);
         let start = std::time::Instant::now();

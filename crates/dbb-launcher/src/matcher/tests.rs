@@ -122,6 +122,31 @@ fn no_match_and_empty_query() {
 }
 
 #[test]
+fn a_query_of_only_separators_and_spaces_matches_nothing() {
+    for q in [".", "-", "_", "- .", " ", "..", "\t"] {
+        for name in ["Notepad", "a-b_c.d", "Visual Studio Code", "."] {
+            assert_eq!(s(name, q), None, "{name:?} {q:?}");
+        }
+    }
+    assert!(!has_word_chars(&fold("- .")));
+    assert!(has_word_chars(&fold("-a")));
+}
+
+#[test]
+fn a_hand_built_folded_with_bad_offsets_does_not_panic() {
+    // 99 is past the end; 1 is inside the two-byte "é".
+    let name = Folded {
+        text: "éa".into(),
+        word_starts: vec![0, 1, 99],
+    };
+    let query = Folded {
+        text: "a".into(),
+        word_starts: Vec::new(),
+    };
+    assert_eq!(score(&name, &query).map(|t| t.0), Some(Tier::Substring));
+}
+
+#[test]
 fn hand_built_folded_without_word_starts_is_one_word() {
     let name = Folded {
         text: "abc".into(),

@@ -1,4 +1,4 @@
-//! Text folding for search (A4.1): marks dropped, lower-cased, word starts kept.
+//! Text folding for search (§4.1): marks dropped, lower-cased, word starts kept.
 //!
 //! The Windows-side producer decomposes the text first (`dbb_win::nls::decompose`, NFD); this module only drops the
 //! combining marks and lower-cases, so "Café" and "cafe" fold to the same text.
@@ -10,7 +10,7 @@ pub fn is_separator(c: char) -> bool {
     matches!(c, ' ' | '-' | '_' | '.')
 }
 
-/// The combining mark blocks of A4.1: U+0300–036F, 1AB0–1AFF, 1DC0–1DFF, 20D0–20FF, FE20–FE2F.
+/// The combining mark blocks of §4.1: U+0300–036F, 1AB0–1AFF, 1DC0–1DFF, 20D0–20FF, FE20–FE2F.
 fn is_mark(c: char) -> bool {
     matches!(u32::from(c), 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }

@@ -1,10 +1,10 @@
-//! Ranked entries into the sections of the results list (A4.1, A8).
+//! Ranked entries into the sections of the results list (§4.1, §8).
 
 use crate::catalog::{Doc, Entry, Kind};
 use crate::rank::TOP_HIT_MIN;
 use crate::view::{Row, Section};
 
-/// Rows per section (A4.1); the Settings section holds Settings pages and Control Panel items together.
+/// Rows per section (§4.1); the Settings section holds Settings pages and Control Panel items together.
 pub const MAX_APPS: usize = 6;
 pub const MAX_SETTINGS: usize = 4;
 pub const MAX_ACTIONS: usize = 3;

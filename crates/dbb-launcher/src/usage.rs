@@ -1,15 +1,13 @@
-//! Usage history: picks per query and key, decay and caps, JSON round trip (A4.1).
+//! Usage history: picks per query and key, decay and caps, JSON round trip (§4.1).
 //!
 //! File shape: `{"version":1,"items":{"app:<id>":[u,day]},"picks":{"<query>":"app:<id>"}}`. An item is one decayed
 //! value `u` (the sum over its picks of 0.5^(age in days / 14)) and the day it was last brought up to date; `picks`
-//! lists the queries from the least recent to the most recent. The shell reads and writes the file (A4.1); this type
-//! only converts and ranks.
-
-mod json;
+//! lists the queries from the least recent to the most recent. The shell reads and writes the file (§4.1); this type
+//! only converts and ranks. The shell refuses a file over 256 KB before it calls `from_json`.
 
 use std::collections::BTreeMap;
 
-use json::Value;
+use serde_json::{Map, Value};
 
 /// Items kept in the file.
 pub const MAX_ITEMS: usize = 500;
@@ -31,65 +29,73 @@ pub struct Usage {
     picks: Vec<(String, String)>,
 }
 
+/// One `[u, day]` item of the file; `None` for any other shape, a negative `u` or a day outside `u32`.
+fn item_of(v: &Value) -> Option<(f64, u32)> {
+    let [u, day] = v.as_array()?.as_slice() else {
+        return None;
+    };
+    let (u, day) = (u.as_f64()?, day.as_f64()?);
+    (u >= 0.0 && (0.0..=f64::from(u32::MAX)).contains(&day)).then_some((u, day as u32))
+}
+
 fn decayed(u: f64, from_day: u32, to_day: u32) -> f64 {
     u * 0.5f64.powf(f64::from(to_day.saturating_sub(from_day)) / HALF_LIFE_DAYS)
 }
 
 impl Usage {
-    /// Reads the history file. Anything that is not our version-1 document gives an empty history; entries of the
-    /// wrong shape are skipped; the caps are applied.
-    pub fn from_json(s: &str) -> Self {
-        let Some(Value::Obj(root)) = json::parse(s) else {
-            return Self::default();
+    /// Reads the history file. `None` when the file is damaged: not JSON, not an object, or not our version-1
+    /// document. The shell then leaves the file alone instead of overwriting the user's history with an empty one;
+    /// it also refuses a file over 256 KB before calling this. In a readable file, entries of the wrong shape are
+    /// skipped and the caps are applied. Linear in the size of the file.
+    pub fn from_json(s: &str) -> Option<Self> {
+        let Value::Object(root) = serde_json::from_str(s).ok()? else {
+            return None;
         };
-        let field = |name: &str| root.iter().find(|(k, _)| k == name).map(|(_, v)| v);
-        if !matches!(field("version"), Some(Value::Num(v)) if *v == 1.0) {
-            return Self::default();
+        if root.get("version").and_then(Value::as_f64) != Some(1.0) {
+            return None;
         }
         let mut usage = Self::default();
-        if let Some(Value::Obj(items)) = field("items") {
-            for (key, v) in items {
-                if let Value::Arr(pair) = v {
-                    if let [Value::Num(u), Value::Num(day)] = pair.as_slice() {
-                        if *u >= 0.0 && (0.0..=f64::from(u32::MAX)).contains(day) {
-                            usage.items.insert(key.clone(), (*u, *day as u32));
-                        }
-                    }
-                }
-            }
+        if let Some(items) = root.get("items").and_then(Value::as_object) {
+            usage.items = items
+                .iter()
+                .filter_map(|(key, v)| Some((key.clone(), item_of(v)?)))
+                .collect();
         }
-        if let Some(Value::Obj(picks)) = field("picks") {
-            for (query, v) in picks {
-                if let (Value::Str(key), true) = (v, Self::learnable(query)) {
-                    usage.set_pick(query, key);
-                }
-            }
+        if let Some(picks) = root.get("picks").and_then(Value::as_object) {
+            // A JSON object holds a query once, so the entries are already deduplicated; the last 300 stay.
+            let valid = picks
+                .iter()
+                .filter(|(query, _)| Self::learnable(query))
+                .filter_map(|(query, key)| Some((query.clone(), key.as_str()?.to_owned())));
+            usage.picks = valid.collect();
         }
         usage.enforce_caps();
-        usage
+        Some(usage)
     }
 
     /// The history file's text.
     pub fn to_json(&self) -> String {
-        let mut out = String::from("{\"version\":1,\"items\":{");
-        for (i, (key, (u, day))) in self.items.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            json::write_string(&mut out, key);
-            out.push_str(&format!(":[{u:.4},{day}]"));
-        }
-        out.push_str("},\"picks\":{");
-        for (i, (query, key)) in self.picks.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            json::write_string(&mut out, query);
-            out.push(':');
-            json::write_string(&mut out, key);
-        }
-        out.push_str("}}");
-        out
+        let items: Map<String, Value> = self
+            .items
+            .iter()
+            .map(|(key, (u, day))| {
+                let u = (u * 1e4).round() / 1e4;
+                (
+                    key.clone(),
+                    Value::from(vec![Value::from(u), Value::from(*day)]),
+                )
+            })
+            .collect();
+        let picks: Map<String, Value> = self
+            .picks
+            .iter()
+            .map(|(query, key)| (query.clone(), Value::from(key.as_str())))
+            .collect();
+        let mut root = Map::new();
+        root.insert("version".to_owned(), Value::from(1));
+        root.insert("items".to_owned(), Value::Object(items));
+        root.insert("picks".to_owned(), Value::Object(picks));
+        Value::Object(root).to_string()
     }
 
     fn learnable(query: &str) -> bool {
@@ -105,17 +111,15 @@ impl Usage {
         if self.picks.len() > MAX_PICKS {
             self.picks.drain(..self.picks.len() - MAX_PICKS);
         }
-        while self.items.len() > MAX_ITEMS {
-            // Least recent day goes; the smaller value, then the key, settle a tie.
-            let oldest = self
-                .items
-                .iter()
-                .min_by(|a, b| a.1 .1.cmp(&b.1 .1).then(a.1 .0.total_cmp(&b.1 .0)))
-                .map(|(k, _)| k.clone());
-            match oldest {
-                Some(k) => self.items.remove(&k),
-                None => break,
-            };
+        let extra = self.items.len().saturating_sub(MAX_ITEMS);
+        if extra > 0 {
+            // Least recent day goes; the smaller value, then the key (the stable sort keeps key order), settle a tie.
+            let mut by_age: Vec<(&String, &(f64, u32))> = self.items.iter().collect();
+            by_age.sort_by(|a, b| a.1 .1.cmp(&b.1 .1).then(a.1 .0.total_cmp(&b.1 .0)));
+            let dropped: Vec<String> = by_age[..extra].iter().map(|(k, _)| (*k).clone()).collect();
+            for key in dropped {
+                self.items.remove(&key);
+            }
         }
     }
 
