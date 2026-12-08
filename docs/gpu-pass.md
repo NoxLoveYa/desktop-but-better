@@ -407,6 +407,8 @@ passes, quads) in the copy and uploads the changed span of each page in one `wri
 unchanged bytes marks nothing. Outside a `prepare` (a standalone `BlurChain`, `QuadBinding`, tests) a write is uploaded
 at once, as before. The shaders, the uniform bytes and the draw order are the same, so the pixels are: the 52 glass-lab
 PNG hashes equal `png.sha256` (`out` from this tree, three runs of check P), and every `dbb-glass` test passes (106 unit, 71 integration; arena tests added).
-A dock frame is now one uniform upload instead of 19: **about 17 us less engine time per present, 15 %**, which is
+A dock frame is now one uniform upload instead of 18: **about 17 us less engine time per present, 15 %**, which is
 what the trace should show as 3.9 % falling to about 3.3 % at 280 presents a second (the live figure also carries the
-fixed cost of waking the engine, which only fewer frames reduce).
+fixed cost of waking the engine, which only fewer frames reduce; since `motion.fps_ratio` the dock presents at most half
+the refresh rate, about 140 a second here). A page has one dirty span from its lowest to its highest change, so after
+items come and go one frame may upload up to the whole 16 KB page: still one call per page.

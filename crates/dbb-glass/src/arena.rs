@@ -184,7 +184,7 @@ impl UniformSlot {
     /// Sets the slot's first `bytes.len()` bytes. Unchanged bytes cost nothing.
     pub(crate) fn write(&self, queue: &wgpu::Queue, bytes: &[u8]) {
         let mut inner = lock(&self.arena.0);
-        debug_assert!(bytes.len() as u64 <= self.size);
+        assert!(bytes.len() as u64 <= self.size && bytes.len().is_multiple_of(4));
         let batched = inner.batched;
         let lo = self.offset as usize;
         let page = &mut inner.pages[self.page];

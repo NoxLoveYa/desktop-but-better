@@ -194,7 +194,7 @@ impl std::error::Error for SceneError {}
 pub struct PrepareStats {
     /// The scene was re-planned (sort, dependencies, work region, GPU state).
     pub replanned: bool,
-    /// Uniform buffer writes (`write_buffer` calls).
+    /// Uniform writes into the arena's CPU copy (one upload per arena page at the end of `prepare`).
     pub buffers_written: u32,
     /// Textures created (a blur chain counts two, three when it decimates; `W` and a snapshot
     /// one each).
