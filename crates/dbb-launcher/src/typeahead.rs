@@ -49,7 +49,7 @@ impl KeySet {
 }
 
 /// Up to [`CAP`] held key events and the set of keys whose down is held. Fixed storage, never allocates.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Buffer {
     keys: [KeyIn; CAP],
     len: usize,

@@ -17,8 +17,16 @@ fn machine_and_buffer_are_plain_const_data() {
     const M: Machine = Machine::new();
     const BUF: Buffer = Buffer::new();
     assert!(!M.is_opening());
-    assert_eq!(BUF.clone().clear(), 0);
+    let mut copy = BUF;
+    assert_eq!(copy.clear(), 0);
     assert!(size_of::<Machine>() < 128);
+}
+
+#[test]
+fn machine_and_buffer_are_copy() {
+    fn is_copy<T: Copy>() {}
+    is_copy::<Machine>();
+    is_copy::<Buffer>();
 }
 
 #[test]

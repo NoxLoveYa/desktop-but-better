@@ -18,29 +18,17 @@ fn idle_win_down_passes_masks_and_arms_the_mouse() {
 
 #[test]
 fn idle_win_down_otherwise_passes_without_mask() {
-    let held = [
-        KeyIn {
-            ctrl: true,
-            ..dn(VK_LWIN, 0)
-        },
-        KeyIn {
-            alt: true,
-            ..dn(VK_LWIN, 0)
-        },
-        KeyIn {
-            shift: true,
-            ..dn(VK_LWIN, 0)
-        },
-    ];
-    for k in held {
-        let mut m = Machine::new();
-        assert_eq!(m.key(k, IDLE), Verdict::PASS);
-        assert_eq!(
-            m.key(up(VK_LWIN, 50), IDLE),
-            Verdict::PASS,
-            "no Open after a passed down"
-        );
-    }
+    let mut m = Machine::new();
+    let alt = KeyIn {
+        alt: true,
+        ..dn(VK_LWIN, 0)
+    };
+    assert_eq!(m.key(alt, IDLE), Verdict::PASS);
+    assert_eq!(
+        m.key(up(VK_LWIN, 50), IDLE),
+        Verdict::PASS,
+        "no Open after a passed down"
+    );
     let mut m = Machine::new();
     assert_eq!(
         m.key(
@@ -177,9 +165,9 @@ fn a_mouse_event_without_win_down_resets_the_machine() {
     // Idle again: the next Win press is armed afresh, the lost up is not needed.
     let v = m.key(dn(VK_LWIN, 5000), IDLE);
     assert_eq!((v.mask, v.mouse), (true, MouseHook::Arm));
-    // Outside a hold a mouse event changes nothing.
+    // Outside a hold a mouse event only asks the hook to go.
     let mut m = Machine::new();
-    assert_eq!(m.mouse(Mouse::Wheel, 0, false), MouseHook::Keep);
+    assert_eq!(m.mouse(Mouse::Wheel, 0, false), MouseHook::Disarm);
 }
 
 #[test]
@@ -286,7 +274,8 @@ fn a_mouse_event_after_ten_seconds_disarms() {
     );
     assert_eq!(
         m.mouse(Mouse::Wheel, 100 + HOLD_MAX_MS + 2, true),
-        MouseHook::Keep
+        MouseHook::Disarm,
+        "disarm is idempotent: every state but an armed hold answers it"
     );
 }
 

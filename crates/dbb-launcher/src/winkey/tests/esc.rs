@@ -14,9 +14,10 @@ fn ctrl_esc_swallows_exactly_its_down_and_up() {
     );
     m.posted(true);
     assert!(!m.is_opening(), "Opening starts with the Esc up");
-    // Other events pass while Esc is down: the Ctrl up, a letter.
+    // Other events pass while Esc is down: the Ctrl up, a Ctrl repeat, a Ctrl down.
     assert_eq!(m.key(up(VK_CONTROL, 10), IDLE), Verdict::PASS);
-    assert_eq!(m.key(dn(A, 15), IDLE), Verdict::PASS);
+    assert_eq!(m.key(rep(VK_LCONTROL, 12), IDLE), Verdict::PASS);
+    assert_eq!(m.key(dn(VK_LCONTROL, 15), IDLE), Verdict::PASS);
     let v = m.key(up(VK_ESCAPE, 20), IDLE);
     assert_eq!(
         v,

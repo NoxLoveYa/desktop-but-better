@@ -72,8 +72,10 @@ fn tap_win(m: &mut Machine, t: u32) -> u32 {
 }
 
 mod basics;
+mod contract;
 mod esc;
 mod opening;
 mod property;
+mod recovery;
 mod stale;
 mod win;

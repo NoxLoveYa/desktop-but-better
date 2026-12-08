@@ -4,8 +4,21 @@
 //! performs the verdict (swallow, inject the mask key, arm or disarm the scoped mouse hook, post the command, hold or
 //! flush the type-ahead buffer) and reports the post with [`Machine::posted`]. The machine never swallows a Win key
 //! event, so no key can be left logically down whatever fails.
+//!
+//! Contract for the caller:
+//! - `MouseHook::Arm` and `MouseHook::Disarm` must be idempotent: the machine may repeat either (a `Disarm` in every
+//!   state but an armed hold is the safety net against a leaked hook).
+//! - The hook thread keeps one `Machine` for its whole life across hook restarts and builds it with
+//!   [`Machine::with_seq`] from the last sequence number it produced, so a restarted thread never counts below the
+//!   UI's last acknowledgement.
+//! - [`MASK_TAG`] and [`LADDER_TAG`] must equal `switcher::rules`'s mask tag and `dbb_activate::LADDER_TAG`
+//!   (L10 asserts it in a test).
 
 use crate::typeahead::{KeySet, CAP};
+
+mod types;
+
+pub use types::{Ahead, Cmd, Facts, KeyIn, Mouse, MouseHook, Trigger, Verdict};
 
 /// `dwExtraInfo` of the mask key (`VK 0xE8`, "DBMK") the takeover injects after a Win down.
 pub const MASK_TAG: usize = 0x4442_4D4B;
@@ -32,94 +45,8 @@ const VK_LCONTROL: u32 = 0xA2;
 const VK_RCONTROL: u32 = 0xA3;
 const VK_LMENU: u32 = 0xA4;
 const VK_RMENU: u32 = 0xA5;
-
-/// One keyboard event. `scan` and `flags` are carried for the replay. `repeat` is a down of a key already down, `own`
-/// an event injected with one of our tags. `alt` is `LLKHF_ALTDOWN`; `ctrl` and `shift` are read with
-/// `GetAsyncKeyState` only for a Win down or an Esc down (the machine also treats `alt` and `ctrl` on a key down as
-/// "involved" while it holds type-ahead keys, so the caller may fill them for every down). `time` is the event tick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyIn {
-    pub vk: u32,
-    pub scan: u32,
-    pub flags: u32,
-    pub up: bool,
-    pub repeat: bool,
-    pub own: bool,
-    pub alt: bool,
-    pub ctrl: bool,
-    pub shift: bool,
-    pub time: u32,
-}
-
-/// What the UI keeps in atomics (§2.4): `active`, `panel_open`, and `acked` (the last open number the UI took).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Facts {
-    pub active: bool,
-    pub panel_open: bool,
-    pub acked: u32,
-}
-
-/// A mouse event of the scoped mouse hook. Moves are not reported.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mouse {
-    Button,
-    Wheel,
-}
-
-/// What to do with the scoped `WH_MOUSE_LL` hook.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MouseHook {
-    Keep,
-    Arm,
-    Disarm,
-}
-
-/// What started an open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trigger {
-    WinKey,
-    CtrlEsc,
-}
-
-/// The command to post to the UI. `Open` carries the new number; `Close` the number of the last open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cmd {
-    Open { seq: u32, trigger: Trigger },
-    Close { seq: u32 },
-}
-
-/// What to do with the type-ahead buffer. `Hold`: append this (swallowed) event. `Flush`: replay the buffer; when the
-/// verdict also swallows, append this event first (the buffer filled or the wait ran out on it). `Drop`: discard the
-/// buffer and count the lost keys; the verdict's other fields are those of the event handled as in `Idle`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ahead {
-    Keep,
-    Hold,
-    Flush,
-    Drop,
-}
-
-/// The machine's answer to one event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Verdict {
-    pub swallow: bool,
-    /// Inject `0xE8` down and up (tag [`MASK_TAG`]) after this event.
-    pub mask: bool,
-    pub mouse: MouseHook,
-    pub post: Option<Cmd>,
-    pub ahead: Ahead,
-}
-
-impl Verdict {
-    /// Let the event through, do nothing else.
-    pub const PASS: Verdict = Verdict {
-        swallow: false,
-        mask: false,
-        mouse: MouseHook::Keep,
-        post: None,
-        ahead: Ahead::Keep,
-    };
-}
+/// The scan code of the left Ctrl that Windows adds before an AltGr (right Alt) down.
+const FAKE_LCTRL_SCAN: u32 = 0x21D;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -135,8 +62,10 @@ enum State {
     EscHeld {
         opened: bool,
     },
+    /// Keys are held for the panel of open number `seq`.
     Opening {
         since: u32,
+        seq: u32,
     },
 }
 
@@ -147,7 +76,7 @@ struct Pending {
 }
 
 /// The Win key machine. Plain data: no heap, `const`-constructible.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Machine {
     state: State,
     /// Number of the last `Open` produced.
@@ -156,6 +85,8 @@ pub struct Machine {
     pending: Option<Pending>,
     /// The `acked` seen when an `Open` went unanswered for [`STALE_MS`]; cleared by any other `acked`.
     stale: Option<u32>,
+    /// The last post failed: the next Win down goes to Windows (one shot).
+    skip_win: bool,
     /// Bit 0: left Win down, bit 1: right Win down (from every event that is not ours), also while `Idle`.
     wins: u8,
     /// The `time` of an `Open` produced by `key`, until `posted` reports it.
@@ -182,11 +113,18 @@ const fn is_modifier_vk(vk: u32) -> bool {
 
 impl Machine {
     pub const fn new() -> Self {
+        Self::with_seq(0)
+    }
+
+    /// A machine whose next `Open` is numbered `last_seq + 1` (at least 1): the hook thread keeps the last number across
+    /// hook restarts, as the switcher's `Machine::new(LAST_SESSION)` does.
+    pub const fn with_seq(last_seq: u32) -> Self {
         Self {
             state: State::Idle,
-            seq: 0,
+            seq: last_seq,
             pending: None,
             stale: None,
+            skip_win: false,
             wins: 0,
             open_wait: None,
             held: KeySet::new(),
@@ -206,13 +144,17 @@ impl Machine {
             return Verdict::PASS;
         }
         self.refresh(k.time, f.acked);
+        let bit = win_bit(k.vk);
+        if !k.up && !k.repeat {
+            // A fresh press: whatever the machine believed about this key, its earlier up (if any) was lost.
+            self.wins &= !bit;
+        }
         let v = match self.state {
             State::Idle => self.idle(k, f),
             State::WinHeld { .. } => self.in_win_held(k, f),
             State::EscHeld { opened } => self.in_esc_held(k, f, opened),
-            State::Opening { since } => self.in_opening(k, f, since),
+            State::Opening { since, .. } => self.in_opening(k, f, since),
         };
-        let bit = win_bit(k.vk);
         if k.up {
             self.wins &= !bit;
         } else {
@@ -222,13 +164,17 @@ impl Machine {
     }
 
     /// Runs one event of the scoped mouse hook. `win_down` is `GetAsyncKeyState` of either Win key. Returns `Disarm`
-    /// when the hook has no more use (the hold ended without the machine seeing it, or ran past [`HOLD_MAX_MS`]).
+    /// whenever the hook has no use: in every state but an armed hold, when the hold ended without the machine seeing
+    /// it, and when it ran past [`HOLD_MAX_MS`]. The caller's `Disarm` is idempotent.
     pub fn mouse(&mut self, _m: Mouse, now: u32, win_down: bool) -> MouseHook {
         let State::WinHeld {
-            vk, since, armed, ..
+            vk,
+            since,
+            armed: true,
+            ..
         } = self.state
         else {
-            return MouseHook::Keep;
+            return MouseHook::Disarm;
         };
         if !win_down {
             self.state = State::Idle;
@@ -240,16 +186,17 @@ impl Machine {
             vk,
             clean: false,
             since,
-            armed: armed && !expired,
+            armed: !expired,
         };
-        if expired && armed {
+        if expired {
             MouseHook::Disarm
         } else {
             MouseHook::Keep
         }
     }
 
-    /// The type-ahead timer fired, or the UI's `FLUSH` arrived: replay what is held. `Keep` outside `Opening`.
+    /// The type-ahead timer fired: replay what is held. `Keep` outside `Opening`. The caller's timer exists only while
+    /// [`Machine::is_opening`], so it always belongs to the current open.
     pub fn timer(&mut self) -> Ahead {
         if self.is_opening() {
             self.leave_opening();
@@ -259,11 +206,28 @@ impl Machine {
         }
     }
 
-    /// Reports whether the `Open` of the last verdict was posted. Failed: no panel opens for that press.
+    /// The UI's `FLUSH` for open number `seq` arrived: replay what is held. A flush that belongs to an earlier open
+    /// (it arrives late, after a newer open began) is ignored: `Keep`.
+    pub fn flush(&mut self, seq: u32) -> Ahead {
+        match self.state {
+            State::Opening { seq: open, .. } if open == seq => {
+                self.leave_opening();
+                Ahead::Flush
+            }
+            _ => Ahead::Keep,
+        }
+    }
+
+    /// Reports whether the `Open` of the last verdict was posted. Failed: no panel opens for that press, the open is
+    /// forgotten (never `stale`) and the next Win down goes to Windows, once.
     pub fn posted(&mut self, ok: bool) {
         let Some(since) = self.open_wait.take() else {
             return;
         };
+        self.skip_win = !ok;
+        if !ok {
+            self.pending = None;
+        }
         match self.state {
             State::EscHeld { .. } => self.state = State::EscHeld { opened: ok },
             _ if ok => self.enter_opening(since),
@@ -286,31 +250,12 @@ impl Machine {
     }
 
     fn idle(&mut self, k: KeyIn, f: Facts) -> Verdict {
-        if k.up
-            || k.repeat
-            || !f.active
-            || self.stale.is_some()
-            || self.wins != 0
-            || k.alt
-            || k.shift
-        {
+        if k.up || k.repeat || !f.active || self.stale.is_some() || self.wins != 0 || k.alt {
             return Verdict::PASS;
         }
         match k.vk {
-            VK_LWIN | VK_RWIN if !k.ctrl => {
-                self.state = State::WinHeld {
-                    vk: k.vk,
-                    clean: true,
-                    since: k.time,
-                    armed: true,
-                };
-                Verdict {
-                    mask: true,
-                    mouse: MouseHook::Arm,
-                    ..Verdict::PASS
-                }
-            }
-            VK_ESCAPE if k.ctrl => {
+            VK_LWIN | VK_RWIN => self.win_down(k),
+            VK_ESCAPE if k.ctrl && !k.shift => {
                 self.state = State::EscHeld { opened: false };
                 let post = self.open_or_close(f, k.time, Trigger::CtrlEsc);
                 Verdict {
@@ -320,6 +265,31 @@ impl Machine {
                 }
             }
             _ => Verdict::PASS,
+        }
+    }
+
+    /// A Win down in `Idle` that the machine may take.
+    fn win_down(&mut self, k: KeyIn) -> Verdict {
+        if std::mem::take(&mut self.skip_win) {
+            return Verdict::PASS;
+        }
+        if k.ctrl || k.shift {
+            // Ctrl+Win, Shift+Win: masked so Windows' Start stays shut, and no panel (§2.2, §2.10).
+            return Verdict {
+                mask: true,
+                ..Verdict::PASS
+            };
+        }
+        self.state = State::WinHeld {
+            vk: k.vk,
+            clean: true,
+            since: k.time,
+            armed: true,
+        };
+        Verdict {
+            mask: true,
+            mouse: MouseHook::Arm,
+            ..Verdict::PASS
         }
     }
 
@@ -334,10 +304,14 @@ impl Machine {
             return Verdict::PASS;
         };
         if k.vk == vk && !k.up && !k.repeat {
-            // A new press of the same key: its up was never seen. Start over.
+            // A new press of the same key: its up was never seen. Start over; the hook that was armed for the lost
+            // hold goes unless the new press arms it again.
             self.state = State::Idle;
-            self.wins &= !win_bit(vk);
-            return self.idle(k, f);
+            let mut v = self.idle(k, f);
+            if armed && v.mouse != MouseHook::Arm {
+                v.mouse = MouseHook::Disarm;
+            }
+            return v;
         }
         let mut v = Verdict::PASS;
         if k.time.wrapping_sub(since) > HOLD_MAX_MS {
@@ -352,7 +326,7 @@ impl Machine {
         } else if k.up {
             self.state = State::Idle;
             v.mouse = MouseHook::Disarm;
-            if clean {
+            if clean && f.active {
                 v.post = Some(self.open_or_close(f, k.time, Trigger::WinKey));
             }
             return v;
@@ -368,6 +342,11 @@ impl Machine {
 
     fn in_esc_held(&mut self, k: KeyIn, f: Facts, opened: bool) -> Verdict {
         if k.vk != VK_ESCAPE {
+            if !k.up && !k.repeat && (win_bit(k.vk) != 0 || !is_modifier_vk(k.vk)) {
+                // A fresh Win or typing key while Esc is "down": its up was lost. Start over.
+                self.state = State::Idle;
+                return self.idle(k, f);
+            }
             return Verdict::PASS;
         }
         if !k.up && !k.repeat {
@@ -388,10 +367,14 @@ impl Machine {
     }
 
     fn in_opening(&mut self, k: KeyIn, f: Facts, since: u32) -> Verdict {
-        if !k.up && (k.alt || k.ctrl || is_modifier_vk(k.vk)) {
+        if self.ends_wait(&k) {
             self.leave_opening();
             let mut v = self.idle(k, f);
             v.ahead = Ahead::Drop;
+            if let State::WinHeld { clean, .. } = &mut self.state {
+                // A Win tap while the panel is not open yet must not post a second `Open`.
+                *clean = false;
+            }
             return v;
         }
         if (k.up || k.repeat) && !self.held.contains(k.vk) {
@@ -411,6 +394,23 @@ impl Machine {
             swallow: true,
             ahead: if full { Ahead::Flush } else { Ahead::Hold },
             ..Verdict::PASS
+        }
+    }
+
+    /// Whether `k` is a shortcut, not typing: a fresh down of Win, Alt or Ctrl, or of a key with Alt or Ctrl held.
+    /// A repeat never counts (the Ctrl of Ctrl+Esc may still repeat). AltGr is character input: the fake left Ctrl
+    /// that Windows sends first (scan `0x21D`) and the right Alt after it are held like typing keys, and while either is
+    /// held the `alt` and `ctrl` flags of the keys typed with it are ignored. A right Alt without that fake Ctrl is a
+    /// plain Alt.
+    fn ends_wait(&self, k: &KeyIn) -> bool {
+        if k.up || k.repeat {
+            return false;
+        }
+        let altgr = self.held.contains(VK_LCONTROL) || self.held.contains(VK_RMENU);
+        match k.vk {
+            VK_LCONTROL if k.scan == FAKE_LCTRL_SCAN => false,
+            VK_RMENU if altgr => false,
+            vk => is_modifier_vk(vk) || ((k.alt || k.ctrl) && !altgr),
         }
     }
 
@@ -434,7 +434,10 @@ impl Machine {
     fn enter_opening(&mut self, since: u32) {
         self.held.clear();
         self.count = 0;
-        self.state = State::Opening { since };
+        self.state = State::Opening {
+            since,
+            seq: self.seq,
+        };
     }
 
     fn leave_opening(&mut self) {

@@ -79,40 +79,65 @@ fails.
 
 ### 2.2 The machine (`dbb_launcher::winkey`, pure)
 
-Input per keyboard event: `vk`, `up`, `repeat` (a down of a key already down), `own` (injected with one of our tags),
-`alt` (`LLKHF_ALTDOWN`), `ctrl`/`shift` (read with `GetAsyncKeyState` **only** for a Win down or an Esc down, as the
-switcher reads modifiers only for Tab), `time`; and the facts the UI keeps in atomics: `active` (§2.4), `panel_open`,
-`acked` (last open number the UI took). Mouse input per event (only while the scoped mouse hook of §2.3 exists):
-`Button` or `Wheel`. Output (`Verdict`): `swallow`, `mask` (inject `0xE8` down+up), `mouse` (`Arm` / `Disarm` / keep),
-`post` (`Open { seq, trigger }` or `Close { seq }`), `typeahead` (`Hold` / `Flush` / `Drop`).
+Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
 
-States: `Idle`, `WinHeld { vk, clean, since }`, `EscHeld { seq }`, `Opening { seq, since }`.
+- `vk`, `scan`, `flags`: from `KBDLLHOOKSTRUCT` (`scan`, `flags` feed the replay; scan `0x21D` on the left Ctrl vk is the
+  fake Ctrl of AltGr).
+- `repeat`: the key was **already down before this event**, read with `GetAsyncKeyState(vk) & 0x8000` before the event
+  is processed (inside a low-level hook that is still the state before the event). It follows the physical key, so a
+  lost up costs nothing: the next press has `repeat == false` and is a fresh press in every state.
+- `own`: injected with one of our tags. `time`: the event tick.
+- `alt` (`LLKHF_ALTDOWN`), `ctrl`, `shift` (`GetAsyncKeyState` of `VK_CONTROL` / `VK_SHIFT`, before the event): the
+  caller fills all three for **every down** (an up's are not read). Use by state: `Idle`: a Win down with `alt` goes to
+  Windows, with `ctrl` or `shift` it is masked but opens nothing; Esc is Ctrl+Esc only with `ctrl`, without `alt` and
+  `shift`. `WinHeld`, `EscHeld`: unused (any other key spoils the hold). `Opening`: a down with `alt` or `ctrl` ends the
+  wait (a shortcut) unless AltGr is held (§8.4); `shift` is unused.
+
+The facts the UI keeps in atomics: `active` (§2.4), `panel_open`, `acked` (last open number the UI took). Mouse input per
+event (only while the scoped mouse hook of §2.3 exists): `Button` or `Wheel`. Output (`Verdict`): `swallow`, `mask`
+(inject `0xE8` down+up), `mouse` (`Arm` / `Disarm` / keep; the caller's `Arm` and `Disarm` must be idempotent), `post`
+(`Open { seq, trigger }` or `Close { seq }`), `ahead` (`Hold` / `Flush` / `Drop`).
+
+States: `Idle`, `WinHeld { vk, clean, since, armed }`, `EscHeld { opened }`, `Opening { since, seq }`. A fresh (not
+repeat) Win down clears the machine's memory of that key being down, so a lost Win up never costs a press.
 
 | State | Event | Condition | Result |
 |---|---|---|---|
 | any | own injected event (`MASK_TAG`, `LADDER_TAG`, `REPLAY_TAG`, `SYNTH_TAG`) | — | pass, no change |
-| Idle | Win down (L or R), not repeat | `active`, no Ctrl, Alt or Shift held, not `stale` | pass, **mask**, `Arm` mouse, go `WinHeld { clean: true }` |
-| Idle | Win down | otherwise | pass (Windows decides; with `stale` Windows' Start opens: §2.6) |
+| Idle | Win down (L or R), not repeat | `active`, no Alt held, not `stale`, no other Win key down, last post not failed, no Ctrl or Shift held | pass, **mask**, `Arm` mouse, go `WinHeld { clean: true }` |
+| Idle | Win down (L or R), not repeat | as above, but Ctrl or Shift held (Ctrl+Win, Shift+Win alone) | pass, **mask** (Windows' Start stays shut), nothing armed, stay `Idle`: the panel does not open. With the launcher on, the footer button is the only way to Windows' Start (§2.10) |
+| Idle | Win down | otherwise (Alt, `stale`, inactive, the other Win key down, the turn after a failed post) | pass (Windows decides; with `stale` Windows' Start opens: §2.6) |
 | WinHeld | the same Win down, repeat | — | pass |
+| WinHeld | the same Win down, not repeat | — | its up was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
 | WinHeld | any other key event (the other Win key, a modifier, a letter, its up) | — | pass, `clean = false` |
 | WinHeld | mouse `Button` or `Wheel` | — | `clean = false` (decision 4) |
-| WinHeld | the same Win up | `clean` and `panel_open` | pass, `Disarm`, post `Close`, go `Idle` |
-| WinHeld | the same Win up | `clean`, panel closed | pass, `Disarm`, post `Open { seq + 1, WinKey }`; post ok: go `Opening`; failed: `Idle` |
-| WinHeld | the same Win up | not `clean` | pass, `Disarm`, go `Idle` |
+| WinHeld | the same Win up | `clean`, `active`, `panel_open` | pass, `Disarm`, post `Close`, go `Idle` |
+| WinHeld | the same Win up | `clean`, `active`, panel closed | pass, `Disarm`, post `Open { seq + 1, WinKey }`; post ok: go `Opening`; failed: `Idle` (forget the open, next Win down goes to Windows) |
+| WinHeld | the same Win up | not `clean`, or not `active` any more | pass, `Disarm`, go `Idle`, nothing posted (the press was already masked) |
 | WinHeld | any event, held longer than `HOLD_MAX_MS` = 10 s | — | `clean = false` (a hold that long is not "Win alone"; its mouse hook goes, §2.3) |
 | Idle | Esc down, not repeat | `active`, Ctrl held, no Alt, Shift or Win held | **swallow**; post `Close` when `panel_open`, else `Open { seq + 1, CtrlEsc }`; go `EscHeld` |
 | EscHeld | Esc up | — | swallow; go `Opening` (after an `Open`) or `Idle` |
-| EscHeld | other events | — | pass |
-| Opening | key down or up of a key with no Win, Alt or Ctrl involved (letters, digits, Shift, Backspace, arrows, Enter, Esc …) | buffer below 32 | **swallow**, `Hold` (append to the buffer) |
-| Opening | the up of a key whose down was not held | — | pass (a key pressed before the open) |
-| Opening | Win, Alt or Ctrl down | — | `Drop` the buffer (lost keys are counted and logged), go `Idle`, then handle the event as in `Idle` |
-| Opening | buffer full, the UI's `FLUSH`, or `TYPEAHEAD_MS` = 600 ms | — | `Flush`, go `Idle` |
+| EscHeld | Esc repeat | — | swallow |
+| EscHeld | a fresh Win down, or a fresh down of a non-modifier key; or a fresh Esc down | — | the Esc up was lost: go `Idle`, handle as in `Idle` |
+| EscHeld | other events (modifier downs, repeats, ups) | — | pass |
+| Opening | key down or up of a key with no Win, Alt or Ctrl involved (letters, digits, Shift, Backspace, arrows, Enter, Esc …), AltGr included (§8.4) | buffer below 32 | **swallow**, `Hold` (append to the buffer) |
+| Opening | the up or a repeat of a key whose down was not held | — | pass (a key pressed before the open) |
+| Opening | fresh Win, Alt or Ctrl down (a repeat never counts) | — | `Drop` the buffer (lost keys are counted and logged), go `Idle`, then handle the event as in `Idle`. A Win tap here opens nothing: the panel is not open yet, so no second `Open` |
+| Opening | buffer full, the UI's `FLUSH` carrying this open's number, or `TYPEAHEAD_MS` = 600 ms | — | `Flush`, go `Idle`. A `FLUSH` of an earlier open is ignored |
 
 `stale`: the last `Open` was posted more than 300 ms ago and `acked` is still older. It clears when the UI acknowledges
-any later number. (The switcher's rule, §3.3 there.)
+any later number. (The switcher's rule, §3.3 there.) A failed post forgets its open: it never becomes `stale`.
 
-**Flush and drop** run on the hook thread, in its message loop (the `FLUSH` thread message, a one-shot thread timer
-`SetTimer(NULL, …, 600)` that exists only in `Opening`) or inside the procedure (buffer full): one `SendInput` of the
+The scoped mouse hook is only ever armed in `WinHeld`: the machine's `mouse()` answers `Disarm` in every other state, and
+a new press that does not arm again disarms the hook of the lost hold. `MASK_TAG` and `LADDER_TAG` equal
+`switcher::rules`'s mask tag and `dbb_activate::LADDER_TAG` (L10 asserts it). The hook thread builds its machine with
+`Machine::with_seq(last_seq)` and keeps the last number across hook restarts, as the switcher's `Machine::new(LAST_SESSION)`
+does.
+
+**Flush and drop** run on the hook thread, in its message loop (the `FLUSH` thread message, which carries the number of
+the open it belongs to and goes to `Machine::flush(seq)`; a one-shot thread timer
+`SetTimer(NULL, …, 600)` that exists only in `Opening` and calls `Machine::timer()`) or inside the procedure (buffer
+full): one `SendInput` of the
 held events in order, tagged `REPLAY_TAG` ("DBRP", `0x4442_5250`), with their scan codes and extended flags. The thread
 is the same for the procedure and the loop, so a key cannot overtake the flush. Replayed keys go to whoever has the
 keyboard then: the panel when it took the foreground, else the window that had it (nothing lost, a little late).
@@ -166,7 +191,7 @@ Decided (owner, decision 3): **Windows' Start opens over admin windows.** The ad
 | UI thread hung | Press 1: mask sent, `Open` posted, never acked; nothing opens; the type-ahead keys reach the app after 600 ms. Press 2 (`stale`): passed without mask, **Windows' Start opens**. Windows' Start re-shows explorer's taskbar, which wakes the guard's hang check (`shell-design.md` §3.4) |
 | Hook procedure too slow | Windows removes the hook without telling us [V]; Windows' Start from then. The app re-installs when it sees Windows' Start host take the foreground while `active` and the front window is not elevated (`top_bar::start_is_front` is already read on `WM_APP_FOREGROUND`), and on unlock, resume and display change (existing `reinstall`). The first press after a removal is Windows', the next is ours |
 | `SendInput` of the mask refused | Windows' Start opens on release, and ours too if the release is clean. The UI closes Windows' Start with the existing `close_start_on` post when it sees both [U: rare; logged] |
-| Post of `Open` fails | No panel, no Windows Start (the mask was sent) for that press; the next press is `stale`, Windows' |
+| Post of `Open` fails | No panel, no Windows Start (the mask was sent) for that press; the open is forgotten and the next Win press is Windows', once (not `stale`: a later ack is not needed) |
 
 Budget in the procedure: as the switcher's (under 50 µs): the machine, at most one `PostMessageW`, at most one
 `SendInput` of 2 events (mask) or 32 events (flush when the buffer fills). No allocation: the buffer is a fixed array of
@@ -201,7 +226,8 @@ opens the panel on the monitor under the cursor (`GetCursorPos` + `MonitorFromPo
 Start click opens it on that bar's monitor. The popup host takes the foreground with the ladder of
 `window-switching.md` §2.5 (`Entitlement::Switch { commit: Some(win_up_tick) }` for the key, `Click` for a click), so the
 Alt+0xE8 tap of step 3 is the worst case, never a stolen focus: the user asked. When the host reports the foreground
-(`Content::foreground_result`), the UI posts `FLUSH` to the hook thread (taken or not).
+(`Content::foreground_result`), the UI posts `FLUSH` with the number of that open to the hook thread (taken or not); a
+late `FLUSH` of an earlier open is ignored.
 
 ### 2.10 Windows' own Start while the launcher is on
 
@@ -602,6 +628,10 @@ is never split).
    state read with `GetKeyState`.
 6. Fonts: the UI font is monospaced (JetBrainsMono Nerd Font Mono); GDI font linking draws CJK and other scripts with a
    system font [U: widths; the caret position comes from `text::measure` of the text before it, so it follows].
+7. Type-ahead and AltGr (§2.2): AltGr is character input, not a shortcut. While the panel opens, the fake left Ctrl that
+   Windows sends first (scan `0x21D`) and the right Alt that follows are held like typing keys, with their ups, and the
+   `alt`/`ctrl` flags of the keys typed under AltGr are ignored: they do not drop the buffer. A right Alt without that
+   fake Ctrl (a layout without AltGr) is a plain Alt and drops it. Any other Ctrl, Alt or Win down still drops.
 
 ### 8.5 Empty state and other states
 
@@ -829,7 +859,7 @@ pub struct View {
 
 #### L1 Win machine (M, about 450 lines)
 
-- **Owns:** `crates/dbb-launcher/src/{winkey.rs, winkey/tests.rs, typeahead.rs, typeahead/tests.rs}`.
+- **Owns:** `crates/dbb-launcher/src/{winkey.rs, winkey/tests/, typeahead.rs, typeahead/tests.rs}`.
 - **Inputs:** none beyond `std`. The tag values are constants of this module (`MASK_TAG`, `LADDER_TAG`, `REPLAY_TAG`,
   `SYNTH_TAG`, values in §2.2 and §2.8); L10 reads them from here.
 - **Work:** §2.2 and §2.3 as pure code, with this API:
@@ -843,20 +873,43 @@ pub struct View {
   pub enum Cmd { Open { seq: u32, trigger: Trigger }, Close { seq: u32 } }
   pub enum Ahead { Keep, Hold, Flush, Drop }
   pub struct Verdict { pub swallow: bool, pub mask: bool, pub mouse: MouseHook, pub post: Option<Cmd>, pub ahead: Ahead }
-  impl Machine { pub const fn new() -> Self; pub fn key(&mut self, k: KeyIn, f: Facts) -> Verdict;
-                 pub fn mouse(&mut self, m: Mouse, now: u32, win_down: bool); pub fn timer(&mut self) -> Ahead;
-                 pub fn posted(&mut self, ok: bool); }
+  impl Machine { pub const fn new() -> Self; pub const fn with_seq(last_seq: u32) -> Self; // new() = with_seq(0)
+                 pub const fn is_opening(&self) -> bool; pub fn key(&mut self, k: KeyIn, f: Facts) -> Verdict;
+                 pub fn mouse(&mut self, m: Mouse, now: u32, win_down: bool) -> MouseHook;
+                 pub fn timer(&mut self) -> Ahead;            // the 600 ms thread timer
+                 pub fn flush(&mut self, seq: u32) -> Ahead;  // the UI's FLUSH, with the number of its open
+                 pub fn posted(&mut self, ok: bool); }       // Machine and Buffer are Copy
   // typeahead: Buffer (fixed array of 32 KeyIn + 256-bit held set; no allocation)
   impl Buffer { pub const fn new() -> Self; pub fn push(&mut self, k: KeyIn) -> bool; pub fn take(&mut self) -> &[KeyIn];
                 pub fn held(&self, vk: u32) -> bool; pub fn clear(&mut self) -> usize /* dropped count */; }
   ```
+- **Contract for L10 (the caller; L1's audit settled it):**
+  - `KeyIn.repeat` = the key was already down before the event: `GetAsyncKeyState(vk) & 0x8000` read before the event is
+    processed. `ctrl`, `shift` (`GetAsyncKeyState`) and `alt` (`LLKHF_ALTDOWN`) are filled for **every down**; the use
+    per state is in §2.2. `scan` and `flags` are passed through for the replay; the fake AltGr Ctrl is scan `0x21D`.
+  - Every `Verdict` field is performed, in order; `Arm` and `Disarm` must be idempotent (the machine repeats them).
+    A mouse event of the scoped hook goes to `Machine::mouse`; its `Disarm` is honoured in every state.
+  - After a verdict with `post: Some(Cmd::Open { .. })`, call `posted(ok)` with the result of the post, then check
+    `is_opening()` for the 600 ms timer.
+  - The UI's `FLUSH` carries the open number: `flush(seq)`; the 600 ms timer calls `timer()`. Both return `Ahead::Flush`
+    or `Ahead::Keep`; on `Flush` the caller replays `Buffer::take()`.
+  - Build the machine with `Machine::with_seq(last_seq)` and keep the last sequence number across hook restarts.
+  - `MASK_TAG` and `LADDER_TAG` must equal `switcher::rules`'s mask tag and `dbb_activate::LADDER_TAG`; L10 adds a test
+    that asserts it.
 - **Check:** one test per row of the §2.2 table; Win+E, Win+L, Win+Shift+S, Win+arrow, both Win keys, Win+click,
   Win+wheel, repeat downs: no `Open`; Win alone: mask on down, `Open` on up; a second clean Win with the panel open:
   `Close`; Ctrl+Esc swallows exactly its down and up, Ctrl+Shift+Esc passes; `stale` after 300 ms passes without mask
   and clears on a later ack; own tags pass untouched; **a Win event is never swallowed** (property test over random
   sequences from a fixed seed); a mouse event with `win_down == false` resets the machine; type-ahead: the 32-event cap
   flushes, unmatched ups pass, Win/Alt/Ctrl drop, the timer flushes; `Machine` and `Buffer` allocate nothing (no `Vec`,
-  `String` or `Box` in their fields).
+  `String` or `Box` in their fields). Audit additions (`winkey/tests/{recovery,contract,property}.rs`): a failed post
+  forgets its open and sends one Win press to Windows; a lost Esc up, a lost Win up and a Ctrl repeat cost nothing; the
+  mouse hook is disarmed in every state but an armed hold; `with_seq`; the numbered flush; AltGr held as typing; Ctrl+Win
+  and Shift+Win masked without a panel; no second `Open` from a Win tap while `Opening`. The property test models the keys
+  physically down (lost ups, both Win keys, own events, AltGr, Ctrl repeats, failed posts, a slow UI) and asserts: a
+  swallowed up follows a swallowed down of the same key (Esc too), the hook is armed exactly in an armed `WinHeld`, a
+  fresh Win press the machine may take is masked, a repeat never drops the buffer, and after a few clean Win taps with an
+  answering UI every press is masked again and nothing is stuck.
 
 #### L2 search core (M, about 600 lines)
 
