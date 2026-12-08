@@ -610,6 +610,19 @@ The keyboard focus is always in the field: typing always edits the query. The **
 | Alt+F4, click outside, focus lost, display change | close (the host's rules) | same |
 | Mouse | hover moves the selection; click opens; wheel scrolls the rows; drag reorders pins | same |
 
+Decisions on the selection (L4, `dbb_launcher::nav`):
+
+- **Footer:** with a footer item selected (Tab reaches it), Left and Right walk the three footer items and Up leaves
+  the footer for the last row; they do not edit the caret. `Nav::arrows_move_selection()` is true for tiles and footer
+  items, and the caller sends Left and Right to the field's caret only when it is false. Typing a character still edits
+  the query whatever is selected.
+- **Home / End** move the caret in a query: a selected row stays put. With an empty query they go to the first / last
+  tile, row or footer item of the area the selection is in.
+- **Any key ends an arming** (Enter excepted), whether or not the selection moved; only a mouse hover on the same row
+  keeps it. The armed row is held by its key, not its index: rows arriving above it (§8.5) leave the arming and the
+  selection on the same row (`Nav::rows_changed`), and a second Enter acts only on the row with the armed key.
+- At most 18 pinned tiles count for the grid and the selection.
+
 Opening an item: `allow_foreground()` on the UI thread, the panel closes with `gives_foreground() == true`, then the
 launch thread starts it (apps, Control Panel items, files, settings pages) or `session::perform` runs on its worker.
 Usage is recorded (§4.1).
@@ -617,8 +630,14 @@ Usage is recorded (§4.1).
 ### 8.4 Text input and IME
 
 There is no webview and no edit control: the field is ours, drawn with `dbb_win::text`, and its editing model is pure
-(`dbb_launcher::field`: a `String`, a caret and an anchor in UTF-16 units, edits by grapheme-safe steps: a surrogate pair
-is never split).
+(`dbb_launcher::field`: a `String`, a caret and an anchor in UTF-16 units, edits by whole `char` steps: a surrogate pair
+is never split). Decided (L4):
+
+- **Code points, not graphemes.** Combining sequences, ZWJ emoji and flags are edited one code point at a time in v1 (a
+  Backspace may take the last part of an emoji sequence): a segmenter would be a new dependency, not asked for.
+- **256 characters in total.** Typing and pasting stop at 256 characters in the field (a paste is also cut to 256 first).
+- **Long queries.** The pure `Geometry::caret_rect` never goes right of the field. Scrolling the text sideways is L15's
+  job: it keeps a horizontal text offset so the caret stays visible inside the field.
 
 1. `app/run.rs::pump` calls `TranslateMessage` **only** for a message whose window is the input window of an open
    popup that asks for text (`popup::wants_text(hwnd)`). Nothing else changes for the bars and menus.
@@ -936,18 +955,28 @@ pub struct View {
 - **Work:** §8.1, §8.3, §8.4 model. API:
   ```rust
   pub struct Field { .. }  impl Field { pub fn text(&self) -> &str; pub fn caret(&self) -> usize; pub fn anchor(&self) -> usize;
-      pub fn insert(&mut self, s: &str); pub fn key(&mut self, k: EditKey) -> bool /* changed */; pub fn select_all(&mut self);
-      pub fn selected(&self) -> &str; pub fn clear(&mut self); }
+      pub fn insert(&mut self, s: &str); pub fn paste(&mut self, s: &str) /* 256 chars, breaks to spaces */;
+      pub fn key(&mut self, k: EditKey) -> bool /* changed */; pub fn select_all(&mut self);
+      pub fn selected(&self) -> &str; pub fn is_empty(&self) -> bool; pub fn clear(&mut self); }
   pub enum Move { Up, Down, Left, Right, PageUp, PageDown, Tab { back: bool }, Home, End }
-  pub struct Nav { .. }  impl Nav { pub fn reset(&mut self, rows: &[Row], tiles: usize, query_empty: bool);
+  pub struct Nav { .. }  impl Nav { pub fn new(power_of: fn(&str) -> Option<Power>) -> Self;
+      pub fn reset(&mut self, rows: &[Row], tiles: usize, query_empty: bool) /* query or empty-query change: top hit */;
+      pub fn rows_changed(&mut self, rows: &[Row], tiles: usize) /* late rows: selection and arming stay on their key */;
       pub fn step(&mut self, m: Move, rows: &[Row], tiles: usize, page: usize) -> Focus;
-      pub fn enter(&mut self, rows: &[Row], now_ms: u64) -> EnterResult /* Act | Armed | Nothing */;
+      pub fn select(&mut self, f: Focus) /* hover, click */;
+      pub fn enter(&mut self, rows: &[Row], now_ms: u64 /* monotonic ms */) -> EnterResult /* Act | Armed | Nothing */;
       pub fn disarm(&mut self) -> bool; pub fn tick(&mut self, now_ms: u64) -> bool /* 3 s arming ended */;
-      pub fn esc(&mut self, query_empty: bool) -> EscResult /* ClearQuery | Close */; pub fn focus(&self) -> Option<Focus>; }
+      pub fn esc(&mut self, query_empty: bool) -> EscResult /* ClearQuery | Close */; pub fn focus(&self) -> Option<Focus>;
+      pub fn armed_row(&self, rows: &[Row]) -> Option<usize> /* for Row::armed */;
+      pub fn arrows_move_selection(&self) -> bool /* tile or footer: Left/Right go to the selection, else to the caret */; }
   pub struct Geometry { .. }  pub fn layout(view: &View, work: RectI, dpi: u32) -> Geometry;
-  impl Geometry { pub fn window(&self) -> RectI /* maximum glass + film */; pub fn glass(&self) -> RectI;
+  pub fn scroll_to(view: &View, work: RectI, dpi: u32, row: usize) -> usize /* first_row that shows row */;
+  pub fn max_first_row(view: &View, work: RectI, dpi: u32) -> usize /* layout clamps first_row to it */;
+  impl Geometry { pub fn window(&self) -> RectI /* maximum glass + film, cut to the work area */; pub fn glass(&self) -> RectI;
       pub fn max_glass(&self) -> RectI; pub fn hit(&self, x: i32, y: i32) -> Option<Focus>; pub fn rows_visible(&self) -> usize;
-      pub fn caret_rect(&self, caret_x: i32) -> RectI; }
+      pub fn row_rect(&self, row: usize) -> Option<RectI>; pub fn tile_rect(&self, tile: usize) -> Option<RectI>;
+      pub fn footer_rect(&self, item: FooterItem) -> RectI; pub fn menu_hit(&self, x: i32, y: i32) -> Option<usize>;
+      pub fn text_left(&self) -> i32; pub fn caret_rect(&self, caret_x: i32) -> RectI /* never right of the field */; }
   ```
   (`RectI` is a local `{ left, top, right, bottom }` of `i32`; text widths come in from the caller, the pure crate does
   not measure text.)
