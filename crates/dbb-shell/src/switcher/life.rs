@@ -53,6 +53,23 @@ pub fn hook_wanted(switcher: &Gate, launcher: &LauncherGate) -> bool {
     switcher.hook() || launcher.active()
 }
 
+/// The two flags the keyboard procedure reads: which machines run in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Active {
+    /// The switcher's machine runs (`SWITCHER_ACTIVE`): the switcher wants the hook.
+    pub switcher: bool,
+    /// The launcher's Win machine takes Win taps and Ctrl+Esc (`LAUNCHER_ACTIVE`).
+    pub launcher: bool,
+}
+
+/// The flags the facts decide, written before the thread starts or the hook installs.
+pub fn active_flags(switcher: &Gate, launcher: &LauncherGate) -> Active {
+    Active {
+        switcher: switcher.hook(),
+        launcher: launcher.active(),
+    }
+}
+
 /// What the owner of the handle must do about the thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {

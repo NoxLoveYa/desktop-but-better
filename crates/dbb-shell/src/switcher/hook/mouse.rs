@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK, MSLLHOOKSTRUCT, WH_MOUSE_LL,
 };
 
+use super::hooks::HOOKS;
 use super::keyio::win_held;
 use super::launch::{post_self, with_state};
 use super::{HC_ACTION, MSG_DISARM_MOUSE};
@@ -22,9 +23,11 @@ thread_local! {
     static HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
 }
 
-/// `ARM_MOUSE`: install the hook (once; a second `Arm` changes nothing).
+/// `ARM_MOUSE`: install the hook (once; a second `Arm` changes nothing), but only while the keyboard hook is held and the
+/// machine is still in a hold that asked for it: the message may reach the loop after the hold ended (or the hook went),
+/// and a mouse hook nobody needs is one more hook in the system's chain.
 pub(super) fn arm() {
-    if HOOK.get().is_some() {
+    if HOOK.get().is_some() || !wanted() {
         return;
     }
     // SAFETY: a plain call; null asks for this process's module.
@@ -36,6 +39,13 @@ pub(super) fn arm() {
             "launcher: SetWindowsHookExW(WH_MOUSE_LL) failed: {e}; Win+click still opens the panel"
         ),
     }
+}
+
+fn wanted() -> bool {
+    let keyboard = HOOKS
+        .try_with(|h| h.try_borrow().is_ok_and(|h| h.keyboard_held()))
+        .unwrap_or(false);
+    keyboard && with_state(|s| s.mouse_wanted()).unwrap_or(false)
 }
 
 /// `DISARM_MOUSE`, and every end of the keyboard hook: remove the hook (nothing when it is not there).

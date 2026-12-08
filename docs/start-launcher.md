@@ -164,11 +164,20 @@ Windows itself opens Start after Win + click is [U] (D3; it only tells us what u
 
 ### 2.4 When the machine is active
 
-`active = launcher.enabled && launcher.win_key && !locked && !front_fullscreen`, written by the UI as an atomic on every
-settings apply, `on_foreground` / `on_fullscreen` (the `front_fullscreen` judgement the switcher already writes,
-`switcher::hook::set_front_fullscreen`) and WTS lock/unlock. The hook is **installed** while the switcher wants it
-(`Gate::hook()`, unchanged) **or** `active` is true; one hook serves both (§2.8). `switcher.in_fullscreen` keeps the
-hook over a game for the switcher only: the Win machine stays inactive there.
+`active = launcher.enabled && launcher.win_key && !locked && !front_fullscreen && !sticky_keys`, written by the UI as an
+atomic on every settings apply, `on_foreground` / `on_fullscreen` (the `front_fullscreen` judgement the switcher already
+writes, `switcher::hook::set_front_fullscreen`), WTS lock/unlock and a Sticky Keys change. The hook is **installed**
+while the switcher wants it (`Gate::hook()`, unchanged) **or** `active` is true; one hook serves both (§2.8).
+`switcher.in_fullscreen` keeps the hook over a game for the switcher only: the Win machine stays inactive there.
+
+**Sticky Keys (owner decision): while it is on, the launcher is inactive** and Windows' Start stays. A Win tap that
+Sticky Keys latches would open the panel and break the sticky Win shortcuts, so the launcher stays out. `sticky_keys` is `SPI_GETSTICKYKEYS` with `SKF_STICKYKEYSON`,
+read where the gate is recomputed (a setting, a fullscreen change, a lock), never per key. Because it can change with
+none of those, the app calls `Switcher::refresh_sticky()` from its `WM_SETTINGCHANGE` handler for `SPI_SETSTICKYKEYS`
+(L12); the gate then moves at once and the hook thread gives back whatever it holds.
+
+When the launcher goes inactive because a fullscreen app came to the front, the keys the machine held for the panel are
+**dropped**, not replayed (§2.7: nothing is injected into a game); they are counted and logged at most once a minute.
 
 **Fullscreen: Windows keeps its Start, by default and with no setting to change it.** Reasons: (1) anti-cheat (§2.7):
 over a game dbb then injects nothing on a Win press; (2) a game that binds or blocks the Win key keeps its behaviour;
@@ -1249,11 +1258,18 @@ pub struct View {
   pub fn switcher::hook::ack_launcher(seq: u32);
   pub fn switcher::hook::flush_typeahead(seq: u32);               // posts FLUSH(seq) to the hook thread (L1 `flush(seq)`)
   pub fn switcher::hook::decode_launcher(wparam: usize, lparam: isize) -> (dbb_launcher::winkey::Cmd, u32 /* tick */);
+  pub fn Switcher::refresh_sticky(&mut self);                     // Sticky Keys changed: read it again (§2.4); SwitchState::refresh_sticky wraps it
   ```
+  `switcher::hook` is `pub(crate)`. A key whose down the hook swallowed never reaches `GetAsyncKeyState`, so the thread
+  keeps the set of swallowed downs not yet released (`WinState`) and treats their auto-repeats as repeats: a held Ctrl+Esc
+  opens the panel once.
 - **Check:** every existing switcher test passes unchanged; new: the gate truth table (switcher × launcher × fullscreen
   × `in_fullscreen` × locked); `is_own_key` covers the four tags; a lifecycle test with `hook: false` (start, flush
   message, stop: one `EV_ENDED`); the procedure's order through the pure `decide` layer; `top_bar::system` builds tagged
-  inputs (pure test of the `INPUT` list). Dead code allowed until L15/L12: the five functions above.
+  inputs (pure test of the `INPUT` list); the flags the procedure reads (`life::active_flags`) against the gate truth
+  table; a repeat of a swallowed key; `refresh_sticky`. Dead code allowed until L15/L12: the four functions above that
+  the app calls (`set_launcher_panel_open`, `ack_launcher`, `flush_typeahead`, `decode_launcher`), `cmd::decode`,
+  `SwitchState::set_launcher` and `refresh_sticky`.
 
 #### L11 launcher core (L, about 950 lines)
 
@@ -1409,7 +1425,7 @@ pub struct View {
   `WM_APP_LAUNCHER` (ack, then `Launcher::toggle` on
   the cursor's monitor) and `WM_APP_LAUNCHER_DATA` (`on_data`) dispatch, both listed in `msgs::APP_MESSAGES`; settings
   apply → `Launcher::apply_settings` and `set_launcher_active`; foreground and fullscreen handlers and lock/unlock feed
-  `active`; resume → `Launcher::on_resume`; the app's deadline includes `Launcher::deadline`; start of the apps thread
+  `active`; the `WM_SETTINGCHANGE` handler calls `SwitchState::refresh_sticky` for `SPI_SETSTICKYKEYS` (§2.4); resume → `Launcher::on_resume`; the app's deadline includes `Launcher::deadline`; start of the apps thread
   after `DBB_UI_READY`; `platform.rs`: today's body of `open_start` becomes `pub fn open_windows_start(monitor)`, and
   `open_start` opens the launcher when `launcher.enabled`, else calls `open_windows_start` (the dock's Start item follows
   through it); `AppRequest::WindowsStart` → `open_windows_start(monitor of the panel)`; trace lines: Win-up tick →

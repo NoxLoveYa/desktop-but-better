@@ -19,7 +19,7 @@
 //! The thread posts to the app window ([`WM_APP_SWITCH`] for key commands, [`WM_APP_SWITCH_HOOK`] for its own life).
 //! The app answers a session with [`ack`] (it took it) and [`end`] (it closed it, for any reason).
 
-pub mod hook;
+pub(crate) mod hook;
 mod keys;
 mod life;
 pub mod overlay;
@@ -35,7 +35,7 @@ pub use hook::{ack, end, fullscreen_mask_in, set_front_fullscreen, Options, EV_E
 pub use keys::{Cmd, Post};
 pub use life::{Gate, LauncherGate};
 
-use life::{hook_wanted, thread_wanted, Act, Life};
+use life::{active_flags, hook_wanted, thread_wanted, Act, Life};
 
 /// A key command of the hook: `wParam` and `lParam` decode with [`Post::decode`]. Never coalesced.
 pub const WM_APP_SWITCH: u32 = WM_APP + 0x80;
@@ -135,6 +135,13 @@ impl Switcher {
         }
     }
 
+    /// Sticky Keys was switched on or off (the app's `WM_SETTINGCHANGE` with `SPI_SETSTICKYKEYS`): read it again and move
+    /// the launcher's gate. The fact is otherwise read only where a setting or a fact changes, never per key.
+    pub fn refresh_sticky(&mut self) {
+        let before = self.hook_now();
+        self.update(before);
+    }
+
     /// Install the hook again: Windows may have removed it silently over a long stall. Call on session unlock, resume
     /// from sleep and a display change. Does nothing while the hook is not wanted.
     pub fn reinstall(&mut self) {
@@ -203,8 +210,9 @@ impl Switcher {
         self.launcher.sticky = self.launcher.on && (self.sticky)();
         if self.opts.hook {
             // Before the thread starts or the hook installs, so the procedure never runs on a stale fact.
-            hook::set_switcher_active(self.gate.hook());
-            hook::set_launcher_active(self.launcher.active());
+            let flags = active_flags(&self.gate, &self.launcher);
+            hook::set_switcher_active(flags.switcher);
+            hook::set_launcher_active(flags.launcher);
         }
         if let Some(act) = self.life.sync(thread_wanted(&self.gate, &self.launcher)) {
             self.perform(act);

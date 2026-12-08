@@ -155,6 +155,11 @@ impl SwitchState {
         self.hook.reinstall();
     }
 
+    /// Sticky Keys was switched on or off (`WM_SETTINGCHANGE`, `SPI_SETSTICKYKEYS`): the launcher's gate reads it again.
+    pub(super) fn refresh_sticky(&mut self) {
+        self.hook.refresh_sticky();
+    }
+
     /// The app ends: the thread is asked to end (nothing waits).
     pub(super) fn stop(&mut self) {
         self.hook.stop();

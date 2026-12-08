@@ -101,6 +101,27 @@ fn sticky_keys_can_be_read_without_side_effects() {
 }
 
 #[test]
+fn lost_keys_are_logged_at_most_once_a_minute_and_none_are_forgotten() {
+    let t0 = Instant::now();
+    let mut log = LostLog::default();
+    assert_eq!(log.note(2, t0), Some(2), "the first line is at once");
+    assert_eq!(log.note(3, t0 + Duration::from_secs(1)), None);
+    assert_eq!(log.note(1, t0 + Duration::from_secs(59)), None);
+    assert_eq!(
+        log.note(0, t0 + Duration::from_secs(60)),
+        Some(4),
+        "a line after a minute holds all that waited"
+    );
+    assert_eq!(
+        log.note(0, t0 + Duration::from_secs(200)),
+        None,
+        "nothing pending"
+    );
+    assert_eq!(log.note(5, t0 + Duration::from_secs(230)), Some(5));
+    assert_eq!(log.note(1, t0 + Duration::from_secs(231)), None);
+}
+
+#[test]
 fn giving_back_with_nothing_held_is_a_no_op() {
     reset();
     give_back();

@@ -191,6 +191,45 @@ fn the_thread_and_the_hook_follow_the_switcher_or_the_launcher() {
 }
 
 #[test]
+fn the_flags_the_procedure_reads_follow_the_gates_and_make_the_hook_wanted_exactly_when_either_is_set(
+) {
+    // `SWITCHER_ACTIVE` and `LAUNCHER_ACTIVE` as `Switcher::update` writes them: the whole table.
+    for bits in 0..32u32 {
+        let (wanted, fullscreen, in_fullscreen, on, sticky) = (
+            bits & 1 != 0,
+            bits & 2 != 0,
+            bits & 4 != 0,
+            bits & 8 != 0,
+            bits & 16 != 0,
+        );
+        let s = gate(wanted, fullscreen, in_fullscreen);
+        let l = launcher(on, fullscreen, sticky);
+        let flags = active_flags(&s, &l);
+        let why = format!("{bits:#b}");
+        assert_eq!(
+            flags.switcher,
+            wanted && (in_fullscreen || !fullscreen),
+            "{why}"
+        );
+        assert_eq!(flags.launcher, on && !fullscreen && !sticky, "{why}");
+        assert_eq!(
+            flags.switcher || flags.launcher,
+            hook_wanted(&s, &l),
+            "{why}"
+        );
+    }
+    // Over a game with `in_fullscreen`: the switcher's machine runs, the launcher's does not.
+    let flags = active_flags(&gate(true, true, true), &launcher(true, true, false));
+    assert_eq!(
+        flags,
+        Active {
+            switcher: true,
+            launcher: false
+        }
+    );
+}
+
+#[test]
 fn in_fullscreen_keeps_the_hook_for_the_switcher_never_the_launcher() {
     // A game in front, `switcher.in_fullscreen` on, both features on: the hook stays, the Win machine is inactive.
     let s = gate(true, true, true);

@@ -9,16 +9,18 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use dbb_launcher::winkey::{Cmd, MouseHook, TYPEAHEAD_MS};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
 
 use super::cmd::encode;
 use super::decide::Part;
 use super::keyio::{read_physical, send_inputs};
 use super::replay::Held;
-use super::ui::{launcher_active, launcher_facts, COUNTERS, HOOK_TID, LAST_OPEN};
+use super::ui::{front_fullscreen, launcher_active, launcher_facts, COUNTERS, LAST_OPEN};
 use super::winstate::{Stepped, TimerAct, WinState};
 use super::{mouse, post_thread, MSG_ARM_MOUSE, MSG_DISARM_MOUSE, MSG_LOST};
 use crate::switcher::rules::{needs_physical, win_key_in, Physical};
@@ -117,7 +119,8 @@ fn post(app: isize, cmd: Cmd, tick: u32) -> bool {
 
 /// A thread message to this thread (its loop runs it after the procedure returns).
 pub(super) fn post_self(msg: u32, wparam: usize) {
-    post_thread(HOOK_TID.load(Ordering::Acquire), msg, wparam);
+    // SAFETY: a plain call.
+    post_thread(unsafe { GetCurrentThreadId() }, msg, wparam);
 }
 
 /// Replays the held keys with one `SendInput` and counts what was lost (the loop logs it).
@@ -187,19 +190,56 @@ pub(super) fn on_sync() {
 }
 
 /// The launcher gives the keyboard back (inactive, or the hook goes): the held keys are replayed, the timer and the
-/// scoped mouse hook go, the machine starts over.
+/// scoped mouse hook go, the machine starts over. Over a fullscreen app the held keys are dropped, not replayed: nothing
+/// is injected into a game (`docs/start-launcher.md` 2.7).
 pub(super) fn give_back() {
-    let held = with_state(|s| s.give_back(LAST_OPEN.load(Ordering::Acquire))).unwrap_or_default();
+    let replay = !front_fullscreen();
+    let held =
+        with_state(|s| s.give_back(LAST_OPEN.load(Ordering::Acquire), replay)).unwrap_or_default();
     kill_timer();
     mouse::remove();
     send_held(held);
 }
 
-/// Keys the machine had held and could not replay (a refused `SendInput`, a full buffer): one line, off the procedure.
+/// Keys the machine had held and could not replay (a refused `SendInput`, a full buffer, a fullscreen app in front): at
+/// most one line a minute, off the procedure. What a line leaves out is in the `lost` total of the line the thread logs
+/// when it ends.
 pub(super) fn on_lost(count: usize) {
-    log::info!(
-        "launcher: {count} typed key event(s) were not replayed (dropped or refused by SendInput)"
-    );
+    let now = Instant::now();
+    if let Some(n) = LOST_LOG.with(|l| l.borrow_mut().note(count, now)) {
+        log::info!(
+            "launcher: {n} typed key event(s) were not replayed (dropped or refused by SendInput)"
+        );
+    }
+}
+
+/// The least time between two `lost` lines.
+const LOST_LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// Lost events not yet logged, and when the last line was.
+#[derive(Default)]
+struct LostLog {
+    pending: usize,
+    last: Option<Instant>,
+}
+
+impl LostLog {
+    /// `count` more events were lost at `now`. `Some(n)`: log `n` (all that is pending) now.
+    fn note(&mut self, count: usize, now: Instant) -> Option<usize> {
+        self.pending += count;
+        let due = self
+            .last
+            .is_none_or(|t| now.saturating_duration_since(t) >= LOST_LOG_EVERY);
+        if !due || self.pending == 0 {
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.pending))
+    }
+}
+
+thread_local! {
+    static LOST_LOG: RefCell<LostLog> = const { RefCell::new(LostLog { pending: 0, last: None }) };
 }
 
 #[cfg(test)]

@@ -41,6 +41,11 @@ impl Hooks {
         }
     }
 
+    /// The keyboard hook is installed now.
+    pub(super) fn keyboard_held(&self) -> bool {
+        self.keyboard.is_some()
+    }
+
     pub(super) fn apply(&mut self, want: bool, force: bool) {
         if !self.enabled {
             return;
@@ -72,9 +77,7 @@ impl Hooks {
         match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_proc), module, 0) } {
             Ok(h) => {
                 // No session can be open on a hook that was just made.
-                let mut m = super::MACHINE.get();
-                m.reset();
-                super::MACHINE.set(m);
+                super::reset_switcher_machine();
                 self.keyboard = Some(h);
                 log::debug!("keyboard hook: installed");
             }

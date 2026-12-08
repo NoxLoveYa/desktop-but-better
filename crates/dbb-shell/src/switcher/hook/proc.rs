@@ -13,7 +13,8 @@ use super::{launch, switcher_part, HC_ACTION};
 use crate::switcher::rules::is_own_key;
 
 pub(super) unsafe extern "system" fn ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // A panic must not unwind into Windows: it would abort the process. A panic passes the key on.
+    // A panic must not unwind into Windows. This guard works in debug builds only: release builds set `panic = "abort"`
+    // (root `Cargo.toml`), where a panic ends the process before `catch_unwind` sees it. In debug a panic passes the key on.
     if code == HC_ACTION
         && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_key(lparam)))
             .unwrap_or(false)

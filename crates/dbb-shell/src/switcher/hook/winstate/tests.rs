@@ -76,7 +76,7 @@ fn a_launcher_that_was_never_active_is_skipped_and_one_that_was_runs_until_given
     assert!(!s.runs(false) && s.runs(true));
     s.key(down(0x41, 10), facts(0));
     assert!(s.engaged() && s.runs(false));
-    s.give_back(0);
+    s.give_back(0, true);
     assert!(!s.engaged() && !s.runs(false));
 }
 
@@ -231,6 +231,66 @@ fn ctrl_esc_is_swallowed_and_opens() {
 }
 
 #[test]
+fn the_auto_repeat_of_a_swallowed_key_is_a_repeat_though_the_system_never_saw_it_go_down() {
+    // A swallowed down never reaches `GetAsyncKeyState`, so every repeat of it arrives with `repeat == false`.
+    let mut s = WinState::new(0);
+    let ctrl_esc = |time| KeyIn {
+        ctrl: true,
+        ..down(ESC, time)
+    };
+    let first = s.key(ctrl_esc(100), facts(0));
+    assert!(first.verdict.post.is_some() && first.verdict.swallow);
+    s.posted(true);
+    for time in [530, 560, 590] {
+        let again = s.key(ctrl_esc(time), facts(1));
+        assert!(
+            again.verdict.swallow,
+            "a repeat of a swallowed key stays swallowed"
+        );
+        assert_eq!(
+            again.verdict.post, None,
+            "no second post: the panel does not flicker"
+        );
+    }
+    s.key(up(ESC, 700), facts(1));
+    // After the release the next press is a new one again.
+    let next = s.key(ctrl_esc(900), facts(1));
+    assert!(next.verdict.post.is_some(), "a new press toggles");
+}
+
+#[test]
+fn a_key_that_passed_is_never_taken_for_a_repeat() {
+    let mut s = WinState::new(0);
+    s.key(down(0x41, 100), facts(0));
+    s.key(up(0x41, 120), facts(0));
+    // Ctrl+Esc after plain keys that passed: not a repeat.
+    let st = s.key(
+        KeyIn {
+            ctrl: true,
+            ..down(ESC, 200)
+        },
+        facts(0),
+    );
+    assert!(st.verdict.post.is_some());
+}
+
+#[test]
+fn giving_the_keyboard_back_forgets_the_swallowed_keys() {
+    let mut s = WinState::new(0);
+    let ctrl_esc = |time| KeyIn {
+        ctrl: true,
+        ..down(ESC, time)
+    };
+    s.key(ctrl_esc(100), facts(0));
+    s.give_back(1, true);
+    let st = s.key(ctrl_esc(300), facts(1));
+    assert!(
+        st.verdict.post.is_some(),
+        "a lost up must not turn a new press into a repeat"
+    );
+}
+
+#[test]
 fn a_click_during_the_hold_spoils_the_tap() {
     let mut s = WinState::new(0);
     s.key(down(LWIN, 100), facts(0));
@@ -264,7 +324,7 @@ fn giving_the_keyboard_back_replays_what_is_held_and_starts_over() {
     open_panel(&mut s);
     s.set_timer(true);
     s.key(down(0x41, 200), facts(1));
-    let held = s.give_back(1);
+    let held = s.give_back(1, true);
     assert_eq!(vks(&held), [(0x41, false)]);
     assert!(!s.is_opening() && !s.engaged());
     assert_eq!(
@@ -282,6 +342,40 @@ fn giving_the_keyboard_back_replays_what_is_held_and_starts_over() {
             trigger: Trigger::WinKey
         })
     );
+}
+
+#[test]
+fn a_fullscreen_app_in_front_drops_the_held_keys_instead_of_replaying_them() {
+    let mut s = WinState::new(0);
+    open_panel(&mut s);
+    s.key(down(0x41, 200), facts(1));
+    s.key(down(0x42, 210), facts(1));
+    let held = s.give_back(1, false);
+    assert!(held.replay.is_none(), "nothing is injected into a game");
+    assert_eq!(held.lost, 2, "the two are counted");
+    assert!(!s.is_opening() && !s.engaged());
+}
+
+#[test]
+fn the_mouse_hook_is_wanted_only_for_a_hold_that_asked_for_it_and_is_not_over() {
+    let mut s = WinState::new(0);
+    assert!(!s.mouse_wanted());
+    s.key(down(LWIN, 100), facts(0));
+    assert!(s.mouse_wanted(), "a clean Win hold arms it");
+    s.key(up(LWIN, 150), facts(0));
+    assert!(
+        !s.mouse_wanted(),
+        "the hold ended before ARM_MOUSE reached the loop"
+    );
+    // A hold ended without the machine seeing its up: the mouse event says so.
+    s.key(down(LWIN, 400), facts(1));
+    assert!(s.mouse_wanted());
+    assert_eq!(s.mouse(Mouse::Button, 410, false), MouseHook::Disarm);
+    assert!(!s.mouse_wanted());
+    // Giving the keyboard back clears it.
+    s.key(down(LWIN, 600), facts(1));
+    s.give_back(1, true);
+    assert!(!s.mouse_wanted());
 }
 
 #[test]

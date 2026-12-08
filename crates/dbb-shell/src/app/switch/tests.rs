@@ -302,6 +302,38 @@ fn sticky_keys_keep_the_launcher_out_and_are_read_where_the_gate_is_recomputed()
     s.stop();
 }
 
+static STICKY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn sticky_flag() -> bool {
+    STICKY.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn a_sticky_keys_change_is_read_again_by_the_refresh_and_moves_the_gate_both_ways() {
+    use std::sync::atomic::Ordering::SeqCst;
+    STICKY.store(false, SeqCst);
+    let mut s = state_with(sticky_flag);
+    s.set_launcher(true);
+    assert!(s.hook.launcher_gate().active() && s.hook.hook_is_wanted());
+    // The owner turns Sticky Keys on: nothing changes until the app hears `WM_SETTINGCHANGE` and refreshes.
+    STICKY.store(true, SeqCst);
+    assert!(s.hook.launcher_gate().active(), "stale until refreshed");
+    s.refresh_sticky();
+    assert!(s.hook.launcher_gate().sticky && !s.hook.launcher_gate().active());
+    assert!(!s.hook.hook_is_wanted());
+    assert!(s.hook.thread_is_wanted(), "the thread stays parked");
+    // And off again.
+    STICKY.store(false, SeqCst);
+    s.refresh_sticky();
+    assert!(s.hook.launcher_gate().active() && s.hook.hook_is_wanted());
+    // With the launcher off the fact is not read.
+    s.set_launcher(false);
+    STICKY.store(true, SeqCst);
+    s.refresh_sticky();
+    assert!(!s.hook.launcher_gate().sticky);
+    s.stop();
+}
+
 #[test]
 fn a_lock_takes_the_launcher_and_an_unlock_gives_it_back() {
     let mut s = state_with(sticky_off);

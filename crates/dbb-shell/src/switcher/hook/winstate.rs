@@ -22,10 +22,40 @@ pub(super) struct Stepped {
     pub held: Held,
 }
 
+/// The virtual keys whose down this thread swallowed and has not seen released: a bit for each of the 256 codes, in fixed
+/// storage (the procedure never allocates).
+#[derive(Clone, Copy, Default)]
+struct KeySet([u64; 4]);
+
+impl KeySet {
+    const fn new() -> Self {
+        Self([0; 4])
+    }
+
+    fn contains(&self, vk: u32) -> bool {
+        self.0[(vk as usize >> 6) & 3] & (1 << (vk & 63)) != 0
+    }
+
+    fn set(&mut self, vk: u32, on: bool) {
+        let (word, bit) = ((vk as usize >> 6) & 3, 1u64 << (vk & 63));
+        if on {
+            self.0[word] |= bit;
+        } else {
+            self.0[word] &= !bit;
+        }
+    }
+}
+
 /// What the hook thread keeps for the launcher.
 pub(super) struct WinState {
     machine: Machine,
     buffer: Buffer,
+    /// Downs this thread swallowed whose up it has not seen. `GetAsyncKeyState` never learns of a swallowed down, so
+    /// the auto-repeat of such a key reads as a first press there: this set is what says it is a repeat.
+    swallowed: KeySet,
+    /// The machine asked for the scoped mouse hook and has not asked to remove it: a mirror of its armed hold, so the
+    /// thread installs the hook only for a hold that is still on when `ARM_MOUSE` reaches its loop.
+    mouse_armed: bool,
     /// A thread timer exists (the thread keeps it exactly while the machine is `Opening`).
     timer: bool,
     /// The machine saw an event while `active` and was not given back since: it runs even after `active` went false, so
@@ -39,6 +69,8 @@ impl WinState {
         Self {
             machine: Machine::with_seq(last_seq),
             buffer: Buffer::new(),
+            swallowed: KeySet::new(),
+            mouse_armed: false,
             timer: false,
             engaged: false,
         }
@@ -49,10 +81,19 @@ impl WinState {
         active || self.engaged
     }
 
-    /// Runs one event; a swallowed event the verdict says to hold or flush goes into the buffer.
-    pub(super) fn key(&mut self, k: KeyIn, f: Facts) -> Stepped {
+    /// Runs one event; a swallowed event the verdict says to hold or flush goes into the buffer. A down of a key this
+    /// thread swallowed before and has not seen released is a repeat, whatever the caller read from the system.
+    pub(super) fn key(&mut self, mut k: KeyIn, f: Facts) -> Stepped {
         self.engaged = true;
+        k.repeat |= !k.up && self.swallowed.contains(k.vk);
         let verdict = self.machine.key(k, f);
+        // A swallowed down is remembered until the key's up (any up, swallowed or not).
+        if k.up {
+            self.swallowed.set(k.vk, false);
+        } else if verdict.swallow {
+            self.swallowed.set(k.vk, true);
+        }
+        self.note_mouse(verdict.mouse);
         let held = apply(
             &mut self.buffer,
             verdict.ahead,
@@ -68,7 +109,22 @@ impl WinState {
 
     /// The scoped mouse hook's event (see [`Machine::mouse`]).
     pub(super) fn mouse(&mut self, m: Mouse, now: u32, win_down: bool) -> MouseHook {
-        self.machine.mouse(m, now, win_down)
+        let answer = self.machine.mouse(m, now, win_down);
+        self.note_mouse(answer);
+        answer
+    }
+
+    fn note_mouse(&mut self, hook: MouseHook) {
+        match hook {
+            MouseHook::Arm => self.mouse_armed = true,
+            MouseHook::Disarm => self.mouse_armed = false,
+            MouseHook::Keep => {}
+        }
+    }
+
+    /// The machine is in a hold that asked for the scoped mouse hook and was not told to drop it.
+    pub(super) fn mouse_wanted(&self) -> bool {
+        self.mouse_armed
     }
 
     /// The 600 ms timer fired.
@@ -97,10 +153,13 @@ impl WinState {
         self.timer = on;
     }
 
-    /// The launcher gives the keyboard back (it went inactive, or the hook goes): the held keys are replayed, the machine
-    /// starts over, numbering from `last_seq`. The caller removes the timer (its flag is off now) and the mouse hook.
-    pub(super) fn give_back(&mut self, last_seq: u32) -> Held {
-        let held = apply(&mut self.buffer, Ahead::Flush, None);
+    /// The launcher gives the keyboard back (it went inactive, or the hook goes): the held keys are replayed (`replay`)
+    /// or dropped and counted (a fullscreen app is in front: nothing is injected there, `docs/start-launcher.md` 2.7),
+    /// the machine starts over, numbering from `last_seq`; so does the set of swallowed keys. The caller removes the
+    /// timer (its flag is off now) and the mouse hook.
+    pub(super) fn give_back(&mut self, last_seq: u32, replay: bool) -> Held {
+        let ahead = if replay { Ahead::Flush } else { Ahead::Drop };
+        let held = apply(&mut self.buffer, ahead, None);
         *self = Self::new(last_seq);
         held
     }

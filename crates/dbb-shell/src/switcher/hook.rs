@@ -55,8 +55,8 @@ pub use ui::{
     set_launcher_active,
 };
 use ui::{
-    front_fullscreen, note_fullscreen_mask, ui_state, COUNTERS, HOOK_TID, LAST_SESSION,
-    LAUNCHER_ACKED, LAUNCHER_PANEL,
+    front_fullscreen, note_fullscreen_mask, switcher_active, ui_state, COUNTERS, HOOK_TID,
+    LAST_SESSION, LAUNCHER_ACKED, LAUNCHER_PANEL,
 };
 
 // --- what the app and the panel call (`docs/start-launcher.md` 2.9, 11.4 L10) ----------------------------------------------
@@ -300,6 +300,7 @@ fn message_loop(shared: &Shared) {
         }
         match msg.message {
             MSG_SYNC => {
+                note_switcher_flag(switcher_active());
                 apply(shared, false);
                 launch::on_sync();
             }
@@ -344,6 +345,24 @@ fn boost_thread() {
 thread_local! {
     /// The switcher machine the procedure runs: only this thread's procedure touches it.
     static MACHINE: Cell<Machine> = const { Cell::new(Machine::new(0)) };
+    /// The switcher's flag as the last `MSG_SYNC` saw it.
+    static SWITCHER_SEEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The switcher machine goes back to `Idle` (no session can be open on a hook that was just installed, or on a machine
+/// that did not run).
+fn reset_switcher_machine() {
+    let mut m = MACHINE.get();
+    m.reset();
+    MACHINE.set(m);
+}
+
+/// `MSG_SYNC` read the switcher's flag. A machine that did not run while the flag was off (the launcher alone held the
+/// hook) may still hold the session it had when the flag went off: it must not swallow keys for it once the flag is on.
+fn note_switcher_flag(on: bool) {
+    if SWITCHER_SEEN.replace(on) != on && on {
+        reset_switcher_machine();
+    }
 }
 
 /// The switcher machine for one event (`kb`, with `flags` its flags): the machine, its post and what to swallow. Under
