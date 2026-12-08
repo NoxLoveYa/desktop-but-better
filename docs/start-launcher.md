@@ -302,7 +302,8 @@ ranked by us). `launcher.history` off: nothing recorded, the file deleted at the
   is not the latest. **Generations increase for the life of the process and never restart**, not per panel session
   (the shell keeps one counter): `release` keeps the floor, so a request or answer of an earlier panel session can never
   pass for a new one. If the thread cannot be spawned, that query's generation gets an `Err` answer and the next query
-  tries again. No cancel call is relied on [U: `ICommand::Cancel` support by this provider]; a running query is left to
+  tries again. That `Err` is delivered **synchronously, on the caller's thread, inside `query`** (two locks held): the
+  `notify` callback must never call `query` (it would deadlock) and should only post to the UI. No cancel call is relied on [U: `ICommand::Cancel` support by this provider]; a running query is left to
   finish. Each command asks for `DBPROP_COMMANDTIMEOUT` = 2 s (`VT_I4`, `DBPROPSET_ROWSET`, optional, through
   `ICommandProperties::SetProperties`; a provider that refuses it keeps working) and a query over 2 s is logged at
   `debug`. Windows Search accepts the property (L7a live run: `SetProperties` Ok, status `DBPROPSTATUS_OK`); that it
@@ -1019,7 +1020,7 @@ pub struct View {
   ```rust
   pub struct AppEntry { pub id: String, pub name: String, pub target: Option<String> }
   pub enum AppsEvent { List(std::sync::Arc<Vec<AppEntry>>), Failed(String) }
-  pub fn start(notify: impl Fn(AppsEvent) + Send + 'static) -> Watcher;   // Drop ends the thread (joined)
+  pub fn start(notify: impl Fn(AppsEvent) + Send + Sync + 'static) -> Watcher; // Drop ends the thread (joined)
   pub fn nls::decompose(s: &str) -> String;                                // NormalizeString(NormalizationD)
   ```
 - **Check:** pure: dedupe by id, the 2 s debounce decision, event coalescing; `decompose("Café")` ends in U+0301;
@@ -1028,13 +1029,15 @@ pub struct View {
 
 #### L6b Control Panel items (M, about 350 lines)
 
-- **Owns:** `crates/dbb-win/src/control_panel/**` (`mod.rs`, `enumerate.rs`, `watch.rs`, `tests.rs`).
+- **Owns:** `crates/dbb-win/src/control_panel/**` (`mod.rs`, `enumerate.rs`, `watch.rs`, `modules.rs`, `tests.rs`).
 - **Inputs:** none beyond `windows` (the 2 s debounce is written here too; it is ten lines and L6 is parallel).
 - **Work:** §4.5. API:
   ```rust
   pub struct CplItem { pub id: String /* SIGDN_DESKTOPABSOLUTEPARSING */, pub name: String, pub canonical: Option<String> }
   pub enum CplEvent { List(std::sync::Arc<Vec<CplItem>>), Failed(String) }
-  pub fn start(notify: impl Fn(CplEvent) + Send + 'static) -> Watcher;    // Drop ends the thread (joined)
+  pub fn start(notify: impl Fn(CplEvent) + Send + 'static) -> Watcher;    // Drop waits ≤ 2 s, then leaks a hung worker
+  // A worker that comes back from a hung vendor module may call `notify` once after the drop: L11's callback must only
+  // post (to a window or channel that tolerates a closed receiver), never touch freed state.
   pub fn canonical_words(canonical: &str) -> Vec<String>;                  // "Microsoft.DeviceManager" -> ["device", "manager"]
   pub fn clsid_of(id: &str) -> Option<&str>;                               // the last "::{…}" of a parsing name
   ```
