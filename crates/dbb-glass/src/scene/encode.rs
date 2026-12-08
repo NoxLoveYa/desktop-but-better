@@ -87,42 +87,6 @@ pub(super) fn pass_labels(plan: &Plan) -> Vec<PassLabel> {
 }
 
 impl Scene {
-    /// What each pass of [`passes`](Scene::passes) draws now, one text per label: its size in
-    /// pixels, and for a decimated blur the decimation and the downsample pass folded into the
-    /// horizontal one. For the traces; built on each call, so never per frame.
-    pub fn pass_sizes(&self) -> Vec<String> {
-        let size = |s: [u32; 2]| format!("{}x{}", s[0], s[1]);
-        let mut out = Vec::with_capacity(self.plan.pass_count());
-        for step in &self.plan.steps {
-            match step {
-                Step::Blur { glass } => {
-                    let chain = self.glass_gpu(*glass).and_then(|g| g.blur.as_ref());
-                    let Some(sizes) = chain.map(|c| c.pass_sizes()) else {
-                        out.extend(["no chain".to_string(), "no chain".to_string()]);
-                        continue;
-                    };
-                    let scale = match sizes.decimation {
-                        1 => String::new(),
-                        d => format!(" 1/{d}"),
-                    };
-                    let down = sizes
-                        .downsample
-                        .map_or(String::new(), |d| format!(" +down {}", size(d)));
-                    out.push(format!("{}{scale}{down}", size(sizes.horizontal)));
-                    out.push(format!("{}{scale}", size(sizes.vertical)));
-                }
-                Step::Snapshot { .. } => {}
-                Step::WorkPass { .. } => out.push(
-                    self.plan
-                        .work_region
-                        .map_or("no region".to_string(), |r| size([r.w, r.h])),
-                ),
-                Step::TargetPass { .. } => out.push(size(output_view(&self.output).size)),
-            }
-        }
-        out
-    }
-
     /// Records a frame onto the registered Composite target, which holds the backdrop on
     /// entry. Call after a `prepare` that returned `true`. `ts` is a query set and the first
     /// slot: the `n`-th render pass writes slots `2n` and `2n + 1` from there.

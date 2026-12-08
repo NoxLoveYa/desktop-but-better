@@ -218,9 +218,6 @@ impl GlassWindow {
                     region.w,
                     region.h
                 );
-                if crate::trace::enabled() {
-                    crate::trace::gpu::watch_source(self.hwnd(), &mirror.counters());
-                }
                 self.refraction.source = Some(mirror);
                 self.refraction.source_monitor = Some(monitor);
                 self.refraction.region = Some(region);
