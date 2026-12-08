@@ -5,6 +5,7 @@
 //! `windows` crate: they are tested on any OS. The window (winit, egui, wgpu) is Windows only; the binary is thin
 //! and calls [`app::run`].
 
+pub mod fps;
 pub mod model;
 pub mod page;
 pub mod pins;
@@ -17,6 +18,8 @@ mod admin;
 pub mod app;
 #[cfg(windows)]
 mod clipboard;
+#[cfg(windows)]
+mod displays;
 #[cfg(windows)]
 mod gfx;
 #[cfg(windows)]

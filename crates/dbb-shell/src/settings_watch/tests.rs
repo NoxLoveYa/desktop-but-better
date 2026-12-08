@@ -201,6 +201,7 @@ fn the_keys_of_other_packages_do_not_touch_the_plan() {
         "dock.bounce",
         "motion.animations",
         "motion.speed",
+        "motion.fps_ratio",
         "accent.color",
         "accent.highlights",
     ]))
@@ -211,7 +212,7 @@ fn the_keys_of_other_packages_do_not_touch_the_plan() {
 #[test]
 fn motion_accent_and_bounce_keys_run_their_hooks() {
     assert_eq!(hooks(&[]), Hooks::default());
-    for k in ["motion.animations", "motion.speed"] {
+    for k in ["motion.animations", "motion.speed", "motion.fps_ratio"] {
         assert_eq!(
             hooks(&keys(&[k])),
             Hooks {
@@ -294,9 +295,12 @@ fn each_p3b_key_is_a_key_of_the_file() {
     use dbb_config::AccentColor;
     let old = Settings::default();
     type Edit = fn(&mut Settings);
-    let edits: [(&str, Edit); 6] = [
+    let edits: [(&str, Edit); 7] = [
         ("motion.animations", |s| s.motion.animations = false),
         ("motion.speed", |s| s.motion.speed = 2.0),
+        ("motion.fps_ratio", |s| {
+            s.motion.fps_ratio.set("\\\\.\\DISPLAY1", 0.5)
+        }),
         ("accent.color", |s| s.accent.color = AccentColor::System),
         ("accent.highlights", |s| s.accent.highlights = true),
         ("clock.date_format", |s| s.clock.date_format = "none".into()),

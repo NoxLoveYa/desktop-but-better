@@ -4,7 +4,7 @@
 //!
 //! Pages without rows (Pinned apps, Advanced, About) are drawn by hand.
 
-use dbb_config::{Choice, Num, Pin, Settings};
+use dbb_config::{Choice, FpsRatio, Num, Pin, Settings};
 
 use crate::page::Page;
 
@@ -23,6 +23,8 @@ pub enum Value {
     Name(String),
     /// `dock.pinned`.
     Pins(Vec<Pin>),
+    /// `motion.fps_ratio`: the ratio of every monitor (no row: the Animation frame rate card draws it).
+    Ratios(FpsRatio),
 }
 
 /// One option of a choice row. `note` is set while the option cannot be used yet: it is shown greyed with that note.
