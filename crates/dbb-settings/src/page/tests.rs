@@ -37,7 +37,7 @@ fn the_presets_page_follows_appearance_and_has_short_forms() {
 
 #[test]
 fn the_launcher_page_takes_page_launcher() {
-    for form in ["--page=launcher", "--page=Launcher"] {
+    for form in ["--page=launcher", "--page=Launcher", "--page=start"] {
         assert_eq!(
             parse_args(&args(&[form])).unwrap().page,
             Some(Page::Launcher)

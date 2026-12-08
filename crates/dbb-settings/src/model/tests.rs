@@ -50,8 +50,16 @@ fn reset_restores_the_release_defaults_but_keeps_the_pins_and_the_signin_mirror(
     s.dock.windows_pins = vec!["path:a.exe".into()];
     s.dock.unpinned = vec!["path:b.exe".into()];
     s.start_at_signin = true;
+    s.launcher.pinned = Some(vec![Pin {
+        path: Some("c.exe".into()),
+        ..Pin::default()
+    }]);
     reset(&mut s);
     let mut want = dbb_config::release_defaults();
+    want.launcher.pinned = Some(vec![Pin {
+        path: Some("c.exe".into()),
+        ..Pin::default()
+    }]);
     assert!(want.dock.start_button && want.top_bar.tray);
     want.dock.pinned = vec![Pin {
         path: Some("a.exe".into()),
