@@ -24,11 +24,6 @@ const HOLD_DOWN: Verdict = Verdict {
     mouse: MouseHook::Arm,
     ..Verdict::PASS
 };
-/// Ctrl+Win: masked, no hold, no up to wait for.
-const CTRL_WIN: Verdict = Verdict {
-    mask: true,
-    ..Verdict::PASS
-};
 /// The up of a hold.
 const HOLD_UP: Verdict = Verdict {
     tap: Tap::Up,
@@ -76,7 +71,7 @@ fn only_vkff_uses_the_other_key() {
 }
 
 #[test]
-fn the_down_mask_is_sent_by_every_strategy_but_up_and_a_hold_less_press_is_always_masked() {
+fn the_down_mask_is_sent_by_every_strategy_but_up() {
     for s in ALL {
         let key = Some(s.mask_vk());
         let waits = s == Strategy::Up;
@@ -84,11 +79,6 @@ fn the_down_mask_is_sent_by_every_strategy_but_up_and_a_hold_less_press_is_alway
             down_mask(s, HOLD_DOWN),
             if waits { None } else { key },
             "{s:?}"
-        );
-        assert_eq!(
-            down_mask(s, CTRL_WIN),
-            key,
-            "Ctrl+Win has no up to wait for: {s:?}"
         );
         assert_eq!(down_mask(s, HOLD_UP), None, "{s:?}");
         assert_eq!(down_mask(s, Verdict::PASS), None, "{s:?}");
@@ -101,7 +91,6 @@ fn the_up_is_replaced_only_for_the_up_of_a_hold_under_up_and_both() {
         let on = matches!(s, Strategy::Up | Strategy::Both);
         assert_eq!(replaces_up(s, HOLD_UP), on, "{s:?}");
         assert!(!replaces_up(s, HOLD_DOWN), "{s:?}");
-        assert!(!replaces_up(s, CTRL_WIN), "{s:?}");
         assert!(!replaces_up(s, Verdict::PASS), "{s:?}");
     }
 }
@@ -402,10 +391,7 @@ fn a_down_mask_is_one_pair_and_ends_the_call_without_touching_the_up() {
 }
 
 #[test]
-fn a_hold_less_press_is_masked_at_once_and_a_refused_mask_leaves_the_press_unmasked() {
-    let (calls, sent) = run(Strategy::Up, CTRL_WIN, false, true);
-    assert_eq!(calls, [PAIR]);
-    assert!(!sent.swallow);
+fn a_refused_mask_leaves_the_press_unmasked() {
     let mut calls = 0;
     let sent = send_win_mask(
         Strategy::Down,
@@ -485,7 +471,7 @@ fn an_up_the_launcher_may_no_longer_replace_passes_untouched_and_other_events_ne
         );
     }
     for s in ALL {
-        for v in [HOLD_DOWN, CTRL_WIN, Verdict::PASS] {
+        for v in [HOLD_DOWN, Verdict::PASS] {
             send_win_mask(s, LWIN_KEY, v, false, || panic!("asked at {v:?}"), |_| 0);
         }
     }

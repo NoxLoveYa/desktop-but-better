@@ -94,8 +94,9 @@ pub(super) fn strategy() -> Strategy {
     })
 }
 
-/// The mask key to send right after this event: `None` for none. A Win down that starts a hold waits for its up under
-/// `up`; a Win down that starts none (Ctrl+Win, Shift+Win: no up is waited for) is masked at once under every strategy.
+/// The mask key to send right after this event: `None` for none. A Win down that starts a hold (`Tap::Down`, Ctrl+Win
+/// and Shift+Win too) waits for its up under `up`; a masked verdict that starts none is masked at once under every
+/// strategy.
 pub(super) fn down_mask(s: Strategy, v: Verdict) -> Option<u16> {
     let waits = v.tap == Tap::Down && !s.on_down();
     (v.mask && !waits).then(|| s.mask_vk())

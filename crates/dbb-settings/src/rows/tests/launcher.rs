@@ -73,9 +73,12 @@ fn the_rows_say_what_the_spec_says() {
     let full = hint("launcher.in_fullscreen");
     for needle in [
         "Off is the default and recommended",
-        "one unassigned key (0xE8) into the game on each Windows key press",
-        "anti-cheat software can see it",
-        "takes the focus from the game",
+        "takes the focus from it",
+        "A keyboard hook keeps running over the game",
+        "replaces the release of the Windows key with its own key events",
+        "an unassigned key, 0xE8, and a Windows key up",
+        "may send a short Alt tap",
+        "anti-cheat software can see all of this",
     ] {
         assert!(full.contains(needle), "{needle}: {full}");
     }

@@ -16,7 +16,8 @@ static FRONT_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// key the hook sends over a fullscreen app (its menu mask key).
 static KEYS_IN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// `launcher.in_fullscreen` is on (with the launcher and its Win key): the Win machine runs over a fullscreen app, so the
-/// replay of its type-ahead is not dropped there (the keys go to the launcher's panel, `launch::replay_drops`).
+/// replay of its type-ahead that the UI's `FLUSH` asks for is not dropped there (the keys go to the launcher's panel,
+/// `launch::replay_drops`).
 static LAUNCHER_IN_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// The newest session over which the hook sent its mask key while a fullscreen app was in front (for the session's log
 /// line).

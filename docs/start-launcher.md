@@ -156,7 +156,8 @@ repeat) Win down is judged by `wins_down`, the physical state, so a lost Win up 
 | WinHeld | the same Win down, repeat | — | pass |
 | WinHeld | the same Win down, not repeat | — | its up was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
 | WinHeld | a fresh down of the other Win key while the held one is physically up (`wins_down` lacks its bit) | - | the up of the held key was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
-| WinHeld | any other key event (the other Win key with the held one down, a modifier, a letter, its up) | — | pass, `clean = false`; a fresh down (not repeat, not an up) also sets `chord` |
+| WinHeld | a fresh down of any other key (not repeat) while the held Win key is physically up (`wins_down` lacks its bit) | — | the up of the held key was lost, in an armed hold too: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again (a plain Win tap whose up was lost, then Ctrl+Esc, opens ours) |
+| WinHeld | any other key event (the other Win key with the held one down, a modifier, a letter, its up) | — | pass, `clean = false`; a fresh down (not repeat, not an up) of a key that is none of Win, Ctrl, Alt, Shift also sets `chord`. A modifier alone is no shortcut: a bare Win+Shift, Win+Ctrl or Win+Alt tap keeps `tap: Up` (Windows has no action to run for it) |
 | WinHeld | mouse `Button` or `Wheel` | — | `clean = false` (decision 4) |
 | WinHeld | the same Win up | `clean`, `active`, `panel_open` | pass, `Disarm`, post `Close`, go `Idle` |
 | WinHeld | the same Win up | `clean`, `active`, panel closed | pass, `Disarm`, post `Open { seq + 1, WinKey }`; post ok: go `Opening`; failed: `Idle` (forget the open, next Win down goes to Windows) |
@@ -225,8 +226,10 @@ When the launcher goes inactive because a fullscreen app came to the front, the 
 **dropped**, not replayed (§2.7: nothing is injected into a game); they are counted and logged at most once a minute.
 This holds with `launcher.in_fullscreen` too: a launcher that stands down (a setting switched off, Sticky Keys, the hook
 going) over a game gives its keys back to nobody. Only a launcher that **stays active** over a game replays: the keys it
-held go out when the panel took the foreground (`FLUSH`) or when the 600 ms timer ran out, and they are not dropped
-there, because they are the user's own and belong to our panel (`hook::launch::replay_drops`).
+held go out when the panel took the foreground (`FLUSH`), and they are not dropped there, because they are the user's
+own and belong to our panel. Any other replay over a game, the 600 ms timer and a full buffer included, **drops** the keys
+(counted and logged like the others): without the `FLUSH` the panel may not have the foreground yet, and the keys would
+land in the game (`hook::launch::replay_drops`).
 
 **Fullscreen: Windows keeps its Start, by default.** Reasons: (1) anti-cheat (§2.7): over a game dbb then injects
 nothing on a Win press; (2) a game that binds or blocks the Win key keeps its behaviour; (3) an exclusive-fullscreen
@@ -837,7 +840,7 @@ already revealed by the pointer and hides by its own rule when the pointer leave
 |---|---|---|---|---|
 | `launcher.enabled` | false | **true** (decision 1) | The logo, the dock's Start item and (with the next key) the keyboard open the dbb launcher | "Use the dbb launcher instead of Start". Description: "A glass search panel for apps, files, settings and power. Windows' Start stays one click away in its footer." |
 | `launcher.win_key` | true | true | Win alone and Ctrl+Esc open it (uses the keyboard hook). Counts only with `enabled` | "Open it with the Windows key". Description: "Windows key shortcuts such as Win+E keep working. Windows' own Start still opens over full-screen games (unless you turn that on below), administrator windows and the lock screen. This uses a keyboard hook and, on each Windows key press, sends one unassigned key (0xE8); anti-cheat software in a windowed game can see both." |
-| `launcher.in_fullscreen` | false | false | The Win machine and its keys also work over a fullscreen app (a game): §2.4. Counts only with `enabled` and `win_key` | "Also over full-screen games" (shown on the Start card, shut while `launcher.win_key` is off). Description: "Off is the default and recommended: in a full-screen game the Windows key is Windows' own. On, the launcher also opens over a full-screen game. dbb then sends one unassigned key (0xE8) into the game on each Windows key press, and the game's anti-cheat software can see it. The launcher also takes the focus from the game." |
+| `launcher.in_fullscreen` | false | false | The Win machine and its keys also work over a fullscreen app (a game): §2.4. Counts only with `enabled` and `win_key` | "Also over full-screen games" (shown on the Start card, shut while `launcher.win_key` is off). Description: "Off is the default and recommended: in a full-screen game the Windows key is Windows' own. On, the launcher also opens over a full-screen game and takes the focus from it. A keyboard hook keeps running over the game. dbb replaces the release of the Windows key with its own key events (an unassigned key, 0xE8, and a Windows key up), and opening the launcher may send a short Alt tap. The game's anti-cheat software can see all of this." (The row has one gate in the settings table, `launcher.win_key`; the `launcher.enabled` condition is not chained.) |
 | `launcher.file_search` | true | true | Files from the Windows Search index | "Search files". Description: "Uses the Windows Search index on this PC; nothing leaves it." |
 | `launcher.recent_files` | true | true | The Recent section | "Show recent files". Description: "Also hidden when Windows does not keep recent items." |
 | `launcher.history` | true | true | Learn from picks (§4.1) | "Learn from what I open". Description: "Kept on this PC. Switching it off deletes what was learned." |
@@ -1635,7 +1638,7 @@ pub struct View {
 | # | Check |
 |---|---|
 | D1 | Win alone opens ours on the cursor's monitor; again closes it; Windows' Start never flashes |
-| D2 | Win+E, R, X, D, L, V, Tab, Shift+S, arrows, 1..9, Win+., Copilot key, Win+Space: exactly Windows' behaviour, and our panel never opens after them. Run it again under the default `up` strategy (D2 was first run with the mask at the down); Win+Space (input language) and Win+L (lock) first, since a shortcut keeps its real up untouched there |
+| D2 | Win+E, R, X, D, L, V, Tab, Shift+S, arrows, 1..9, Win+., Copilot key, Win+Space: exactly Windows' behaviour, and our panel never opens after them. Run it again under the default `up` strategy (D2 was first run with the mask at the down); Win+Space (input language) and Win+L (lock) first, since a shortcut keeps its real up untouched there. Also Win then Shift / Ctrl / Alt, release: no Start (ours does not open, Windows' does not either) |
 | D3 | Win + click, Win + wheel, Win + drag: no panel; note what Windows itself does with the feature off |
 | D4 | Ctrl+Esc opens and closes ours; Ctrl+Shift+Esc opens Task Manager |
 | D5 | Type-ahead: Win then "notepad" + Enter at full speed, ten times: every letter lands in the field |

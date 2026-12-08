@@ -158,24 +158,25 @@ fn a_replay_with_no_fullscreen_app_in_front_is_sent_whole() {
 }
 
 #[test]
-fn over_a_fullscreen_app_only_a_launcher_that_stays_active_replays_and_never_a_give_back() {
-    // (fullscreen, giving_back, launcher.in_fullscreen) -> dropped
-    for (fullscreen, giving_back, in_fullscreen, want) in [
+fn over_a_fullscreen_app_only_the_flush_replays_and_only_with_the_setting_on() {
+    // (fullscreen, after_flush, launcher.in_fullscreen) -> dropped
+    for (fullscreen, after_flush, in_fullscreen, want) in [
         (false, false, false, false),
         (false, true, false, false),
         (false, false, true, false),
         (false, true, true, false),
         // A launcher that is inactive over a game never holds keys; a replay that still comes is dropped.
-        (true, false, false, true),
         (true, true, false, true),
-        // The setting is on: the panel's keys reach it, but a launcher letting go still injects nothing into a game.
-        (true, false, true, false),
-        (true, true, true, true),
+        (true, false, false, true),
+        // The setting is on: the FLUSH comes after the panel took the foreground, so the keys reach it. The timer, a
+        // full buffer and a give-back may reach the game, so they are dropped.
+        (true, true, true, false),
+        (true, false, true, true),
     ] {
         assert_eq!(
-            replay_drops(fullscreen, giving_back, in_fullscreen),
+            replay_drops(fullscreen, after_flush, in_fullscreen),
             want,
-            "fullscreen {fullscreen}, giving_back {giving_back}, in_fullscreen {in_fullscreen}"
+            "fullscreen {fullscreen}, after_flush {after_flush}, in_fullscreen {in_fullscreen}"
         );
     }
 }
@@ -205,10 +206,19 @@ fn the_win_mask_goes_over_a_fullscreen_app_only_with_the_launcher_setting_on() {
 
 #[test]
 fn the_type_ahead_reaches_the_panel_over_a_fullscreen_app_with_the_setting_on() {
-    let drop = replay_drops(true, false, true);
+    let drop = replay_drops(true, true, true);
     let (replay, lost) = plan_replay(held_keys(3, 0), drop);
     assert_eq!(replay.expect("a batch").inputs().len(), 3);
     assert_eq!(lost, 0);
+}
+
+#[test]
+fn the_type_ahead_timer_drops_the_keys_over_a_fullscreen_app_even_with_the_setting_on() {
+    // The timer is not a FLUSH: the panel may not have the foreground, so the keys would land in the game.
+    let drop = replay_drops(true, false, true);
+    let (replay, lost) = plan_replay(held_keys(3, 0), drop);
+    assert!(replay.is_none());
+    assert_eq!(lost, 3);
 }
 
 #[test]

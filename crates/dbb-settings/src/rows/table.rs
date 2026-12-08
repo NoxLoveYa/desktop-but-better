@@ -360,7 +360,7 @@ pub const ROWS: &[Row] = &[
             "Start",
             "launcher.in_fullscreen",
             "Also over full-screen games",
-            "Off is the default and recommended: in a full-screen game the Windows key is Windows' own. On, the launcher also opens over a full-screen game. dbb then sends one unassigned key (0xE8) into the game on each Windows key press, and the game's anti-cheat software can see it. The launcher also takes the focus from the game.",
+            "Off is the default and recommended: in a full-screen game the Windows key is Windows' own. On, the launcher also opens over a full-screen game and takes the focus from it. A keyboard hook keeps running over the game. dbb replaces the release of the Windows key with its own key events (an unassigned key, 0xE8, and a Windows key up), and opening the launcher may send a short Alt tap. The game's anti-cheat software can see all of this.",
             Control::Toggle,
         ),
     ),

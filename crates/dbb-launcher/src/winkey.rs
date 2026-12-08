@@ -41,6 +41,9 @@ pub const STALE_MS: u32 = 300;
 pub const TYPEAHEAD_MS: u32 = 600;
 
 const VK_ESCAPE: u32 = 0x1B;
+const VK_SHIFT: u32 = 0x10;
+const VK_LSHIFT: u32 = 0xA0;
+const VK_RSHIFT: u32 = 0xA1;
 const VK_CONTROL: u32 = 0x11;
 const VK_MENU: u32 = 0x12;
 const VK_LWIN: u32 = 0x5B;
@@ -119,6 +122,11 @@ const fn is_modifier_vk(vk: u32) -> bool {
         vk,
         VK_LWIN | VK_RWIN | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU
     )
+}
+
+/// Shift is not in [`is_modifier_vk`]: typing holds it like any key, it is no shortcut of its own (§2.2).
+const fn is_shift_vk(vk: u32) -> bool {
+    matches!(vk, VK_SHIFT | VK_LSHIFT | VK_RSHIFT)
 }
 
 impl Machine {
@@ -294,6 +302,17 @@ impl Machine {
         }
     }
 
+    /// The up of the held Win key was never seen: handle `k` as in `Idle`. The hook that was armed for the lost hold
+    /// goes unless `k` arms it again.
+    fn start_over(&mut self, k: KeyIn, f: Facts, armed: bool) -> Verdict {
+        self.state = State::Idle;
+        let mut v = self.idle(k, f);
+        if armed && v.mouse != MouseHook::Arm {
+            v.mouse = MouseHook::Disarm;
+        }
+        v
+    }
+
     fn in_win_held(&mut self, k: KeyIn, f: Facts) -> Verdict {
         let State::WinHeld {
             vk,
@@ -310,18 +329,12 @@ impl Machine {
             // A new press of the same key, or of the other Win key while the held one is physically up: the up of
             // the held key was never seen. Start over; the hook that was armed for the lost hold goes unless the new
             // press arms it again.
-            self.state = State::Idle;
-            let mut v = self.idle(k, f);
-            if armed && v.mouse != MouseHook::Arm {
-                v.mouse = MouseHook::Disarm;
-            }
-            return v;
+            return self.start_over(k, f, armed);
         }
-        if !armed && !k.up && !k.repeat && k.wins_down & win_bit(vk) == 0 {
-            // No mouse hook watches this hold (Ctrl+Win, Shift+Win, or it was disarmed) and the held Win key is
-            // physically up: its up was never seen. Start over, as for a lost Ctrl+Win up before holds were tracked.
-            self.state = State::Idle;
-            return self.idle(k, f);
+        if !k.up && !k.repeat && k.wins_down & win_bit(vk) == 0 {
+            // Another key goes down while the held Win key is physically up: its up was never seen (an armed hold
+            // too, when the mouse hook has not met it yet). Start over.
+            return self.start_over(k, f, armed);
         }
         let mut v = Verdict::PASS;
         if k.time.wrapping_sub(since) > HOLD_MAX_MS {
@@ -333,7 +346,9 @@ impl Machine {
         }
         if k.vk != vk {
             clean = false;
-            chord |= !k.up && !k.repeat;
+            // A modifier is no shortcut by itself (a bare Win+Shift tap has no Windows action): only a key that is
+            // not a modifier makes the hold a chord.
+            chord |= !k.up && !k.repeat && !is_modifier_vk(k.vk) && !is_shift_vk(k.vk);
         } else if k.up {
             self.state = State::Idle;
             v.mouse = MouseHook::Disarm;
