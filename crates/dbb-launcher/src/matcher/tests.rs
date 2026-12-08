@@ -129,7 +129,26 @@ fn a_query_of_only_separators_and_spaces_matches_nothing() {
         }
     }
     assert!(!has_word_chars(&fold("- .")));
+    assert!(!has_word_chars(&fold("\u{a0}\u{3000}")));
     assert!(has_word_chars(&fold("-a")));
+    // No query words: nothing prefixes in order, whatever the name.
+    assert!(!words_prefix_in_order(&fold("Notepad"), &fold(" - ")));
+}
+
+#[test]
+fn any_whitespace_splits_the_words_of_a_name_and_a_query() {
+    let vsc = "Visual Studio Code";
+    for q in ["visual\u{a0}studio", "visual\u{3000}studio", "vis\tcod"] {
+        assert_eq!(s(vsc, q), Some((Tier::WordPrefix, 800)), "{q:?}");
+    }
+    assert_eq!(s(vsc, "code\u{a0}"), Some((Tier::WordPrefix, 800)));
+    assert_eq!(s(vsc, "\u{3000}code"), Some((Tier::WordPrefix, 800)));
+    // The same words in a name that uses a no-break space.
+    assert_eq!(
+        s("Visual\u{a0}Studio Code", "studio"),
+        Some((Tier::WordPrefix, 800))
+    );
+    assert_eq!(s("Visual\u{a0}Studio", "vs"), Some((Tier::Initials, 700)));
 }
 
 #[test]

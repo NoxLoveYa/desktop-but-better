@@ -35,6 +35,15 @@ fn separators_split_words_and_stay_in_the_text() {
 }
 
 #[test]
+fn any_whitespace_splits_words() {
+    assert_eq!(fold("visual\u{a0}studio").word_starts, vec![0, 8]);
+    assert_eq!(fold("visual\u{3000}studio").word_starts, vec![0, 9]);
+    assert_eq!(fold("a\tb\u{2003}c").word_starts, vec![0, 2, 6]);
+    assert!(is_separator('\u{a0}') && is_separator('\t') && is_separator('\u{3000}'));
+    assert!(!is_separator('a') && !is_separator('+'));
+}
+
+#[test]
 fn empty_and_marks_only() {
     assert_eq!(fold(""), Folded::default());
     assert_eq!(fold("\u{301}"), Folded::default());

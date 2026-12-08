@@ -45,16 +45,14 @@ fn words(f: &Folded) -> impl Iterator<Item = &str> {
 
 /// Whether the query has a character to match: a text of only whitespace and separators (`.`, `-`, `_`) has none.
 pub fn has_word_chars(query: &Folded) -> bool {
-    query
-        .text
-        .chars()
-        .any(|c| !is_separator(c) && !c.is_whitespace())
+    query.text.chars().any(|c| !is_separator(c))
 }
 
-/// Each query word prefixes a name word, in order.
+/// Each query word prefixes a name word, in order. A query with no words matches nothing.
 fn words_prefix_in_order(name: &Folded, query: &Folded) -> bool {
     let mut name_words = words(name);
-    words(query).all(|q| name_words.any(|w| w.starts_with(q)))
+    let mut query_words = words(query).peekable();
+    query_words.peek().is_some() && query_words.all(|q| name_words.any(|w| w.starts_with(q)))
 }
 
 /// The query equals the initials of the name's words (separators of the query ignored).

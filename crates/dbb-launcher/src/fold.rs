@@ -5,9 +5,9 @@
 
 use crate::catalog::Folded;
 
-/// Whether `c` separates words (space, `-`, `_`, `.`).
+/// Whether `c` separates words (any whitespace, `-`, `_`, `.`).
 pub fn is_separator(c: char) -> bool {
-    matches!(c, ' ' | '-' | '_' | '.')
+    matches!(c, '-' | '_' | '.') || c.is_whitespace()
 }
 
 /// The combining mark blocks of §4.1: U+0300–036F, 1AB0–1AFF, 1DC0–1DFF, 20D0–20FF, FE20–FE2F.

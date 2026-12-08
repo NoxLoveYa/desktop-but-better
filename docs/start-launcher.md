@@ -236,8 +236,8 @@ Uninstallers ("Uninstall X") stay in the list with a rank penalty (§4.1). Dupli
 
 **Folding.** NFD decomposition by Windows (`NormalizeString(NormalizationD)`, `dbb_win::nls::decompose`, called by the
 producer: the pure crate gets the decomposed text), then drop the combining marks (U+0300–036F, 1AB0–1AFF, 1DC0–1DFF,
-20D0–20FF, FE20–FE2F) and lower-case (`char::to_lowercase`). "Café" and "cafe" match. Words split on space, `-`, `_`,
-`.`, and lower→upper case changes ("VSCode": `vs`, `code`); the word starts are kept with the folded text
+20D0–20FF, FE20–FE2F) and lower-case (`char::to_lowercase`). "Café" and "cafe" match. Words split on any whitespace
+(no-break and ideographic spaces too), `-`, `_`, `.`, and lower→upper case changes ("VSCode": `vs`, `code`); the word starts are kept with the folded text
 (`catalog::Folded`), because the case is gone after folding.
 
 **Tiers** of one candidate string against the folded query:
@@ -261,7 +261,7 @@ keyword match scores its tier − 150. The best of name and keywords counts.
 |---|---|
 | Frequency and recency | `min(250, 80 × ln(1 + u))`, `u` = Σ over the item's picks of 0.5^(age in days / 14), stored as one decayed value and its day (`usage.rs`) |
 | Learned pick | +300 when this exact folded query (1 to 12 chars) last led to this item |
-| Kind | app +30, setting 0, Control Panel item −20 (the Settings page wins a tie of equal names), action −50; power and update actions only at tier ≥ 800, never fuzzy, and only for a query of 2 or more folded characters ("a" must not find "Update and restart" through "and"); update actions only while updates are pending (§7.1) |
+| Kind | app +30, setting 0, Control Panel item −20 (the Settings page wins a tie of equal names), action −50; power and update actions only at tier ≥ 800, never fuzzy, and only for a query of 2 or more folded characters that are neither separators nor whitespace ("a" and "a " must not find "Update and restart" through "and", " l" must not find Lock); update actions only while updates are pending (§7.1) |
 | Uninstaller | −200 for names starting "Uninstall" (folded, in the user's language list of one word: English only, [U] others) |
 
 Ties: higher `u`, shorter name, then alphabetical. **Top hit** = the best instant item when its score ≥ 500; it is the
@@ -888,7 +888,8 @@ pub struct View {
   absent when `updates_pending` is false**; usage decay (14-day half-life) and cap; learned pick +300; uninstaller
   penalty; ties; section caps (Settings 4 counts Control Panel rows too); top hit ≥ 500; usage JSON round trip, caps
   (500/300), bad file → `None`, 20,000 items and picks load in under 1 s; separator-only queries (`.`, `-`, `_`) match
-  nothing; one-character queries match no action; `rank` of 3,000 synthetic entries under 30 ms in a debug test.
+  nothing; one-character queries match no action, spaces and separators not counted (`"a "`, `" l"`, `"s "`); a no-break
+  or ideographic space splits words like an ASCII space (`"visual\u{a0}studio"`, `"code\u{a0}"`); `rank` of 3,000 synthetic entries under 30 ms in a debug test.
 
 #### L3 calculator (M, about 450 lines)
 

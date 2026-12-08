@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 
 use crate::actions;
 use crate::catalog::{Entry, Folded, Kind};
+use crate::fold::is_separator;
 use crate::matcher::{self, KEYWORD_PENALTY};
 use crate::usage::{Usage, MAX_QUERY_CHARS};
 
@@ -25,13 +26,16 @@ const fn kind_bonus(kind: Kind) -> i32 {
 }
 
 /// Folded characters an action needs in the query before it matches ("a" must not find "Update and restart").
+/// Separators and whitespace do not count: "a " and " l" are one character.
 const ACTION_MIN_QUERY_CHARS: usize = 2;
 
 /// The best score of the name and the keywords (a keyword match loses 150). Actions only count at tier word prefix or
-/// better, and only for a query of two or more folded characters.
+/// better, and only for a query of two or more folded characters that are neither separators nor whitespace.
 fn text_score(entry: &Entry, query: &Folded) -> Option<i32> {
     let strong_only = entry.kind == Kind::Action;
-    if strong_only && query.text.chars().count() < ACTION_MIN_QUERY_CHARS {
+    if strong_only
+        && query.text.chars().filter(|c| !is_separator(*c)).count() < ACTION_MIN_QUERY_CHARS
+    {
         return None;
     }
     let keep = |(tier, score): (matcher::Tier, i32), penalty: i32| {

@@ -290,12 +290,28 @@ fn queries_of_only_separators_and_spaces_match_nothing() {
 }
 
 #[test]
+fn no_break_and_ideographic_spaces_separate_words_in_a_query() {
+    let e = vec![app("Visual Studio Code"), app("Notepad")];
+    for q in ["visual\u{a0}studio", "visual\u{3000}studio", "code\u{a0}"] {
+        assert_eq!(
+            names(&e, &run(&e, q, &Usage::default(), false)),
+            ["Visual Studio Code"],
+            "{q:?}"
+        );
+    }
+}
+
+#[test]
 fn actions_need_two_folded_characters() {
     let e = actions::entries();
     // "a" is a word prefix of "and" in the update actions and of "Update and restart": still no row.
     assert!(run(&e, "a", &Usage::default(), true).is_empty());
     assert!(run(&e, "l", &Usage::default(), true).is_empty());
     assert!(run(&e, "u", &Usage::default(), true).is_empty());
+    // Spaces and separators are not characters: one letter with a space is still one letter.
+    for q in ["a ", " l", "s ", " a ", "l.", "-s", "l\u{a0}"] {
+        assert!(run(&e, q, &Usage::default(), true).is_empty(), "{q:?}");
+    }
     // Two characters are enough.
     assert_eq!(
         names(&e, &run(&e, "lo", &Usage::default(), true)),
