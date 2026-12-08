@@ -27,7 +27,9 @@ const CONTROL_PANEL_DETAIL: &str = "Control Panel";
 
 /// The second text of a place that is a folder of the user's.
 const FOLDER_DETAIL: &str = "Folder";
-/// The second text of a system place (Recycle Bin, This PC, Network, Control Panel).
+/// The second text of the account's home folder, whose title is the account name.
+const HOME_DETAIL: &str = "Home folder";
+/// The second text of a system place (Recycle Bin, This PC).
 const SYSTEM_DETAIL: &str = "System";
 
 /// The lists a catalog is built from.
@@ -130,10 +132,11 @@ fn place_entry(place: &Place, fold: &dyn Fn(&str) -> Folded) -> Entry {
         name: place.name.clone(),
         keywords: keywords_of(&folded, place.words.iter().copied(), fold),
         folded,
-        detail: if place.system {
-            SYSTEM_DETAIL
-        } else {
-            FOLDER_DETAIL
+        // The home folder's name is the account's ("Obnoxious"): the detail says what it is.
+        detail: match (place.system, place.id) {
+            (true, _) => SYSTEM_DETAIL,
+            (false, "home") => HOME_DETAIL,
+            (false, _) => FOLDER_DETAIL,
         }
         .to_owned(),
         launch: Target::Path(place.open.clone()),

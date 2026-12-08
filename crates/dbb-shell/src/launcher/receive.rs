@@ -43,14 +43,21 @@ impl Launcher {
                 *rebuild = true;
             }
             Msg::Words { .. } => {}
-            Msg::Places { epoch, places } if epoch == self.places_epoch && self.cfg.enabled => {
-                // Read at every open: the catalog is rebuilt only when a folder moved or a name changed.
-                if self.places_list.as_ref() != Some(&places) {
+            Msg::Places { epoch, places } => {
+                // The read in flight is done: the next open may read again. (A read of an older epoch is dropped
+                // and does not end the one in flight.)
+                if epoch != self.places_epoch || !self.cfg.enabled {
+                    return false;
+                }
+                self.places_reading = false;
+                // Read at every open: the catalog is rebuilt only when a folder moved or a name changed. An empty
+                // answer (the shell failed) never replaces a list that is held.
+                let keep = places.is_empty() && self.places_list.is_some();
+                if !keep && self.places_list.as_ref() != Some(&places) {
                     self.places_list = Some(places);
                     *rebuild = true;
                 }
             }
-            Msg::Places { .. } => {}
             Msg::Files { generation, answer } => return self.files_answer(generation, answer),
             Msg::Recent { token, docs } => {
                 let current = token == self.recent_token && self.recent_on() && self.recent != docs;

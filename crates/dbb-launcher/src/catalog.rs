@@ -33,7 +33,7 @@ pub struct Entry {
     pub name: String,
     pub folded: Folded,
     pub keywords: Vec<Folded>,
-    /// The second text: `"Settings"`, `"Control Panel"`, `"Folder"` or `"System"` for places, `""` for apps.
+    /// The second text: `"Settings"`, `"Control Panel"`, `"Folder"`, `"Home folder"` or `"System"` for places, `""` for apps.
     pub detail: String,
     /// What Enter opens.
     pub launch: Target,

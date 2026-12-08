@@ -123,6 +123,8 @@ pub(crate) struct Launcher {
     /// The system places as the shell named them at the last open; only the newest read (`places_epoch`) is taken.
     places_list: Option<Arc<Vec<Place>>>,
     places_epoch: u64,
+    /// A places read is on its way: an open does not start a second one (the answer is for `places_epoch`).
+    places_reading: bool,
     words: Arc<Words>,
     words_state: WordsState,
     words_epoch: u64,
@@ -175,6 +177,7 @@ impl Launcher {
             cpl_list: None,
             places_list: None,
             places_epoch: 0,
+            places_reading: false,
             words: Arc::default(),
             words_state: WordsState::Idle,
             words_epoch: 0,
@@ -240,6 +243,7 @@ impl Launcher {
         if !on {
             // A places read still on its way is of the old epoch and is dropped.
             self.places_epoch = 0;
+            self.places_reading = false;
             dirty |= self.places_list.take().is_some();
             self.words = Arc::default();
             self.words_state = WordsState::Idle;
@@ -377,10 +381,14 @@ impl Launcher {
         self.files_error_logged = false;
         self.reconcile();
         self.pins.seed();
-        // The places' names and folders are read again at each open, on a worker; a change rebuilds the catalog.
-        self.places_epoch = self.next_epoch();
-        self.os
-            .read_places(Arc::clone(&self.mail), self.places_epoch);
+        // The places' names and folders are read again at each open, on a worker, one read at a time (a read still on
+        // its way keeps its epoch, so its answer is taken); a change rebuilds the catalog.
+        if !self.places_reading {
+            self.places_reading = true;
+            self.places_epoch = self.next_epoch();
+            self.os
+                .read_places(Arc::clone(&self.mail), self.places_epoch);
+        }
         if self.recent_on() {
             self.recent_token += 1;
             self.os

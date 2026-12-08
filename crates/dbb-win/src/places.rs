@@ -1,5 +1,6 @@
-//! The system places the Start launcher finds by name: Recycle Bin, This PC, Network, Control Panel and the user's
-//! folders (Home, Desktop, Documents, Downloads, Pictures, Music, Videos).
+//! The system places the Start launcher finds by name: Recycle Bin, This PC and the user's folders (Home, Desktop,
+//! Documents, Downloads, Pictures, Music, Videos). Control Panel (the apps folder lists it) and Network (the Settings
+//! page "Network & internet" answers that word) are not places.
 //!
 //! Each place has a fixed id and English search words; its name comes from the shell
 //! (`IShellItem::GetDisplayName(SIGDN_NORMALDISPLAY)`), so it is in the user's language and follows a moved or renamed
@@ -7,7 +8,7 @@
 //! shell calls, never a window or a launch: [`read`] belongs on a worker thread, not the UI thread.
 
 use windows::core::{GUID, HSTRING};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
     FOLDERID_Profile, FOLDERID_Videos, IShellItem, SHCreateItemFromParsingName,
@@ -51,11 +52,9 @@ struct Spec {
 }
 
 const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
-const NETWORK: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
-const CONTROL_PANEL: &str = "::{26EE0668-A00A-44D7-9371-BEB064C98683}";
 
 /// The places, in the order the shell lists them.
-const SPECS: [Spec; 11] = [
+const SPECS: [Spec; 9] = [
     Spec {
         id: "recycle-bin",
         english: "Recycle Bin",
@@ -72,24 +71,6 @@ const SPECS: [Spec; 11] = [
         source: Source::Shell {
             parsing: THIS_PC,
             open: THIS_PC,
-        },
-    },
-    Spec {
-        id: "network",
-        english: "Network",
-        words: &["my network", "network places", "network neighborhood"],
-        source: Source::Shell {
-            parsing: NETWORK,
-            open: NETWORK,
-        },
-    },
-    Spec {
-        id: "control-panel",
-        english: "Control Panel",
-        words: &["all control panel items"],
-        source: Source::Shell {
-            parsing: CONTROL_PANEL,
-            open: CONTROL_PANEL,
         },
     },
     Spec {
@@ -136,12 +117,12 @@ const SPECS: [Spec; 11] = [
     },
 ];
 
-/// Reads the places from the shell. Initialises COM for this thread (a single-threaded apartment) and ends it before
+/// Reads the places from the shell. Initialises COM for this thread (the multi-threaded apartment) and ends it before
 /// returning. A place the shell cannot name or find is left out (a folder redirected to a missing drive).
 pub fn read() -> Vec<Place> {
     // SAFETY: balanced by `CoUninitialize` below when the call succeeded (`S_OK` or `S_FALSE`); a thread that already
     // has another apartment (`RPC_E_CHANGED_MODE`) still reads fine and must not uninitialise.
-    let inited = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let inited = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let places = SPECS.iter().filter_map(place_of).collect();
     if inited {
         // SAFETY: balances the successful `CoInitializeEx` above; no COM object of `read` is alive.

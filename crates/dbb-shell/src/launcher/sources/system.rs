@@ -129,9 +129,12 @@ impl Os for System {
     }
 
     fn read_places(&self, mail: Arc<Mailbox>, epoch: u64) {
-        spawn("dbb-launcher-places", move || {
+        // A thread that cannot start, or a read that panics, still answers (with nothing): the launcher waits for one
+        // answer before it reads again, and an empty one never replaces a list it holds.
+        let failed = Arc::clone(&mail);
+        let spawned = spawn("dbb-launcher-places", move || {
             let started = Instant::now();
-            let places = places::read();
+            let places = std::panic::catch_unwind(places::read).unwrap_or_default();
             let took = started.elapsed();
             log::debug!("places: {} read in {} ms", places.len(), took.as_millis());
             if crate::trace::enabled() {
@@ -146,6 +149,12 @@ impl Os for System {
                 places: Arc::new(places),
             });
         });
+        if !spawned {
+            failed.push(Msg::Places {
+                epoch,
+                places: Arc::default(),
+            });
+        }
     }
 
     fn ask_updates(&self, mail: Arc<Mailbox>, epoch: u64) -> bool {

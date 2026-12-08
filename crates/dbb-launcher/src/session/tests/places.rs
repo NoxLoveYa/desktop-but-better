@@ -117,6 +117,27 @@ fn a_place_is_found_by_its_shell_name_in_another_language() {
 }
 
 #[test]
+fn network_finds_the_settings_page_because_there_is_no_network_place() {
+    let mut extra = english_places();
+    extra.push(entry(
+        "set:network",
+        Kind::Setting,
+        "Network & internet",
+        &["network"],
+        Target::Uri("ms-settings:network".to_owned()),
+        None,
+    ));
+    let mut s = session_of(extra);
+    type_text(&mut s, "network");
+    assert_eq!(
+        top_key(&s),
+        ("set:network", Section::TopHit),
+        "{:?}",
+        keys(s.view())
+    );
+}
+
+#[test]
 fn places_have_their_own_section_after_the_apps() {
     let mut extra = english_places();
     extra.push(app("app:dm", "Download Manager", None));

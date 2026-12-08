@@ -16,16 +16,21 @@ fn ids_are_unique_and_words_are_lower_case() {
 }
 
 #[test]
-fn the_four_system_places_are_shell_names() {
+fn the_two_system_places_are_shell_names() {
     let system: Vec<&str> = SPECS
         .iter()
         .filter(|s| matches!(s.source, Source::Shell { .. }))
         .map(|s| s.id)
         .collect();
-    assert_eq!(
-        system,
-        ["recycle-bin", "this-pc", "network", "control-panel"]
-    );
+    assert_eq!(system, ["recycle-bin", "this-pc"]);
+}
+
+#[test]
+fn network_and_control_panel_are_not_places() {
+    assert_eq!(SPECS.len(), 9);
+    for id in ["network", "control-panel"] {
+        assert!(SPECS.iter().all(|s| s.id != id), "{id}");
+    }
 }
 
 /// Live (reads the shell; opens nothing): `cargo test -p dbb-win places -- --ignored --nocapture`.
@@ -48,7 +53,7 @@ fn live_places_resolve() {
     let inited = unsafe {
         windows::Win32::System::Com::CoInitializeEx(
             None,
-            windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
         )
     }
     .is_ok();
