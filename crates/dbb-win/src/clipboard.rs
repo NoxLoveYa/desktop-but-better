@@ -1,4 +1,4 @@
-//! Clipboard text, read and write (start-launcher.md A4.4, A8.4).
+//! Clipboard text, read and write (start-launcher.md §4.4, §8.4).
 //!
 //! One attempt, no waiting loop: another program may hold the clipboard open for a moment, and then the call reports it.
 //! Both calls are blocking; call them on a worker. The shell has no clipboard owner window here, so each call opens the
@@ -24,6 +24,7 @@ use windows::{
 /// `CF_UNICODETEXT`, written as a number so no extra `windows` feature is needed.
 const CF_UNICODETEXT: u32 = 13;
 const BUSY: &str = "The clipboard is busy; try again.";
+const NO_WINDOW: &str = "Could not reach the clipboard (no window for it).";
 
 /// The clipboard, open through a message-only owner window; closed and the window destroyed when dropped.
 struct Open(HWND);
@@ -47,7 +48,7 @@ impl Open {
                 None,
             )
         }
-        .map_err(|_| BUSY.to_string())?;
+        .map_err(|_| NO_WINDOW.to_string())?;
         // SAFETY: plain Win32 call; the window handle is ours.
         if unsafe { OpenClipboard(Some(owner)) }.is_err() {
             // SAFETY: the window was created above on this thread.
@@ -77,7 +78,7 @@ pub fn set_text(s: &str) -> Result<(), String> {
     // SAFETY: the buffer is `bytes` long, locked while it is written, and handed to the clipboard, which owns it after a
     // successful `SetClipboardData`; on failure it is freed here.
     unsafe {
-        EmptyClipboard().map_err(|_| BUSY.to_string())?;
+        // The memory is ready before the clipboard is emptied: a failed allocation leaves the old content in place.
         let mem = GlobalAlloc(GMEM_MOVEABLE, bytes).map_err(|_| fail("out of memory"))?;
         let ptr = GlobalLock(mem).cast::<u16>();
         if ptr.is_null() {
@@ -86,6 +87,10 @@ pub fn set_text(s: &str) -> Result<(), String> {
         }
         std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
         let _ = GlobalUnlock(mem);
+        if EmptyClipboard().is_err() {
+            let _ = GlobalFree(Some(mem));
+            return Err(BUSY.to_string());
+        }
         if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_err() {
             let _ = GlobalFree(Some(mem));
             return Err(fail("refused"));

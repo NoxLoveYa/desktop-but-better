@@ -1,4 +1,4 @@
-//! Finding the Settings page XML files and resolving their indirect strings (start-launcher.md A4.3).
+//! Finding the Settings page XML files and resolving their indirect strings (start-launcher.md §4.3).
 //!
 //! The Settings app ships its search index as `%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml`
 //! (undocumented format; the parser is `dbb_launcher::settings_index`). Its titles and keywords are indirect resource
@@ -68,12 +68,63 @@ pub fn files() -> Vec<PathBuf> {
     out
 }
 
+/// The string `SHLoadIndirectString` may be given for `indirect`, or `None` when it must not be loaded. `windir` is the
+/// Windows directory (from `GetWindowsDirectoryW`, never from an environment variable).
+///
+/// `@{...}` package references and bare `ms-resource:` references pass unchanged. `@<file>,<id>` loads a resource from a
+/// file, so the file must be a bare name (found by the system's own search) or an absolute path under `windir`; a leading
+/// `%windir%` or `%SystemRoot%` is replaced by `windir` here, any other `%` variable, a relative path with directories,
+/// a `..` segment and a second reference (`@@a,-1@b,-2`) are refused.
+fn vet(indirect: &str, windir: &str) -> Option<String> {
+    let s = indirect.trim();
+    let Some(rest) = s.strip_prefix('@') else {
+        return Some(s.to_string());
+    };
+    if rest.starts_with('{') {
+        return Some(s.to_string());
+    }
+    let (file, id) = rest.rsplit_once(',')?;
+    if file.is_empty() || id.is_empty() || file.contains('@') {
+        return None;
+    }
+    let file = ["%windir%", "%systemroot%"]
+        .iter()
+        .find(|var| {
+            file.get(..var.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(var))
+        })
+        .map_or_else(
+            || file.to_string(),
+            |var| format!("{}{}", windir.trim_end_matches('\\'), &file[var.len()..]),
+        );
+    if file.contains('%') {
+        return None;
+    }
+    let norm = file.replace('/', "\\").to_ascii_lowercase();
+    if norm.split('\\').any(|part| part == "..") {
+        return None;
+    }
+    let has_dir = norm.contains('\\') || norm.contains(':');
+    let under_windir = {
+        let root = format!("{}\\", windir.trim_end_matches('\\').to_ascii_lowercase());
+        norm.starts_with(&root) && !norm.starts_with(r"\\")
+    };
+    (!has_dir || under_windir).then(|| format!("@{file},{id}"))
+}
+
 /// The text of an indirect resource string in the user's display language: `SHLoadIndirectString` first, then the same
-/// reference against the Settings app's own `.pri` file. `None` when neither gives a non-empty text.
+/// reference against the Settings app's own `.pri` file. `None` when neither gives a non-empty text, or when the string
+/// is refused ([`vet`]: a resource file outside `%WINDIR%`).
+///
+/// The input must come from the system index (the Settings `AllSystemSettings_*.xml` files), never from the user or the
+/// network: `SHLoadIndirectString` loads the module a string names. One string holds one reference; a multi-reference
+/// string (`@@a,-1@b,-2`) is split by the caller and each part resolved on its own.
 pub fn resolve(indirect: &str) -> Option<String> {
-    load(indirect).or_else(|| {
-        let pri = windows_dir()?.join(SETTINGS_PRI);
-        load(&pri_form(indirect, pri.to_str()?)?)
+    let windir = windows_dir()?;
+    let safe = vet(indirect, windir.to_str()?)?;
+    load(&safe).or_else(|| {
+        let pri = windir.join(SETTINGS_PRI);
+        load(&pri_form(&safe, pri.to_str()?)?)
     })
 }
 

@@ -10,34 +10,110 @@ fn item(name: &str, modified: i64) -> Listed {
     }
 }
 
-fn names(list: &[Listed]) -> Vec<&str> {
-    list.iter().map(|l| l.file_name.as_str()).collect()
+/// `take_readable` with a reader that gives every file one byte.
+fn taken(list: Vec<Listed>, max: usize) -> Vec<String> {
+    take_readable(list, max, |_| Some(vec![1]))
+        .into_iter()
+        .map(|l| l.file_name)
+        .collect()
 }
 
 #[test]
 fn sorts_newest_first() {
     let list = vec![item("old", 10), item("new", 30), item("mid", 20)];
-    assert_eq!(names(&sort_cap(list, 10)), ["new", "mid", "old"]);
+    assert_eq!(taken(list, 10), ["new", "mid", "old"]);
 }
 
 #[test]
 fn caps_to_max() {
     let list: Vec<Listed> = (0..20).map(|i| item(&format!("f{i}"), i)).collect();
-    let top = sort_cap(list, 12);
+    let top = taken(list, 12);
     assert_eq!(top.len(), 12);
-    assert_eq!(top[0].file_name, "f19");
-    assert_eq!(top[11].file_name, "f8");
+    assert_eq!(top[0], "f19");
+    assert_eq!(top[11], "f8");
 }
 
 #[test]
-fn zero_max_gives_nothing() {
-    assert!(sort_cap(vec![item("a", 1)], 0).is_empty());
+fn zero_max_gives_nothing_and_reads_nothing() {
+    let mut reads = 0;
+    let out = take_readable(vec![item("a", 1)], 0, |_| {
+        reads += 1;
+        Some(vec![])
+    });
+    assert!(out.is_empty());
+    assert_eq!(reads, 0);
 }
 
 #[test]
 fn ties_order_by_name() {
     let list = vec![item("b", 5), item("a", 5), item("c", 5)];
-    assert_eq!(names(&sort_cap(list, 10)), ["a", "b", "c"]);
+    assert_eq!(taken(list, 10), ["a", "b", "c"]);
+}
+
+#[test]
+fn an_unreadable_link_is_replaced_by_the_next_older_one() {
+    let list: Vec<Listed> = (0..6).map(|i| item(&format!("f{i}"), i)).collect();
+    let mut tried = Vec::new();
+    let out = take_readable(list, 3, |p| {
+        tried.push(p.to_string_lossy().into_owned());
+        (p != Path::new("f4")).then(|| p.as_os_str().as_encoded_bytes().to_vec())
+    });
+    let names: Vec<&str> = out.iter().map(|l| l.file_name.as_str()).collect();
+    assert_eq!(names, ["f5", "f3", "f2"]);
+    assert_eq!(out[1].bytes, b"f3");
+    // Nothing past the third readable link is read.
+    assert_eq!(tried, ["f5", "f4", "f3", "f2"]);
+}
+
+fn find_data(name: &str, attributes: u32, size: u32) -> WIN32_FIND_DATAW {
+    let mut data = WIN32_FIND_DATAW {
+        dwFileAttributes: attributes,
+        nFileSizeLow: size,
+        ..Default::default()
+    };
+    for (slot, unit) in data.cFileName.iter_mut().zip(name.encode_utf16()) {
+        *slot = unit;
+    }
+    data
+}
+
+#[test]
+fn listing_skips_directories_reparse_points_and_big_files() {
+    let dir = Path::new(r"C:\Recent");
+    let ok = listed(dir, &find_data("a.lnk", 0, 100)).expect("plain link");
+    assert_eq!(ok.file_name, "a");
+    assert_eq!(ok.path, dir.join("a.lnk"));
+    assert!(listed(
+        dir,
+        &find_data("a.lnk", FILE_ATTRIBUTE_REPARSE_POINT.0, 100)
+    )
+    .is_none());
+    assert!(listed(dir, &find_data("a.lnk", FILE_ATTRIBUTE_DIRECTORY.0, 100)).is_none());
+    assert!(listed(dir, &find_data("a.lnk", 0, MAX_LINK_BYTES)).is_some());
+    assert!(listed(dir, &find_data("a.lnk", 0, MAX_LINK_BYTES + 1)).is_none());
+    assert!(listed(dir, &find_data("a.txt", 0, 100)).is_none());
+}
+
+#[test]
+fn a_link_longer_than_the_cap_is_dropped_by_the_read() {
+    let dir = std::env::temp_dir().join(format!("dbb-recent-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, len: usize| {
+        let p = dir.join(name);
+        std::fs::write(&p, vec![7u8; len]).unwrap();
+        p
+    };
+    let at_cap = write("cap.lnk", MAX_LINK_BYTES as usize);
+    let over = write("over.lnk", MAX_LINK_BYTES as usize + 1);
+    let small = write("small.lnk", 10);
+    assert_eq!(
+        read_link(&at_cap).map(|b| b.len()),
+        Some(MAX_LINK_BYTES as usize)
+    );
+    assert_eq!(read_link(&over), None);
+    assert_eq!(read_link(&small), Some(vec![7u8; 10]));
+    assert_eq!(read_link(&dir.join("missing.lnk")), None);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

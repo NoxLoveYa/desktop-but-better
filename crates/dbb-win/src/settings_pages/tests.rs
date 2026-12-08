@@ -44,6 +44,63 @@ fn pri_form_rejects_other_shapes() {
     assert_eq!(pri_form("", PRI), None);
 }
 
+const WIN: &str = r"C:\WINDOWS";
+
+#[test]
+fn vet_passes_package_and_resource_references() {
+    let pkg = format!("@{{windows?{REF}}}");
+    assert_eq!(vet(&pkg, WIN), Some(pkg.clone()));
+    assert_eq!(
+        vet("ms-resource:Name", WIN),
+        Some("ms-resource:Name".into())
+    );
+}
+
+#[test]
+fn vet_allows_files_under_the_windows_directory() {
+    let ok = r"@C:\Windows\System32\shell32.dll,-21770";
+    assert_eq!(vet(ok, WIN), Some(ok.into()));
+    assert_eq!(
+        vet(r"@c:/windows/system32/x.dll,-1", WIN),
+        Some("@c:/windows/system32/x.dll,-1".into())
+    );
+    // A bare module name is found by the system's own search.
+    assert_eq!(vet("@shell32.dll,-5", WIN), Some("@shell32.dll,-5".into()));
+}
+
+#[test]
+fn vet_expands_windir_from_the_real_directory_not_the_environment() {
+    assert_eq!(
+        vet(r"@%SystemRoot%\system32\x.dll,-3", WIN),
+        Some(r"@C:\WINDOWS\system32\x.dll,-3".into())
+    );
+    assert_eq!(
+        vet(r"@%windir%\x.dll,-3", r"C:\WINDOWS\"),
+        Some(r"@C:\WINDOWS\x.dll,-3".into())
+    );
+    assert_eq!(vet(r"@%TEMP%\x.dll,-3", WIN), None);
+    assert_eq!(vet(r"@%SystemRoot%\%X%\x.dll,-3", WIN), None);
+}
+
+#[test]
+fn vet_refuses_files_outside_the_windows_directory() {
+    assert_eq!(vet(r"@C:\Users\me\evil.dll,-1", WIN), None);
+    assert_eq!(vet(r"@C:\WindowsEvil\x.dll,-1", WIN), None);
+    assert_eq!(vet(r"@C:\Windows\..\Users\evil.dll,-1", WIN), None);
+    assert_eq!(vet(r"@\\server\share\x.dll,-1", WIN), None);
+    assert_eq!(vet(r"@\\?\C:\Windows\x.dll,-1", WIN), None);
+    assert_eq!(vet(r"@sub\x.dll,-1", WIN), None);
+    assert_eq!(vet(r"@C:x.dll,-1", WIN), None);
+    assert_eq!(vet("@x.dll", WIN), None);
+    assert_eq!(vet("@,-1", WIN), None);
+}
+
+#[test]
+fn vet_refuses_multi_reference_strings() {
+    assert_eq!(vet(r"@@C:\Windows\a.dll,-1@C:\Windows\b.dll,-2", WIN), None);
+    assert_eq!(vet(r"@a.dll,-1@b.dll,-2", WIN), None);
+}
+
 #[test]
 fn resolve_of_a_plain_word_is_none_or_never_panics() {
     // A string that is not indirect has no `.pri` form; the call must simply return.
