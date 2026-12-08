@@ -1,6 +1,7 @@
 //! The public types of the scene: pipelines, output, items, errors and prepare statistics.
 
 use crate::{
+    arena::UniformArena,
     blur::BlurPipeline,
     content::{BlitPipeline, ContentPipeline, ImageError},
     geom::{Rect, RectF},
@@ -28,20 +29,25 @@ pub struct LayerPipelines {
     pub(super) blur: BlurPipeline,
     pub(super) content: ContentPipeline,
     pub(super) blit: BlitPipeline,
+    /// The uniforms of every item of every scene on the device: a frame's writes are one upload per page
+    /// (`Scene::prepare`).
+    pub(super) arena: UniformArena,
 }
 
 impl LayerPipelines {
-    /// The queue is only used once, to fill the shared 1x1 white texture of the content
-    /// pipeline.
+    /// The queue fills the shared 1x1 white texture of the content pipeline, and uploads the uniform of a new
+    /// quad outside a `prepare`.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let content = ContentPipeline::new(device, queue);
+        let arena = UniformArena::new(device);
+        let content = ContentPipeline::with_arena(device, queue, &arena);
         let blit = BlitPipeline::new(device, &content);
         Self {
             glass_blend: GlassPipeline::new(device, OutputMode::Composite),
             glass_write: GlassPipeline::new(device, OutputMode::Layer),
-            blur: BlurPipeline::new(device),
+            blur: BlurPipeline::with_arena(device, &arena),
             content,
             blit,
+            arena,
         }
     }
 }

@@ -5,7 +5,7 @@ use super::*;
 use dbb_glass::PassTimer;
 
 /// The owner's look (settings.json: appearance 1, blur 1.08, refraction 1.05, edge_dark 1, opacity 1), light scheme.
-fn owner_look() -> Look {
+pub(super) fn owner_look() -> Look {
     Look {
         appearance: 1.0,
         scheme: 1.0,
@@ -18,20 +18,20 @@ fn owner_look() -> Look {
 }
 
 /// One piece of a scene: rectangle, radius, flat panel, bounds (the widest the piece gets).
-struct P {
-    rect: RectF,
-    radius: f32,
-    flat: bool,
-    bounds: Option<RectF>,
+pub(super) struct P {
+    pub(super) rect: RectF,
+    pub(super) radius: f32,
+    pub(super) flat: bool,
+    pub(super) bounds: Option<RectF>,
 }
 
-fn at(x: f32, y: f32, w: f32, h: f32) -> RectF {
+pub(super) fn at(x: f32, y: f32, w: f32, h: f32) -> RectF {
     RectF { x, y, w, h }
 }
 
 /// How far the backdrop must reach beyond the window for `pieces`, in whole `step` pixels: what the source grows the
 /// window by (`refraction::grow_for` and the 32 px buckets of `hold::bucket_grow`).
-fn grow_of(look: &Look, pieces: &[P], step: u32) -> u32 {
+pub(super) fn grow_of(look: &Look, pieces: &[P], step: u32) -> u32 {
     let reach = pieces
         .iter()
         .map(|p| {

@@ -3,6 +3,7 @@
 use wgpu::util::DeviceExt;
 
 use super::{ContentImage, ContentPipeline, QuadParams, View};
+use crate::arena::UniformSlot;
 
 /// Group 0 of both pipelines: the destination's [`View`] in a 16-byte uniform. One per
 /// destination texture, owned by the scene. Works with either pipeline.
@@ -53,7 +54,7 @@ impl ViewBinding {
 /// shared 1x1 white texture). A scene item owns one per destination it is drawn into, or
 /// shares one when the destinations are equal.
 pub struct QuadBinding {
-    pub(super) uniforms: wgpu::Buffer,
+    pub(super) uniforms: UniformSlot,
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) textured: bool,
 }
@@ -64,13 +65,11 @@ impl QuadBinding {
         self.textured
     }
 
-    /// One small buffer write. The image flag is the one this binding was built with.
+    /// One small uniform write (in a scene's `prepare`, collected with the rest and uploaded once). The image flag is
+    /// the one this binding was built with.
     pub fn write(&self, queue: &wgpu::Queue, params: &QuadParams) {
-        queue.write_buffer(
-            &self.uniforms,
-            0,
-            bytemuck::cast_slice(&params.pack(self.textured)),
-        );
+        self.uniforms
+            .write(queue, bytemuck::cast_slice(&params.pack(self.textured)));
     }
 
     /// Swaps the image: a new bind group, the same uniform buffer. The caller then calls

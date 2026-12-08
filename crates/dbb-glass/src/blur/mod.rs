@@ -25,6 +25,7 @@
 //! `MAX_SIGMA * decimation`.
 
 use crate::{
+    arena::{UniformArena, UniformSlot},
     geom::Rect,
     gpu::{clamp_linear_sampler, fullscreen_pipeline, pass_bind_group_layout},
 };
@@ -140,7 +141,7 @@ struct BlurPass {
     target: wgpu::Texture,
     target_view: wgpu::TextureView,
     /// Rewritten by `BlurChain::set_region`.
-    uniforms: wgpu::Buffer,
+    uniforms: UniformSlot,
     /// Viewport and scissor of the draw, in target pixels: the pass size, which is smaller
     /// than the target when the chain reserves more than its region needs.
     viewport: [u32; 2],
@@ -154,11 +155,18 @@ pub struct BlurPipeline {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    /// Where the passes' uniforms live.
+    arena: UniformArena,
 }
 
 impl BlurPipeline {
     /// Compiles `blur.wgsl` and builds the pipeline. Do this once per device.
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_arena(device, &UniformArena::new(device))
+    }
+
+    /// [`new`](Self::new) with the passes' uniforms in `arena`, which a scene shares between its pipelines.
+    pub(crate) fn with_arena(device: &wgpu::Device, arena: &UniformArena) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blur"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../../shaders/blur.wgsl").into()),
@@ -169,6 +177,7 @@ impl BlurPipeline {
             layout,
             pipeline,
             sampler: clamp_linear_sampler(device),
+            arena: arena.clone(),
         }
     }
 }

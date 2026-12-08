@@ -24,6 +24,14 @@ impl Scene {
     /// `encode_*` method) and `false` when nothing changed. On an error nothing changed and
     /// the scene stays dirty, so fix the cause and call again.
     pub fn prepare(&mut self, gpu: &Gpu) -> Result<bool, SceneError> {
+        // Every uniform write below lands in the arena's CPU copy; the end of the batch uploads them in one write.
+        self.pipelines.arena.begin_batch();
+        let drawn = self.prepare_batched(gpu);
+        self.pipelines.arena.end_batch(&gpu.queue);
+        drawn
+    }
+
+    fn prepare_batched(&mut self, gpu: &Gpu) -> Result<bool, SceneError> {
         self.stats = PrepareStats {
             passes: self.stats.passes,
             dependent_glass: self.stats.dependent_glass,

@@ -74,7 +74,7 @@ impl Scene {
             _ => (Box::new(self.create_glass(gpu, key, rebuilt, stats)), true),
         };
         if glass_plan.to_work && self.separate_work() && state.work.is_none() {
-            state.work = Some(self.dest_binding(&gpu.device, &state.source));
+            state.work = Some(self.dest_binding(gpu, &state.source));
             stats.gpu_objects_created += 2;
             fresh = true;
         }
@@ -132,7 +132,7 @@ impl Scene {
             key,
             blur,
             snapshot,
-            target: self.dest_binding(&gpu.device, &source),
+            target: self.dest_binding(gpu, &source),
             work: None,
             source,
             blur_region,
@@ -140,26 +140,20 @@ impl Scene {
         }
     }
 
-    pub(super) fn dest_binding(
-        &self,
-        device: &wgpu::Device,
-        source: &wgpu::TextureView,
-    ) -> DestBinding {
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("glass uniforms"),
-            size: GLASS_UNIFORM_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+    pub(super) fn dest_binding(&self, gpu: &Gpu, source: &wgpu::TextureView) -> DestBinding {
+        let uniforms = self
+            .pipelines
+            .arena
+            .alloc(&gpu.queue, GLASS_UNIFORM_BYTES, &[]);
         // The write pipeline has an equal layout, so the same bind group serves both.
         let glass = &self.pipelines.glass_blend;
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("glass"),
             layout: &glass.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniforms.as_entire_binding(),
+                    resource: uniforms.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -196,7 +190,7 @@ impl Scene {
                 self.canvas,
                 state.blur_region,
             );
-            queue.write_buffer(&binding.uniforms, 0, bytemuck::cast_slice(&data));
+            binding.uniforms.write(queue, bytemuck::cast_slice(&data));
             stats.buffers_written += 1;
         };
         write(&state.target, self.target.view().origin, stats);
