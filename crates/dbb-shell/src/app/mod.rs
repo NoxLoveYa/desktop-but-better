@@ -2,8 +2,8 @@
 //!
 //! One thread owns everything. The wait set is `[settings folder handle, guard process handle]` plus the thread's
 //! message queue (`MsgWaitForMultipleObjectsEx`): the thread sleeps in the kernel until one of them has something.
-//! The only timers are one-shot: the 100 ms quiet period after a burst of app-bar notifications and the fullscreen
-//! hysteresis (`fullscreen::RESTORE_DELAY_MS`).
+//! The only timers are one-shot: the 100 ms quiet period after a burst of app-bar notifications, the fullscreen
+//! hysteresis (`fullscreen::RESTORE_DELAY_MS`) and the launcher's deadline (`launch`).
 //!
 //! Window procedures and other threads never touch [`App`]: they post a `msgs::WM_APP_*` message (explorer may send
 //! us messages while one of our `SHAppBarMessage` calls waits, so a handler cannot be re-entered from a procedure).
@@ -14,6 +14,7 @@
 mod admin;
 mod boot;
 mod cursor;
+mod launch;
 mod layout;
 mod look;
 mod popovers;
@@ -64,6 +65,8 @@ const SPI_SETWORKAREA: usize = 0x2F;
 const SPI_SETHIGHCONTRAST: usize = 0x43;
 /// `SPI_SETDESKWALLPAPER`: the wallpaper changed (also sent for each step of a slideshow).
 const SPI_SETDESKWALLPAPER: usize = 0x14;
+/// `SPI_SETSTICKYKEYS`: Sticky Keys was switched on or off; the launcher's Win key gate reads it again.
+const SPI_SETSTICKYKEYS: usize = 0x3B;
 /// How long logoff waits for explorer to take our reservations back (3.4).
 const END_SESSION_WAIT_MS: u64 = 500;
 
@@ -193,6 +196,12 @@ struct App {
     relayout: RelayoutBackoff,
     /// The Alt+Tab switcher: its hook thread, the facts that decide the hook and the cards' icons (`switch`).
     switch: switch::SwitchState,
+    /// The Start launcher's data, workers and panel (`launch` is the wiring).
+    launcher: crate::launcher::Launcher,
+    /// The monitor the panel opened on, for the footer's "Windows Start" (`AppRequest::WindowsStart`).
+    launcher_monitor: Option<crate::bar::Rect>,
+    /// `quit` ran: the UI is ending, so a launcher message still in the queue opens nothing (`launch`).
+    quitting: bool,
 }
 
 /// The device of the monitor that holds the screen point (`x`, `y`) (an anchor's point), if any does.

@@ -5,6 +5,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use super::{dispatch::hwnd, pin::Lost, CloseReason, Event, Host, Outcome, Raw, Reply, FAR, QUEUE};
+use crate::glass_window::Look;
 
 impl Host {
     /// What the popup asks the list for: `Close` when it is over, `Pin` or `Unpin` when the user asked to move it.
@@ -33,6 +34,7 @@ impl Host {
             self.sync(plans);
         }
         self.apply_timer(reply.timer);
+        self.follow_content();
         match self.content.take_pin_request() {
             Some(true) if !self.mode.is_pinned() => Outcome::Pin,
             Some(false) if self.mode.is_pinned() => Outcome::Unpin,
@@ -82,6 +84,7 @@ impl Host {
             Raw::ToActive(event) => Ok(self.content.event(event)),
             Raw::Activated => {
                 self.content.raised();
+                self.follow_content();
                 Err(Outcome::Stay)
             }
             Raw::Event(event) => {
@@ -94,19 +97,10 @@ impl Host {
                 }
                 Ok(self.content.event(event))
             }
+            Raw::Frame { wp, lp } => self.frame(wp, lp),
             Raw::TimeChanged => Ok(self.content.time_changed()),
             Raw::External => Ok(self.content.external_changed()),
-            Raw::Look(look) => {
-                if look != self.look {
-                    self.look = look;
-                    Ok(Reply {
-                        redraw: true,
-                        ..Reply::IDLE
-                    })
-                } else {
-                    Err(Outcome::Stay)
-                }
-            }
+            Raw::Look(look) => self.look_changed(look),
             Raw::Redraw => {
                 // A window with nothing owed costs a flag test.
                 for window in &mut self.windows {
@@ -142,6 +136,18 @@ impl Host {
             // Answered by `closing` before.
             Raw::Dismiss | Raw::DismissActive | Raw::System => Err(Outcome::Stay),
         }
+    }
+
+    /// The look the bars have changed: drawn again, only when it differs from the one in use.
+    fn look_changed(&mut self, look: Look) -> Result<Reply, Outcome> {
+        if look == self.look {
+            return Err(Outcome::Stay);
+        }
+        self.look = look;
+        Ok(Reply {
+            redraw: true,
+            ..Reply::IDLE
+        })
     }
 
     /// Activation, focus or capture was lost: the reply of the content, or the end of the popup.

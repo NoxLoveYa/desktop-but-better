@@ -20,6 +20,7 @@
 //! The cache keeps at most [`PER_SIZE_CAP`] entries per pixel size; the one asked for longest ago goes first.
 
 mod render;
+mod type_icon;
 mod worker;
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
@@ -46,6 +47,9 @@ pub struct Notify {
 pub struct IconKey {
     id: String,
     px: u32,
+    /// The key of a file type (`type:.docx`), not of a file: its worker job asks the shell for the extension's icon and
+    /// never opens a file. Part of the identity, so no path or AUMID can equal a type key.
+    by_type: bool,
 }
 
 impl IconKey {
@@ -55,7 +59,34 @@ impl IconKey {
         Some(Self {
             id: first.file.to_lowercase(),
             px,
+            by_type: false,
         })
+    }
+
+    /// The key of the file type `ext` at `px`: `type:.docx`, with the extension lower case and one leading dot (`docx`,
+    /// `.DOCX` and ` .Docx ` are all `.docx`). Pure: nothing is looked up, no file is touched. `None` for what is not an
+    /// extension: empty, longer than 32 bytes, a second dot, a path separator, a drive colon, a wildcard or any other
+    /// character but ASCII letters, digits and `_-+#` (the name only goes to the shell as a name, but it must never be
+    /// able to point at anything).
+    pub fn for_type(ext: &str, px: u32) -> Option<Self> {
+        let ext = ext.trim();
+        let bare = ext.strip_prefix('.').unwrap_or(ext);
+        let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '#');
+        if bare.is_empty() || bare.len() > 32 || !bare.chars().all(fine) {
+            return None;
+        }
+        Some(Self {
+            id: format!("type:.{}", bare.to_lowercase()),
+            px,
+            by_type: true,
+        })
+    }
+
+    /// The extension of a type key (`.docx`); `None` for the key of a file or an app.
+    pub(super) fn type_ext(&self) -> Option<&str> {
+        self.by_type
+            .then(|| self.id.strip_prefix("type:"))
+            .flatten()
     }
 }
 
@@ -248,14 +279,34 @@ impl IconCache {
     /// [`IconCache::get`] for a named asker.
     pub fn get_for(&mut self, asker: Asker, target: &Target, px: u32) -> Option<Arc<IconImage>> {
         let key = IconKey::new(target, px)?;
+        self.fetch(asker, key, || {
+            target.attempts().into_iter().map(|a| a.file).collect()
+        })
+    }
+
+    /// The icon of the file type `ext` (`docx`, `.docx`) at `px`, as the shell shows it for such files; the key is
+    /// `type:.docx`, so every file of the type shares one entry and no file is ever opened. `None` while it is not
+    /// ready (the first call starts the request), for a failure and for a string that is not an extension.
+    pub fn get_type(&mut self, ext: &str, px: u32) -> Option<Arc<IconImage>> {
+        let key = IconKey::for_type(ext, px)?;
+        let name = key.type_ext()?.to_string();
+        self.fetch(Asker::Other, key, || vec![name])
+    }
+
+    /// The cache's answer for `key`; a key never seen is requested from the worker with the parsing names `names()`.
+    fn fetch(
+        &mut self,
+        asker: Asker,
+        key: IconKey,
+        names: impl FnOnce() -> Vec<String>,
+    ) -> Option<Arc<IconImage>> {
         match self.cache.lookup(&key, asker) {
             Lookup::Ready(i) => Some(i),
             Lookup::Pending | Lookup::Failed => None,
             Lookup::Request => {
-                let names = target.attempts().into_iter().map(|a| a.file).collect();
                 self.worker.submit(Job {
                     key,
-                    names,
+                    names: names(),
                     retried: false,
                 });
                 None

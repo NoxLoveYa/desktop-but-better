@@ -158,6 +158,8 @@ impl App {
         if let Some(g) = &self.guard {
             g.ui_ready(self.hwnd.0 as isize);
         }
+        // The first layout is over: the launcher's apps thread may start (it would compete with the bars' first frames).
+        self.launcher_ui_ready();
     }
 
     /// The GPU warm-up is still running at a deadline. A slow one (a cold driver cache took 17.5 s) is waited for off the

@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::store::Error;
 use crate::{
-    range, Accent, Apps, Clock, Dock, Glass, ItemBackground, Motion, Num, Settings, Switcher,
-    TopBar,
+    range, Accent, Apps, Clock, Dock, Glass, ItemBackground, Launcher, Motion, Num, Settings,
+    Switcher, TopBar,
 };
 use reader::{item_background, Reader};
 
@@ -47,6 +47,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
     let motion = read_motion(root, &mut w);
     let accent = read_accent(root, &mut w);
     let switcher = read_switcher(root, &mut w);
+    let launcher = read_launcher(root, &mut w);
     let apps = read_apps(root, &mut w);
 
     let mut r = Reader::root(root, &mut w);
@@ -61,6 +62,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         motion,
         accent,
         switcher,
+        launcher,
         apps,
         monitors,
         start_at_signin,
@@ -206,6 +208,20 @@ fn read_switcher(root: &Obj, w: &mut Vec<String>) -> Switcher {
     Switcher {
         enabled: r.flag("enabled", d.enabled),
         in_fullscreen: r.flag("in_fullscreen", d.in_fullscreen),
+    }
+}
+
+/// The `launcher` section. `pinned` stays `None` while the file has no such key.
+fn read_launcher(root: &Obj, w: &mut Vec<String>) -> Launcher {
+    let d = Launcher::default();
+    let mut r = Reader::section(root, "launcher", w);
+    Launcher {
+        enabled: r.flag("enabled", d.enabled),
+        win_key: r.flag("win_key", d.win_key),
+        file_search: r.flag("file_search", d.file_search),
+        recent_files: r.flag("recent_files", d.recent_files),
+        history: r.flag("history", d.history),
+        pinned: r.pins_opt("pinned"),
     }
 }
 

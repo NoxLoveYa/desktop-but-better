@@ -9,6 +9,7 @@ mod diff;
 mod fps;
 mod items;
 mod keys;
+mod launcher;
 mod values;
 
 fn pin(aumid: Option<&str>, path: Option<&str>) -> Pin {

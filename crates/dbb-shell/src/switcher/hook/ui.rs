@@ -3,6 +3,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use dbb_launcher::winkey::Facts;
+
 use super::super::keys::UiState;
 
 static ACKED: AtomicU32 = AtomicU32::new(0);
@@ -64,6 +66,51 @@ pub(super) fn ui_state() -> UiState {
     }
 }
 
+// --- the launcher's Win key machine (`docs/start-launcher.md` 2.2 to 2.9) ----------------------------------------------
+
+/// The switcher machine runs in the procedure (the switcher wants the hook). The launcher alone may hold the hook too.
+static SWITCHER_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The Win machine takes Win taps and Ctrl+Esc (`active` of the spec, §2.4).
+static LAUNCHER_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The launcher's panel is open (a Win tap then closes it).
+pub(super) static LAUNCHER_PANEL: AtomicBool = AtomicBool::new(false);
+/// The last open number the UI took.
+pub(super) static LAUNCHER_ACKED: AtomicU32 = AtomicU32::new(0);
+/// The newest open number the Win machine produced: a machine of a restarted thread numbers above it.
+pub(super) static LAST_OPEN: AtomicU32 = AtomicU32::new(0);
+/// The hook thread's id while it runs (0 otherwise): where [`flush_typeahead`] posts.
+pub(super) static HOOK_TID: AtomicU32 = AtomicU32::new(0);
+
+pub(in crate::switcher) fn set_switcher_active(on: bool) {
+    SWITCHER_ACTIVE.store(on, Ordering::Release);
+}
+
+pub(super) fn switcher_active() -> bool {
+    SWITCHER_ACTIVE.load(Ordering::Acquire)
+}
+
+/// The launcher is (not) active: the UI's judgement of `launcher.enabled && launcher.win_key && !locked && !front
+/// fullscreen && !sticky keys`, which [`crate::switcher::Switcher`] computes and writes. The hook thread is told, so a
+/// launcher that goes inactive gives back what it holds (a held type-ahead, the mouse hook).
+pub fn set_launcher_active(on: bool) {
+    if LAUNCHER_ACTIVE.swap(on, Ordering::AcqRel) != on {
+        super::post_thread(HOOK_TID.load(Ordering::Acquire), super::MSG_SYNC, 0);
+    }
+}
+
+pub(super) fn launcher_active() -> bool {
+    LAUNCHER_ACTIVE.load(Ordering::Acquire)
+}
+
+/// What the Win machine reads at every event.
+pub(super) fn launcher_facts() -> Facts {
+    Facts {
+        active: launcher_active(),
+        panel_open: LAUNCHER_PANEL.load(Ordering::Acquire),
+        acked: LAUNCHER_ACKED.load(Ordering::Acquire),
+    }
+}
+
 /// What the hook did since the process started (read by the thread's end log).
 pub(super) struct Counters {
     pub events: AtomicU32,
@@ -74,6 +121,12 @@ pub(super) struct Counters {
     pub masks: AtomicU32,
     pub mask_failures: AtomicU32,
     pub reinstalls: AtomicU32,
+    /// Launcher: commands posted and refused, type-ahead events replayed and lost, `FLUSH` messages handled.
+    pub launcher_posts: AtomicU32,
+    pub launcher_post_failures: AtomicU32,
+    pub replayed: AtomicU32,
+    pub lost: AtomicU32,
+    pub flushes: AtomicU32,
 }
 
 pub(super) static COUNTERS: Counters = Counters {
@@ -84,4 +137,9 @@ pub(super) static COUNTERS: Counters = Counters {
     masks: AtomicU32::new(0),
     mask_failures: AtomicU32::new(0),
     reinstalls: AtomicU32::new(0),
+    launcher_posts: AtomicU32::new(0),
+    launcher_post_failures: AtomicU32::new(0),
+    replayed: AtomicU32::new(0),
+    lost: AtomicU32::new(0),
+    flushes: AtomicU32::new(0),
 };

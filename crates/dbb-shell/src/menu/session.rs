@@ -300,7 +300,9 @@ impl Content for Menu {
             | Event::Wheel { .. }
             | Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
-            | Event::AltUp => Out::Idle,
+            | Event::AltUp
+            | Event::Frame { .. }
+            | Event::KeyRepeat(_) => Out::Idle,
             Event::Timer => self.nav.fire_pending(),
             // The button-up of a press in progress will not come: the plate goes back to the hover one.
             Event::CaptureLost => self.pressed.take().map_or(Out::Idle, |_| Out::Changed),

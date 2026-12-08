@@ -48,11 +48,17 @@
 #![cfg(windows)]
 
 pub mod apartment;
+/// The apps folder for the Start launcher.
+pub mod apps_folder;
 pub mod audio;
 pub mod backdrop;
+/// Clipboard text for the Start launcher.
+pub mod clipboard;
 pub mod clock;
 pub mod comp;
 mod compositor_wait;
+/// Control Panel items for the Start launcher.
+pub mod control_panel;
 pub mod cursor_monitor;
 pub mod desktop_layer;
 pub mod dpi;
@@ -66,7 +72,17 @@ pub mod input;
 pub mod media;
 pub mod monitor;
 pub mod network;
+/// Unicode normalisation for the Start launcher's search.
+pub mod nls;
 pub mod power;
+/// The Recent folder for the Start launcher.
+pub mod recent;
+/// The Windows Search index worker for the Start launcher.
+pub mod search_index;
+/// Power, account and pending updates for the Start launcher.
+pub mod session;
+/// The Settings page files for the Start launcher.
+pub mod settings_pages;
 pub mod surface;
 pub mod text;
 pub mod thumbnail;

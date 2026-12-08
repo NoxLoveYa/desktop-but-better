@@ -51,6 +51,9 @@ pub struct Hooks {
     pub switcher: bool,
     /// `apps.admin_windows`: the admin helper is started and connected, or dropped (`docs/window-switching.md` 2.8).
     pub admin_windows: bool,
+    /// `launcher.*` (and `dock.pinned`, which the launcher's pins copy while `launcher.pinned` is absent): the launcher's
+    /// workers, history and pins follow, and the Win key machine and the Start click are switched.
+    pub launcher: bool,
 }
 
 /// The [`Hooks`] for `keys` (dotted keys of `dbb_config::changed_keys`).
@@ -63,6 +66,9 @@ pub fn hooks(keys: &[String]) -> Hooks {
         reveal_zone: keys.iter().any(|k| k == "dock.reveal_zone_px"),
         switcher: keys.iter().any(|k| k.starts_with("switcher.")),
         admin_windows: keys.iter().any(|k| k == "apps.admin_windows"),
+        launcher: keys
+            .iter()
+            .any(|k| k.starts_with("launcher.") || k == "dock.pinned"),
     }
 }
 

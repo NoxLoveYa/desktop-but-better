@@ -22,6 +22,7 @@ members = [
     "crates/dbb-admin-helper",
     "crates/dbb-activate",
     "crates/dbb-trayhook",
+    "crates/dbb-launcher",
 ]
 
 [workspace.package]
@@ -37,6 +38,7 @@ dbb-taskbar = { path = "crates/dbb-taskbar" }
 dbb-admin-helper = { path = "crates/dbb-admin-helper" }
 dbb-activate = { path = "crates/dbb-activate" }
 dbb-trayhook = { path = "crates/dbb-trayhook" }
+dbb-launcher = { path = "crates/dbb-launcher" }
 # Phase 1 (docs/taskbar-hide-restore.md 8.2): debug and trace calls compile to nothing in release builds.
 log = { version = "0.4", features = ["release_max_level_info"] }
 # The libraries build wgpu with DX12 only (that is all DirectComposition presentation needs). Only glass-lab adds
@@ -97,6 +99,14 @@ windows = { version = "=0.62.2", features = [
     "Media", "Media_Control", "Storage_Streams", "Graphics_Imaging",
     # dbb-admin-helper (docs/window-switching.md 2.8): the named pipe, overlapped I/O, the pipe's security descriptor and SID text.
     "Win32_System_Pipes", "Win32_System_IO", "Win32_Security_Authorization",
+    # Start launcher (docs/start-launcher.md 11.2 L0): file search index (OLE DB), shutdown flags, Windows Update Agent,
+    # service state, IME placement, account name, packaged apps. Added up front so the wave 1 packages never edit this line.
+    "Win32_System_Search", "Win32_System_Search_Common", "Win32_System_Shutdown", "Win32_System_UpdateAgent",
+    "Win32_System_Services", "Win32_UI_Input_Ime", "Win32_Security_Authentication_Identity", "ApplicationModel",
+    # Start launcher L7c: the local account's full name (NetUserGetInfo level 10) when GetUserNameExW has no display name.
+    "Win32_NetworkManagement_NetManagement",
+    # dbb-win search_index (the 2 s command timeout: DBPROP and ICommandProperties::SetProperties are gated by it).
+    "Win32_Storage_IndexServer",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

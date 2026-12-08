@@ -84,6 +84,8 @@ fn owner() -> Settings {
     // Owner decision, 2026-12-06: the switcher and its fullscreen keys are on for new users too.
     s.switcher.enabled = true;
     s.switcher.in_fullscreen = true;
+    // Owner decision 1, 2026-12-08: a new install gets the launcher (and its Win key); the code defaults keep it off.
+    s.launcher.enabled = true;
     s.monitors = Monitors::All;
     s.accent.color = AccentColor::System;
     s.accent.highlights = false;
@@ -145,6 +147,29 @@ fn the_media_volume_slider_is_on_in_the_code_and_the_release_defaults() {
     assert!(Settings::default().top_bar.media_volume);
     assert!(release_defaults().top_bar.media_volume);
     assert!(RELEASE_DEFAULTS_JSON.contains("\"media_volume\": true"));
+}
+
+#[test]
+fn the_launcher_is_off_in_the_code_defaults_and_on_in_the_release_defaults() {
+    let (code, release) = (Settings::default(), release_defaults());
+    assert!(!code.launcher.enabled && release.launcher.enabled);
+    assert!(release.launcher.win_key && release.launcher.file_search);
+    assert!(release.launcher.recent_files && release.launcher.history);
+    // A file written before the launcher has no section and keeps Windows' Start.
+    assert!(!parse("{}").unwrap().settings.launcher.enabled);
+    assert!(
+        parse(RELEASE_DEFAULTS_JSON)
+            .unwrap()
+            .settings
+            .launcher
+            .enabled
+    );
+    // The pins are the user's: the first panel open copies the dock's, so the bundled file holds none.
+    assert_eq!(release.launcher.pinned, None);
+    let Ok(Value::Object(root)) = serde_json::from_str::<Value>(RELEASE_DEFAULTS_JSON) else {
+        panic!("the bundled file is not a JSON object");
+    };
+    assert!(!root["launcher"].as_object().unwrap().contains_key("pinned"));
 }
 
 #[test]

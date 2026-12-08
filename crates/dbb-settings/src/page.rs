@@ -8,18 +8,20 @@ pub enum Page {
     Presets,
     TopBar,
     Dock,
+    Launcher,
     Pinned,
     Advanced,
     About,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::General,
         Page::Appearance,
         Page::Presets,
         Page::TopBar,
         Page::Dock,
+        Page::Launcher,
         Page::Pinned,
         Page::Advanced,
         Page::About,
@@ -33,6 +35,7 @@ impl Page {
             Page::Presets => "Presets",
             Page::TopBar => "Top bar",
             Page::Dock => "Dock",
+            Page::Launcher => "Launcher",
             Page::Pinned => "Pinned apps",
             Page::Advanced => "Advanced",
             Page::About => "About",
@@ -47,6 +50,7 @@ impl Page {
             Page::Presets => "presets",
             Page::TopBar => "top-bar",
             Page::Dock => "dock",
+            Page::Launcher => "launcher",
             Page::Pinned => "pinned",
             Page::Advanced => "advanced",
             Page::About => "about",
@@ -61,6 +65,7 @@ impl Page {
             "presets" | "preset" => Some(Page::Presets),
             "top-bar" | "topbar" | "top" => Some(Page::TopBar),
             "dock" => Some(Page::Dock),
+            "launcher" | "start" => Some(Page::Launcher),
             "pinned" | "pinned-apps" | "pins" => Some(Page::Pinned),
             "advanced" => Some(Page::Advanced),
             "about" => Some(Page::About),

@@ -16,8 +16,8 @@ use crate::top_bar;
 
 use super::{
     arm_relayout, is_intl_change, post_clock, post_wallpaper_changed, wake_app, with_app, Quit,
-    END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SPI_SETWORKAREA,
-    TASKBAR_CREATED,
+    END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SPI_SETSTICKYKEYS,
+    SPI_SETWORKAREA, TASKBAR_CREATED,
 };
 
 pub(super) unsafe extern "system" fn app_proc(
@@ -47,7 +47,7 @@ pub(super) unsafe extern "system" fn app_proc(
     if let Some(result) = routed_message(msg, wp, lp, tag) {
         return result;
     }
-    if let Some(result) = session_message(msg, wp) {
+    if let Some(result) = session_message(msg, wp, tag) {
         return result;
     }
     // SAFETY: forwarding the message this procedure was called with.
@@ -72,6 +72,9 @@ fn os_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             } else if wp.0 == SPI_SETDESKWALLPAPER {
                 // Another picture (or slideshow step): the top bars read what is under their strips again.
                 post_wallpaper_changed();
+            } else if wp.0 == SPI_SETSTICKYKEYS {
+                // The launcher's Win key gate: Sticky Keys on keeps Windows' Start (sent message: a post).
+                msgs::post_sticky_keys();
             } else if is_intl_change(lp) {
                 // The user's date and time formats changed: the clock text is made again.
                 post_clock();
@@ -138,6 +141,18 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
             let (gen, event) = (wp.0 as u64, lp.0 as u32);
             with_app(tag, move |a| a.on_switch_hook(gen, event))
         }
+        // The launcher: the Win key machine's commands (same hook thread), a worker's or the panel's data, a Start click,
+        // and Sticky Keys switched.
+        crate::switcher::WM_APP_LAUNCHER => {
+            let (w, l) = (wp.0, lp.0);
+            with_app(tag, move |a| a.on_launcher(w, l))
+        }
+        crate::launcher::WM_APP_LAUNCHER_DATA => with_app(tag, |a| a.on_launcher_data()),
+        WM_APP_LAUNCHER_START => {
+            let (w, l) = (wp.0, lp.0);
+            with_app(tag, move |a| a.on_launcher_start(w, l))
+        }
+        WM_APP_STICKY_KEYS => with_app(tag, |a| a.switch_refresh_sticky()),
         // The effective power mode changed (`dbb_win::power`'s callback).
         msgs::WM_APP_BATTERY => with_app(tag, |a| {
             msgs::take_battery();
@@ -175,6 +190,8 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
                         a.on_battery();
                         // A long stall: Windows may have removed the Alt+Tab hook.
                         a.reinstall_switcher();
+                        // The pending-updates answer is stale after a sleep.
+                        a.on_launcher_resume();
                     }
                 });
             }
@@ -222,6 +239,8 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
             with_app(tag, |a| a.on_replace_retry_timer())
         }
         WM_TIMER if wp.0 == msgs::TIMER_MEDIA_GRACE => with_app(tag, |a| a.on_media_grace()),
+        // The launcher's deadline (the usage history's delayed write).
+        WM_TIMER if wp.0 == msgs::TIMER_LAUNCHER => with_app(tag, |a| a.on_launcher_timer()),
         WM_APP_QUIT | WM_CLOSE => with_app(tag, |a| a.quit(Quit::All)),
         WM_APP_RESTART => with_app(tag, |a| a.quit(Quit::Restart)),
         WM_APP_REVEAL => {
@@ -321,13 +340,16 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
 }
 
 /// Logoff and `TaskbarCreated`.
-fn session_message(msg: u32, wp: WPARAM) -> Option<LRESULT> {
+fn session_message(msg: u32, wp: WPARAM, tag: Tag) -> Option<LRESULT> {
     let result = match msg {
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wp.0 != 0 {
                 let bars = REGISTERED.lock().map(|r| r.clone()).unwrap_or_default();
                 appbar::remove_all_bounded(bars, END_SESSION_WAIT_MS);
+                // After the taskbar's restore: the launcher's pick that still waits for its delayed write (one atomic
+                // file write; the process may be gone right after this message).
+                with_app(tag, |a| a.flush_launcher_history());
             }
             LRESULT(0)
         }

@@ -147,6 +147,10 @@ pub struct Refraction {
     read_shapes: Vec<([u32; 2], Shape)>,
     /// The hand-over waits for the first luma, so the first refraction frame has the right scheme.
     first_waits: bool,
+    /// [`GlassWindow::hold_scheme`]: after the first luma read of a live period no other is made.
+    scheme_held: bool,
+    /// A luma read has completed since the window went live (cleared when it leaves live).
+    measured_since_live: bool,
     /// A dock animation draws every compositor frame: a backdrop frame is only uploaded then, the animation's own frame
     /// presents it (or the deadline of [`Animating`] does).
     animating: Animating,
@@ -184,6 +188,8 @@ impl Default for Refraction {
             read_polls: 0,
             read_shapes: Vec::new(),
             first_waits: false,
+            scheme_held: false,
+            measured_since_live: false,
             animating: Animating::default(),
             look_changed: false,
             stats: Stats::default(),
@@ -396,6 +402,7 @@ impl GlassWindow {
         self.refraction.read_due = None;
         self.refraction.read_shapes.clear();
         self.refraction.first_waits = false;
+        self.refraction.left_live();
         self.sprites_stale = true;
     }
 

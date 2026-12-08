@@ -1,0 +1,14 @@
+[package]
+name = "dbb-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The pure core of the Start launcher (docs/start-launcher.md): shared types, the Win key machine, search and ranking, calculator, panel model and geometry. No windows crate, no unsafe; compiles and tests on any OS."
+
+[lib]
+name = "dbb_launcher"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = { workspace = true }

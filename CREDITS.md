@@ -51,6 +51,22 @@ Techniques and fixes learned from it, with the file each was learned from:
   Microsoft's documentation only.
 - Watch explorer's own tray instead of racing it: a `WH_CALLWNDPROC` hook limited to the thread of explorer's `Shell_TrayWnd` sees every `Shell_NotifyIcon` call explorer receives (none lost to the z-order race, elevated and SYSTEM senders included); load the hook DLL from a copy named by its content hash, since explorer keeps it mapped after unhooking.
   Learned from the project's behaviour as the design phase described it (`docs/shell-design.md` 6.5, "How Seelen UI gets them"); the design record names no file, so none is linked, and the code here (`crates/dbb-trayhook`, `host/observe/`) was written from Microsoft's documentation only.
+- Keep the list of apps current without polling: watch the user's and the common Start Menu program folders for file
+  changes, and listen to the package catalog's install, update and uninstall events (the Start launcher's app list,
+  `docs/start-launcher.md` 3).
+  [`src/background/system_modules/start/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/background/system_modules/start/application/windows.rs)
+- List the Windows Settings pages from Windows' own localized search index
+  (`%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml`), resolving its indirect strings, with the Settings
+  app's resource file as the fallback (the Start launcher's Settings rows, `docs/start-launcher.md` 4.3).
+  [`src/background/system_modules/system_settings/application/windows/index.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/background/system_modules/system_settings/application/windows/index.rs)
+- A shortcut made of one key (Win alone) fires on that key's release, and only when no other key came between its press
+  and its release (the launcher's Win key machine, `dbb_launcher::winkey`, `docs/start-launcher.md` 2).
+  [`src/service/modules/hotkeys/application/windows.rs`](https://github.com/eythaann/Seelen-UI/blob/master/src/service/modules/hotkeys/application/windows.rs)
+
+The Start launcher's Control Panel source, its pending-update signal and its refraction rules come from Microsoft's
+documentation and this repo's own popup refraction; nothing new was taken from Seelen UI for them. As everywhere above,
+no code was copied: the design agent studied the behaviour, and the agents that wrote the code worked from
+`docs/start-launcher.md` and Microsoft's documentation only.
 
 ### ManagedShell (Cairo Shell)
 
@@ -81,6 +97,8 @@ for the same problem. **No code was copied.**
 when a hotkey hides a modifier press from the app in front, the script sends one unassigned key while the modifier is
 down, so the modifier's release is not a lone Alt or Windows key and opens no menu or Start menu. The Alt+Tab switcher
 (`dbb-shell` `switcher::hook`) does the same when it swallows the first Tab, and skips its own tagged keys in the machine.
+The Start launcher (`dbb-shell` `switcher::hook`, `dbb_launcher::winkey`) sends the same key right after a Windows key
+goes down, so the key's release opens no Windows Start menu.
 No code was read or copied; the technique comes from the documentation
 ([`A_MenuMaskKey`](https://www.autohotkey.com/docs/v2/Variables.htm#MenuMaskKey)).
 

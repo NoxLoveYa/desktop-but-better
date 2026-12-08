@@ -1,5 +1,7 @@
 //! Timers, the posts to the app window and Start: the Win32 calls of the top bars.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dbb_config::Settings;
 
 use super::{TIMER_CLOCK, TIMER_START};
@@ -21,13 +23,38 @@ pub(super) fn double_click_ms() -> u32 {
 
 // --- Start ------------------------------------------------------------------------------------------------------------
 
-/// Opens Start for a click of the user (the top bar's Windows glyph, the dock's Start button): the post, and the check
-/// after [`system::START_CHECK_MS`] that taps the Win key when it did not come up (`WM_TIMER` of [`TIMER_START`], which
-/// [`owns_message`] routes to [`TopBars::on_message`] whether or not a top bar exists).
+/// `launcher.enabled`: a click on Start opens the dbb launcher. The app sets it with every settings apply
+/// ([`set_launcher_start`]); a click runs inside an app handler, so it only posts ([`msgs::post_launcher_start`]).
+static LAUNCHER_START: AtomicBool = AtomicBool::new(false);
+
+/// The app tells whether Start clicks open the launcher (`launcher.enabled`).
+pub fn set_launcher_start(on: bool) {
+    LAUNCHER_START.store(on, Ordering::Release);
+}
+
+/// Where a click on Start goes: the launcher (when it is on and the post to the app went out) or Windows' Start.
+fn start_route(launcher_on: bool, posted: impl FnOnce() -> bool) -> bool {
+    launcher_on && posted()
+}
+
+/// A click of the user on Start (the top bar's Windows glyph, the dock's Start button): opens (or, when it is open,
+/// closes) the dbb launcher on `monitor` when `launcher.enabled`, else Windows' Start ([`open_windows_start`]). Every call
+/// first cancels the check of an earlier click.
+pub fn open_start(monitor: Option<Rect>) {
+    kill_timer(TIMER_START);
+    let on = LAUNCHER_START.load(Ordering::Acquire);
+    if !start_route(on, || msgs::post_launcher_start(monitor)) {
+        open_windows_start(monitor);
+    }
+}
+
+/// Opens Windows' own Start: the post, and the check after [`system::START_CHECK_MS`] that taps the Win key when it did
+/// not come up (`WM_TIMER` of [`TIMER_START`], which [`owns_message`] routes to [`TopBars::on_message`] whether or not a
+/// top bar exists). The panel's "Windows Start" button calls it too.
 ///
 /// Every call first cancels the check of an earlier click (a double click, or a click after a right click), whatever
 /// this one does; `monitor` is the dock's monitor (`None`: the primary taskbar).
-pub fn open_start(monitor: Option<Rect>) {
+pub fn open_windows_start(monitor: Option<Rect>) {
     kill_timer(TIMER_START);
     if system::open_start_on(monitor) == system::StartOutcome::Posted {
         set_timer(TIMER_START, system::START_CHECK_MS);
@@ -83,6 +110,9 @@ pub(super) use crate::msgs::{kill_timer, set_timer};
 pub(super) fn post_to_app(msg: u32, wp: usize) {
     msgs::post(msg, wp, 0);
 }
+
+#[cfg(test)]
+mod tests;
 
 /// The next clock tick: just after the next minute (second) boundary.
 pub(super) fn arm_clock(settings: &Settings) {

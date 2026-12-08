@@ -6,9 +6,46 @@ use dbb_glass::{scheme::mean_luma, SchemeMode, Shape};
 
 use super::{
     geometry::{combine_luma, luma_pieces},
-    FADE_STEP, READ_POLL, READ_POLLS_MAX,
+    Refraction, FADE_STEP, READ_POLL, READ_POLLS_MAX,
 };
 use crate::glass_window::{gpu::ReadState, GlassWindow};
+
+/// A luma read may start: the scheme is automatic and refraction is live, and a hold (`GlassWindow::hold_scheme`) has
+/// not already got its read of this live period.
+pub(super) fn may_measure(
+    scheme_auto: bool,
+    live: bool,
+    held: bool,
+    measured_since_live: bool,
+) -> bool {
+    scheme_auto && live && !(held && measured_since_live)
+}
+
+impl Refraction {
+    pub(in crate::glass_window) fn set_scheme_held(&mut self, held: bool) {
+        self.scheme_held = held;
+    }
+
+    /// A luma read may start now (see [`may_measure`]).
+    pub(super) fn may_measure(&self, scheme_auto: bool) -> bool {
+        may_measure(
+            scheme_auto,
+            self.machine.is_live(),
+            self.scheme_held,
+            self.measured_since_live,
+        )
+    }
+
+    /// A luma read completed with a measurement.
+    pub(super) fn note_measured(&mut self) {
+        self.measured_since_live = true;
+    }
+
+    /// The window left live (paused, suspended, failed, back to option B): the next live period gets a read again.
+    pub(super) fn left_live(&mut self) {
+        self.measured_since_live = false;
+    }
+}
 
 impl GlassWindow {
     /// Starts a luma measurement (at most `LUMA_FPS` times a second, by the callers).
@@ -20,7 +57,7 @@ impl GlassWindow {
     /// The result is collected by [`poll_luma`](Self::poll_luma) at the next look (a few milliseconds on, or the next
     /// frame). `false` when nothing was started (scheme not automatic, not live, a read in flight, no rectangles).
     pub(super) fn start_measure(&mut self, now: Instant) -> bool {
-        if !self.look.scheme_auto || !self.refraction.machine.is_live() {
+        if !self.refraction.may_measure(self.look.scheme_auto) {
             return false;
         }
         let Some(render) = self.render.as_mut() else {
@@ -87,6 +124,7 @@ impl GlassWindow {
                     })
                     .collect();
                 if let Some(luma) = combine_luma(&samples) {
+                    self.refraction.note_measured();
                     self.refraction.scheme.measure(luma);
                     if self.refraction.scheme.retarget(SchemeMode::Auto, now) {
                         self.refraction.fade_due = self
@@ -113,6 +151,9 @@ impl GlassWindow {
     /// Gives up the luma read in flight (the source stops, the window is suspended or leaves refraction). A hand-over
     /// that waited for it never happens.
     pub(super) fn abandon_luma(&mut self) {
+        // Rule 3 of the scheme hold (start-launcher.md §8.2.2): every way out of live passes here, so the next live
+        // period gets its first read again. Keep this call if the function moves.
+        self.refraction.left_live();
         self.refraction.read_due = None;
         self.refraction.read_shapes.clear();
         self.refraction.first_waits = false;

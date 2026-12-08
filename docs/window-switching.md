@@ -716,13 +716,21 @@ atomic state, `worker.rs` the thread), `crates/dbb-admin-helper/src/` (`protocol
 
 ### 3.3 The hook thread (`switcher::hook`, `switcher::keys`)
 
-**Thread.** `dbb-switch-hook`, started only while `switcher.enabled` is on; never the UI thread. It installs
+**Thread.** `dbb-switch-hook`, started only while `switcher.enabled` is on (or the launcher's Win key machine is wanted, see "Shared with the Start launcher" below); never the UI thread. It installs
 `SetWindowsHookExW(WH_KEYBOARD_LL, proc, GetModuleHandleW(None), 0)` and runs `GetMessageW`; Windows calls the hook by
 sending a message to this thread [V: LowLevelKeyboardProc]. It sets `THREAD_PRIORITY_HIGHEST` and opts out of power
 throttling (`SetThreadInformation(ThreadPowerThrottling)`, control `EXECUTION_SPEED`, state 0) so a busy or
 efficiency-mode system does not delay it. Control by `PostThreadMessageW`: `INSTALL`, `UNINSTALL`, `REINSTALL`, `QUIT`.
 Lifecycle like the tray host (`shell-design.md` §6.5 "Lifecycle"): start and stop are asynchronous, the thread posts
 `EV_READY` / `EV_ENDED` (`WM_APP + 0x81`) to the app window, nothing on the UI waits; one thread at most.
+
+**Shared with the Start launcher** (`start-launcher.md` §2.8). The hook thread and its one `WH_KEYBOARD_LL` hook also
+serve the launcher's Win key machine (`dbb_launcher::winkey`, the Win key alone and Ctrl+Esc). The thread therefore runs
+while `switcher.enabled` **or** `launcher.enabled && launcher.win_key` is on (and the session is not locked), and the hook is
+installed while the switcher wants it or the launcher is active (no fullscreen app in front, Sticky Keys off). Per event the
+procedure checks our own tags first, then the Win machine, then this switcher machine; either may swallow. The Win machine
+posts `WM_APP_LAUNCHER` (`WM_APP + 0x82`) to the app window, sends the same mask key right after a Windows key goes down, and
+owns the type-ahead buffer and the scoped mouse hook; the switcher's behaviour and numbers below are unchanged.
 
 **Timeout rule.** "The hook procedure should process a message in less time than … `LowLevelHooksTimeout` … on Windows 7
 and later, the hook is silently removed without being called. There is no way for the application to know whether the
@@ -1053,7 +1061,7 @@ possible; not by agents):
 5. Switcher on: quick tap swaps the last two windows without a flash; hold shows the glass; Tab, Shift+Tab, arrows,
    mouse, Esc, Delete/W; Alt release in Notepad and Firefox opens no menu bar.
 6. An elevated window in front (an admin terminal): Alt+Tab shows Windows' switcher; then a normal window: ours.
-7. VALORANT (or any fullscreen game) in front: Alt+Tab is Windows'; the log shows `switcher hook: uninstalled
+7. VALORANT (or any fullscreen game) in front: Alt+Tab is Windows'; the log shows `keyboard hook: uninstalled
    (fullscreen front)`; after leaving the game it is installed again.
 8. Kill the UI process during a held Alt: the next Tab opens Windows' switcher. Lock and unlock: ours again.
 9. Idle cost: with the switcher on and nothing typed, the hook thread uses no CPU (Process Explorer, 60 s); with the

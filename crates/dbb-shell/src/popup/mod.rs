@@ -51,6 +51,7 @@
 pub mod backdrop;
 mod control;
 mod dispatch;
+mod frame;
 mod handle;
 mod host;
 mod input;
@@ -60,6 +61,7 @@ pub mod pin;
 pub mod place;
 pub mod pool;
 pub mod screen;
+pub(crate) mod text;
 mod window;
 
 pub use keys::shift_down;
@@ -68,8 +70,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use dbb_config::FpsRatio;
 use dbb_glass::RectF;
-use dbb_win::{backdrop::Rect, comp::CompHost};
+use dbb_win::{backdrop::Rect, comp::CompHost, frame_clock::FrameClock};
 use windows::{
     core::{w, PCWSTR},
     Win32::{
@@ -96,6 +99,18 @@ const SPI_SETWORKAREA: usize = 0x2F;
 const SPI_SETHIGHCONTRAST: usize = 0x43;
 /// `WM_MOUSELEAVE` (the `TrackMouseEvent` notification; the constant lives in a feature we do not use).
 const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// The input window `window` belongs to an open popup that asks for text (`Content::wants_text`): the message loop calls
+/// `TranslateMessage` for its key messages, and for nobody else's.
+pub fn wants_text(window: isize) -> bool {
+    window != 0 && text::TEXT_WINDOW.get() == window
+}
+
+/// The app's `motion.fps_ratio`, for the frame limit of the popups' motion (`Content::animating`). Called wherever the
+/// app tells the bars and the dock; read when a motion starts.
+pub fn set_fps_ratio(ratio: FpsRatio) {
+    frame::RATIO.with_borrow_mut(|r| *r = ratio);
+}
 
 /// What opening a popup needs from the app.
 pub struct Context<'a> {
@@ -146,8 +161,19 @@ pub enum Event {
     AltUp,
     /// A key went down: the virtual-key code (`VK_*`).
     Key(u32),
-    /// A character was typed (not control characters).
+    /// A key that was already down went down again (auto-repeat: bit 30 of `WM_KEYDOWN`'s `lParam`), for a content that
+    /// asks for text ([`Content::wants_text`]). Every other content hears the repeat as [`Event::Key`], as before, so
+    /// holding an arrow key still moves a menu; a text content gets the two apart (a held Enter must never act twice).
+    KeyRepeat(u32),
+    /// A character was typed (not control characters). A surrogate pair arrives as the one character it is.
     Char(char),
+    /// One tick of the popup's frame clock, only while [`Content::animating`] is `true`: `now` is the compositor's time
+    /// (QPC, 100 ns) to evaluate the animation at. The host draws after it only when the monitor's frame limit says a
+    /// frame is due (the tick that ends the run always draws). `now == i64::MAX` means "finish now" (no clock could be
+    /// made, see [`Content::animating`]).
+    Frame {
+        now: i64,
+    },
     /// The timer the content armed ran out.
     Timer,
     /// The mouse capture or the focus was lost while the popup keeps the foreground: a press or a drag in progress
@@ -326,6 +352,26 @@ pub trait Content {
     fn take_pin_request(&mut self) -> Option<bool> {
         None
     }
+    /// The popup has a text field: its input window gets `WM_CHAR` (`wants_text`), the system caret and the IME follow
+    /// [`Content::caret`]. Asked at open and after every event. `false` by default.
+    fn wants_text(&self) -> bool {
+        false
+    }
+    /// Where the text is being typed, in screen pixels: the caret's rectangle (its height is the line's). The host puts a
+    /// hidden system caret and the IME's windows there (`text`), asked after every redraw while `wants_text`, and only
+    /// calls the system when the rectangle changed. `None` by default: no caret.
+    fn caret(&self) -> Option<Rect> {
+        None
+    }
+    /// The content moves (an open or close motion): the host holds a frame clock and sends [`Event::Frame`] on every tick
+    /// until this turns `false`, which is asked after every event. Nothing runs at rest. `false` by default.
+    ///
+    /// When the host cannot make a frame clock it sends one [`Event::Frame`] with `now == i64::MAX` instead: "finish
+    /// now", the content jumps to the end state of its motion (so it must not do arithmetic on `now` that can overflow,
+    /// and must stop animating).
+    fn animating(&self) -> bool {
+        false
+    }
 }
 
 // --- the host ---------------------------------------------------------------------------------------------------
@@ -364,6 +410,11 @@ enum Raw {
     Facts,
     /// A retry trigger: a source that failed starts again (`retry_refraction`).
     Retry,
+    /// A tick of a popup's frame clock (`WPARAM` and `LPARAM` of the message, see `dbb_win::frame_clock::Frame`).
+    Frame {
+        wp: usize,
+        lp: isize,
+    },
 }
 
 /// A raw message and the input window it came from (0: for every popup, the app's broadcasts).
@@ -393,6 +444,12 @@ struct Host {
     tracking: bool,
     /// The content hid the glass at the last layout (`Content::glass_hidden`): only the input window shows.
     veiled: bool,
+    /// The frame clock and its pacing, made when the content first animates (`host::motion`).
+    pacer: Option<frame::Pacer<FrameClock>>,
+    /// The frame clock could not be made (logged once): a content that animates is told to finish at once instead.
+    no_clock: bool,
+    /// Where the caret and the IME windows were put last (`host::motion`).
+    caret: text::CaretTracker,
 }
 
 impl pin::Tagged for Host {

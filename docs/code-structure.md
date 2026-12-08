@@ -1637,6 +1637,15 @@ In `dbb-shell`: `apps/focus.rs` (`Entitlement`, `plan`, `bring_to_front_as`, the
 thread without pauses). Gone: `apps/focus/{retry,zorder}.rs`, `glass_window/raise.rs`, `switcher/fgkey.rs`, the
 `TIMER_ACTIVATE_RETRY` timer, `fullscreen::{is_fullscreen_app, is_fullscreen_target, restored_is_fullscreen, is_cloaked_surface}`.
 
+## `dbb-launcher` (2026-12-08)
+
+The pure core of the Start launcher (`docs/start-launcher.md` §10): the shared types (`catalog`, `intent`, `view`), the Win
+key machine, search and ranking, the calculator, the panel's model and its geometry. It has **no `windows` dependency** (it
+compiles and tests on any OS; `dbb-win` reads the system and `dbb-shell` paints and wires) and carries
+`#![forbid(unsafe_code)]`. `dbb-shell` depends on it. Its modules are filled by the work packages of §11 of the spec; the
+matching `dbb-win` modules are `apps_folder`, `clipboard`, `control_panel`, `nls`, `recent`, `search_index`, `session`,
+`settings_pages`.
+
 ## `dbb-trayhook` (2026-12-07)
 
 A tiny DLL that runs **inside explorer**: one `WH_CALLWNDPROCRET` procedure that `dbb-shell` hooks onto the thread of explorer's

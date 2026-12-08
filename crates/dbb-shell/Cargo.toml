@@ -16,6 +16,7 @@ dbb-activate = { workspace = true }
 dbb-admin-helper = { workspace = true }
 dbb-config = { path = "../dbb-config" }
 dbb-glass = { workspace = true }
+dbb-launcher = { workspace = true }
 dbb-taskbar = { workspace = true }
 dbb-trayhook = { workspace = true }
 dbb-win = { workspace = true }

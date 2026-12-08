@@ -79,40 +79,75 @@ fails.
 
 ### 2.2 The machine (`dbb_launcher::winkey`, pure)
 
-Input per keyboard event: `vk`, `up`, `repeat` (a down of a key already down), `own` (injected with one of our tags),
-`alt` (`LLKHF_ALTDOWN`), `ctrl`/`shift` (read with `GetAsyncKeyState` **only** for a Win down or an Esc down, as the
-switcher reads modifiers only for Tab), `time`; and the facts the UI keeps in atomics: `active` (§2.4), `panel_open`,
-`acked` (last open number the UI took). Mouse input per event (only while the scoped mouse hook of §2.3 exists):
-`Button` or `Wheel`. Output (`Verdict`): `swallow`, `mask` (inject `0xE8` down+up), `mouse` (`Arm` / `Disarm` / keep),
-`post` (`Open { seq, trigger }` or `Close { seq }`), `typeahead` (`Hold` / `Flush` / `Drop`).
+Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
 
-States: `Idle`, `WinHeld { vk, clean, since }`, `EscHeld { seq }`, `Opening { seq, since }`.
+- `vk`, `scan`, `flags`: from `KBDLLHOOKSTRUCT` (`scan`, `flags` feed the replay; scan `0x21D` on the left Ctrl vk is the
+  fake Ctrl of AltGr).
+- `repeat`: the key was **already down before this event**, read with `GetAsyncKeyState(vk) & 0x8000` before the event
+  is processed (inside a low-level hook that is still the state before the event). It follows the physical key, so a
+  lost up costs nothing: the next press has `repeat == false` and is a fresh press in every state. A swallowed down
+  never reaches `GetAsyncKeyState`, so the hook overrides `repeat` for the key it swallowed last (Windows auto-repeats
+  only the key pressed last): a down of that key within 1100 ms (the longest keyboard delay and a margin) of its
+  previous down is a repeat, and each repeat refreshes the tick. The key's up, any other key's down and the end of the
+  launcher's turn (`give_back`) clear the rule, so a lost up costs the next press nothing once 1100 ms have passed.
+- `own`: injected with one of our tags. `time`: the event tick.
+- `wins_down: u8`: which Win keys were **physically down before this event**, read like `repeat`:
+  `GetAsyncKeyState(VK_LWIN)` is bit 0 (value 1), `GetAsyncKeyState(VK_RWIN)` is bit 1 (value 2), each `& 0x8000`. The
+  caller fills it for **every down**. The machine remembers no Win key itself, so a lost Win up never blocks anything:
+  `Idle` takes a Win down or Ctrl+Esc only while `wins_down == 0`, and a hold whose key is physically up is over.
+- `alt` (`LLKHF_ALTDOWN`), `ctrl`, `shift` (`GetAsyncKeyState` of `VK_CONTROL` / `VK_SHIFT`, before the event): the
+  caller fills all three for **every down** (an up's are not read). Use by state: `Idle`: a Win down with `alt` goes to
+  Windows, with `ctrl` or `shift` it is masked but opens nothing; Esc is Ctrl+Esc only with `ctrl`, without `alt` and
+  `shift`. `WinHeld`, `EscHeld`: unused (any other key spoils the hold). `Opening`: a down with `alt` or `ctrl` ends the
+  wait (a shortcut) unless AltGr is held (§8.4); `shift` is unused.
+
+The facts the UI keeps in atomics: `active` (§2.4), `panel_open`, `acked` (last open number the UI took). Mouse input per
+event (only while the scoped mouse hook of §2.3 exists): `Button` or `Wheel`. Output (`Verdict`): `swallow`, `mask`
+(inject `0xE8` down+up), `mouse` (`Arm` / `Disarm` / keep; the caller's `Arm` and `Disarm` must be idempotent), `post`
+(`Open { seq, trigger }` or `Close { seq }`), `ahead` (`Hold` / `Flush` / `Drop`).
+
+States: `Idle`, `WinHeld { vk, clean, since, armed }`, `EscHeld { opened }`, `Opening { since, seq }`. A fresh (not
+repeat) Win down is judged by `wins_down`, the physical state, so a lost Win up never costs a press.
 
 | State | Event | Condition | Result |
 |---|---|---|---|
 | any | own injected event (`MASK_TAG`, `LADDER_TAG`, `REPLAY_TAG`, `SYNTH_TAG`) | — | pass, no change |
-| Idle | Win down (L or R), not repeat | `active`, no Ctrl, Alt or Shift held, not `stale` | pass, **mask**, `Arm` mouse, go `WinHeld { clean: true }` |
-| Idle | Win down | otherwise | pass (Windows decides; with `stale` Windows' Start opens: §2.6) |
+| Idle | Win down (L or R), not repeat | `active`, no Alt held, not `stale`, `wins_down == 0` (no Win key physically down), last post not failed, no Ctrl or Shift held | pass, **mask**, `Arm` mouse, go `WinHeld { clean: true }` |
+| Idle | Win down (L or R), not repeat | as above, but Ctrl or Shift held (Ctrl+Win, Shift+Win alone) | pass, **mask** (Windows' Start stays shut), nothing armed, stay `Idle`: the panel does not open. With the launcher on, the footer button is the only way to Windows' Start (§2.10) |
+| Idle | Win down | otherwise (Alt, `stale`, inactive, a Win key physically down, the turn after a failed post) | pass (Windows decides; with `stale` Windows' Start opens: §2.6) |
 | WinHeld | the same Win down, repeat | — | pass |
-| WinHeld | any other key event (the other Win key, a modifier, a letter, its up) | — | pass, `clean = false` |
+| WinHeld | the same Win down, not repeat | — | its up was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
+| WinHeld | a fresh down of the other Win key while the held one is physically up (`wins_down` lacks its bit) | - | the up of the held key was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
+| WinHeld | any other key event (the other Win key with the held one down, a modifier, a letter, its up) | — | pass, `clean = false` |
 | WinHeld | mouse `Button` or `Wheel` | — | `clean = false` (decision 4) |
-| WinHeld | the same Win up | `clean` and `panel_open` | pass, `Disarm`, post `Close`, go `Idle` |
-| WinHeld | the same Win up | `clean`, panel closed | pass, `Disarm`, post `Open { seq + 1, WinKey }`; post ok: go `Opening`; failed: `Idle` |
-| WinHeld | the same Win up | not `clean` | pass, `Disarm`, go `Idle` |
+| WinHeld | the same Win up | `clean`, `active`, `panel_open` | pass, `Disarm`, post `Close`, go `Idle` |
+| WinHeld | the same Win up | `clean`, `active`, panel closed | pass, `Disarm`, post `Open { seq + 1, WinKey }`; post ok: go `Opening`; failed: `Idle` (forget the open, next Win down goes to Windows) |
+| WinHeld | the same Win up | not `clean`, or not `active` any more | pass, `Disarm`, go `Idle`, nothing posted (the press was already masked) |
 | WinHeld | any event, held longer than `HOLD_MAX_MS` = 10 s | — | `clean = false` (a hold that long is not "Win alone"; its mouse hook goes, §2.3) |
-| Idle | Esc down, not repeat | `active`, Ctrl held, no Alt, Shift or Win held | **swallow**; post `Close` when `panel_open`, else `Open { seq + 1, CtrlEsc }`; go `EscHeld` |
+| Idle | Esc down, not repeat | `active`, Ctrl held, no Alt or Shift held, `wins_down == 0` | **swallow**; post `Close` when `panel_open`, else `Open { seq + 1, CtrlEsc }`; go `EscHeld` |
 | EscHeld | Esc up | — | swallow; go `Opening` (after an `Open`) or `Idle` |
-| EscHeld | other events | — | pass |
-| Opening | key down or up of a key with no Win, Alt or Ctrl involved (letters, digits, Shift, Backspace, arrows, Enter, Esc …) | buffer below 32 | **swallow**, `Hold` (append to the buffer) |
-| Opening | the up of a key whose down was not held | — | pass (a key pressed before the open) |
-| Opening | Win, Alt or Ctrl down | — | `Drop` the buffer (lost keys are counted and logged), go `Idle`, then handle the event as in `Idle` |
-| Opening | buffer full, the UI's `FLUSH`, or `TYPEAHEAD_MS` = 600 ms | — | `Flush`, go `Idle` |
+| EscHeld | Esc repeat | — | swallow |
+| EscHeld | a fresh down of a non-modifier key after an `Open` was posted for this Ctrl+Esc (Esc roll-over) | - | go `Opening` and hold the key: the first letter typed after Ctrl+Esc reaches the panel (a Ctrl still down makes it a shortcut: `Drop`) |
+| EscHeld | a fresh Win down, a fresh down of a non-modifier key when no `Open` was posted (refused post), or a fresh Esc down | — | the Esc up was lost: go `Idle`, handle as in `Idle` |
+| EscHeld | other events (modifier downs, repeats, ups) | — | pass |
+| Opening | key down or up of a key with no Win, Alt or Ctrl involved (letters, digits, Shift, Backspace, arrows, Enter, Esc …), AltGr included (§8.4) | buffer below 32 | **swallow**, `Hold` (append to the buffer) |
+| Opening | the up or a repeat of a key whose down was not held | — | pass (a key pressed before the open) |
+| Opening | fresh Win, Alt or Ctrl down (a repeat never counts) | — | `Drop` the buffer (lost keys are counted and logged), go `Idle`, then handle the event as in `Idle`. A Win tap here opens nothing while the panel is not open yet (no second `Open`); with `panel_open` it is a plain tap and posts `Close` |
+| Opening | buffer full, the UI's `FLUSH` carrying this open's number, or `TYPEAHEAD_MS` = 600 ms | — | `Flush`, go `Idle`. A `FLUSH` of an earlier open is ignored |
 
 `stale`: the last `Open` was posted more than 300 ms ago and `acked` is still older. It clears when the UI acknowledges
-any later number. (The switcher's rule, §3.3 there.)
+any later number. (The switcher's rule, §3.3 there.) A failed post forgets its open: it never becomes `stale`.
 
-**Flush and drop** run on the hook thread, in its message loop (the `FLUSH` thread message, a one-shot thread timer
-`SetTimer(NULL, …, 600)` that exists only in `Opening`) or inside the procedure (buffer full): one `SendInput` of the
+The scoped mouse hook is only ever armed in `WinHeld`: the machine's `mouse()` answers `Disarm` in every other state, and
+a new press that does not arm again disarms the hook of the lost hold. `MASK_TAG` and `LADDER_TAG` equal
+`switcher::rules`'s mask tag and `dbb_activate::LADDER_TAG` (L10 asserts it). The hook thread builds its machine with
+`Machine::with_seq(last_seq)` and keeps the last number across hook restarts, as the switcher's `Machine::new(LAST_SESSION)`
+does.
+
+**Flush and drop** run on the hook thread, in its message loop (the `FLUSH` thread message, which carries the number of
+the open it belongs to and goes to `Machine::flush(seq)`; a one-shot thread timer
+`SetTimer(NULL, …, 600)` that exists only in `Opening` and calls `Machine::timer()`) or inside the procedure (buffer
+full): one `SendInput` of the
 held events in order, tagged `REPLAY_TAG` ("DBRP", `0x4442_5250`), with their scan codes and extended flags. The thread
 is the same for the procedure and the loop, so a key cannot overtake the flush. Replayed keys go to whoever has the
 keyboard then: the panel when it took the foreground, else the window that had it (nothing lost, a little late).
@@ -133,11 +168,20 @@ Windows itself opens Start after Win + click is [U] (D3; it only tells us what u
 
 ### 2.4 When the machine is active
 
-`active = launcher.enabled && launcher.win_key && !locked && !front_fullscreen`, written by the UI as an atomic on every
-settings apply, `on_foreground` / `on_fullscreen` (the `front_fullscreen` judgement the switcher already writes,
-`switcher::hook::set_front_fullscreen`) and WTS lock/unlock. The hook is **installed** while the switcher wants it
-(`Gate::hook()`, unchanged) **or** `active` is true; one hook serves both (§2.8). `switcher.in_fullscreen` keeps the
-hook over a game for the switcher only: the Win machine stays inactive there.
+`active = launcher.enabled && launcher.win_key && !locked && !front_fullscreen && !sticky_keys`, written by the UI as an
+atomic on every settings apply, `on_foreground` / `on_fullscreen` (the `front_fullscreen` judgement the switcher already
+writes, `switcher::hook::set_front_fullscreen`), WTS lock/unlock and a Sticky Keys change. The hook is **installed**
+while the switcher wants it (`Gate::hook()`, unchanged) **or** `active` is true; one hook serves both (§2.8).
+`switcher.in_fullscreen` keeps the hook over a game for the switcher only: the Win machine stays inactive there.
+
+**Sticky Keys (owner decision): while it is on, the launcher is inactive** and Windows' Start stays. A Win tap that
+Sticky Keys latches would open the panel and break the sticky Win shortcuts, so the launcher stays out. `sticky_keys` is `SPI_GETSTICKYKEYS` with `SKF_STICKYKEYSON`,
+read where the gate is recomputed (a setting, a fullscreen change, a lock), never per key. Because it can change with
+none of those, the app calls `Switcher::refresh_sticky()` from its `WM_SETTINGCHANGE` handler for `SPI_SETSTICKYKEYS`
+(L12); the gate then moves at once and the hook thread gives back whatever it holds.
+
+When the launcher goes inactive because a fullscreen app came to the front, the keys the machine held for the panel are
+**dropped**, not replayed (§2.7: nothing is injected into a game); they are counted and logged at most once a minute.
 
 **Fullscreen: Windows keeps its Start, by default and with no setting to change it.** Reasons: (1) anti-cheat (§2.7):
 over a game dbb then injects nothing on a Win press; (2) a game that binds or blocks the Win key keeps its behaviour;
@@ -166,7 +210,7 @@ Decided (owner, decision 3): **Windows' Start opens over admin windows.** The ad
 | UI thread hung | Press 1: mask sent, `Open` posted, never acked; nothing opens; the type-ahead keys reach the app after 600 ms. Press 2 (`stale`): passed without mask, **Windows' Start opens**. Windows' Start re-shows explorer's taskbar, which wakes the guard's hang check (`shell-design.md` §3.4) |
 | Hook procedure too slow | Windows removes the hook without telling us [V]; Windows' Start from then. The app re-installs when it sees Windows' Start host take the foreground while `active` and the front window is not elevated (`top_bar::start_is_front` is already read on `WM_APP_FOREGROUND`), and on unlock, resume and display change (existing `reinstall`). The first press after a removal is Windows', the next is ours |
 | `SendInput` of the mask refused | Windows' Start opens on release, and ours too if the release is clean. The UI closes Windows' Start with the existing `close_start_on` post when it sees both [U: rare; logged] |
-| Post of `Open` fails | No panel, no Windows Start (the mask was sent) for that press; the next press is `stale`, Windows' |
+| Post of `Open` fails | No panel, no Windows Start (the mask was sent) for that press; the open is forgotten and the next Win press is Windows', once (not `stale`: a later ack is not needed) |
 
 Budget in the procedure: as the switcher's (under 50 µs): the machine, at most one `PostMessageW`, at most one
 `SendInput` of 2 events (mask) or 32 events (flush when the buffer fills). No allocation: the buffer is a fixed array of
@@ -180,7 +224,10 @@ installed when `switcher.in_fullscreen` is on, as today). In a **windowed or bor
 monitor** the Win machine is active: the hook is there and each Win press injects one `0xE8` down/up with
 `LLKHF_INJECTED` into the game's input stream; a clean Win release also moves the foreground to our panel. Tools such as
 Discord, OBS and AutoHotkey use the same mechanisms and we know of no anti-cheat that bans them, but we cannot promise
-what a kernel anti-cheat flags. The settings text says so; the user's way out is `launcher.win_key` off.
+what a kernel anti-cheat flags. The settings text says so; the user's way out is `launcher.win_key` off. When dbb quits
+while the hook holds type-ahead keys (the Win key is up, the panel is not yet foreground), those keys are dropped, never
+stuck: the hook's flags go off at once with `SwitchState::stop`, and an open that is still queued for the UI only gives
+its keys back (`flush_typeahead`) without opening the panel.
 
 ### 2.8 One hook for the switcher and the launcher
 
@@ -201,7 +248,8 @@ opens the panel on the monitor under the cursor (`GetCursorPos` + `MonitorFromPo
 Start click opens it on that bar's monitor. The popup host takes the foreground with the ladder of
 `window-switching.md` §2.5 (`Entitlement::Switch { commit: Some(win_up_tick) }` for the key, `Click` for a click), so the
 Alt+0xE8 tap of step 3 is the worst case, never a stolen focus: the user asked. When the host reports the foreground
-(`Content::foreground_result`), the UI posts `FLUSH` to the hook thread (taken or not).
+(`Content::foreground_result`), the UI posts `FLUSH` with the number of that open to the hook thread (taken or not); a
+late `FLUSH` of an earlier open is ignored.
 
 ### 2.10 Windows' own Start while the launcher is on
 
@@ -218,11 +266,11 @@ the cases of §0 row 4 (fullscreen, elevated window, feature off, failures).
 | Part | Decision |
 |---|---|
 | Source | `SHGetKnownFolderItem(FOLDERID_AppsFolder)` → `BindToHandler(BHID_EnumItems)` → `IEnumShellItems` [V]. One item per entry of Windows' "All apps": Win32 shortcuts of both Start Menu folders and packaged apps. |
-| Per item | Name: `GetDisplayName(SIGDN_NORMALDISPLAY)`. Id: `GetDisplayName(SIGDN_PARSINGNAME)`, which is the AUMID for packaged apps and a known-folder-relative id for shortcuts (`{GUID}\path\app.exe`, or an explicit AUMID) [U: shapes; the live test logs ten]. Optional target: `IShellItem2::GetString(PKEY_Link_TargetParsingPath)` when present (for "Run as administrator", "Open file location" and matching the exe name). |
-| Launch | `apps::launch::Target { aumid: Some(id), path: target }`: `shell:AppsFolder\<id>` first, the path second, on the existing launch thread with `allow_foreground()` before. `runas` only with a path (existing rule). |
+| Per item | Name: `GetDisplayName(SIGDN_NORMALDISPLAY)`. Id: `GetDisplayName(SIGDN_PARENTRELATIVEPARSING)`. Shapes seen live [V]: an AUMID (packaged apps and shortcuts with an explicit AUMID), `{GUID}\path\app.exe` (known-folder-relative), an absolute path, a URL (internet shortcut), a hash, `Microsoft.AutoGenerated.{GUID}`. The id is an opaque key, never a path. Optional target: `IShellItem2::GetString(PKEY_Link_TargetParsingPath)`, kept only when it is a local or UNC file path (a drive letter and `\`, or `\\`); a URL or anything else gives none. It serves "Run as administrator", "Open file location" and matching the exe name. |
+| Launch | `apps::launch::Target { aumid: Some(id), path: target }`: `shell:AppsFolder\<id>` first, the path second, on the existing launch thread with `allow_foreground()` before. An id is opened only through `shell:AppsFolder\<id>` and never treated as a path. "Run as administrator" (`runas`) and "Open file location" are offered only for a row with a local `target`. |
 | Icons | `apps::icons::shared().get(&Target::from_aumid(id), px)`: the AppsFolder item through `IShellItemImageFactory`, already supported; only the visible rows ask. |
 | Thread | `dbb-launcher-apps`: COM STA, background mode (`THREAD_MODE_BACKGROUND_BEGIN`) while it enumerates. Started once the first layout reported `DBB_UI_READY` and `launcher.enabled` is on; it enumerates once, then waits. |
-| Staying current, no polling | The thread waits (`MsgWaitForMultipleObjectsEx`, STA) on: two `FindFirstChangeNotificationW` handles, recursive, `FILE_NOTIFY_CHANGE_FILE_NAME \| DIR_NAME \| LAST_WRITE`, on `FOLDERID_Programs` and `FOLDERID_CommonPrograms` [V]; an event set by the `Windows.ApplicationModel.PackageCatalog.OpenForCurrentUser()` handlers of `PackageInstalling`, `PackageUpdating`, `PackageUninstalling` (each when `IsComplete`) and `PackageStatusChanged` [V]; its quit message. A change marks the list dirty; the list is read again 2 s after the **last** change (the wait's timeout exists only while dirty), at background priority. The new list replaces the old one in one post (`WM_APP_LAUNCHER_DATA = WM_APP + 0x83`, an `Arc<Vec<AppEntry>>` in a mailbox). |
+| Staying current, no polling | The thread waits (`MsgWaitForMultipleObjectsEx`, STA) on: two `FindFirstChangeNotificationW` handles, recursive, `FILE_NOTIFY_CHANGE_FILE_NAME \| DIR_NAME \| LAST_WRITE`, on `FOLDERID_Programs` and `FOLDERID_CommonPrograms` [V]; an event set by the `Windows.ApplicationModel.PackageCatalog.OpenForCurrentUser()` handlers of `PackageInstalling`, `PackageUpdating`, `PackageUninstalling` (each when `IsComplete`) and `PackageStatusChanged` [V]; its quit message. A change marks the list dirty; the list is read again 2 s after the **last** change (the wait's timeout exists only while dirty), at background priority. A failed read is retried through the same timeout after 2 s, 10 s and 60 s (bounded, not polling); a later change resets the count. A thread that cannot start, or an event that cannot be created, is reported as `Failed`. `notify` runs on the worker thread and must never block on the thread that drops the `Watcher` (the drop joins the worker); a `CreateEventW` failure runs it on the caller's thread. The new list replaces the old one in one post (`WM_APP_LAUNCHER_DATA = WM_APP + 0x83`, an `Arc<Vec<AppEntry>>` in a mailbox). |
 | Folding | Each name is folded once at enumeration (§4.1) and kept beside it, so a keystroke does no OS call. |
 | Cost | Expected 300 to 800 entries, ~150 B each with the folded copy: under 200 KB. Enumeration time [U]: the live test of L6 measures cold and warm (expected 100 to 500 ms, once per session plus after installs). Idle: one parked thread, zero CPU. |
 
@@ -236,8 +284,8 @@ Uninstallers ("Uninstall X") stay in the list with a rank penalty (§4.1). Dupli
 
 **Folding.** NFD decomposition by Windows (`NormalizeString(NormalizationD)`, `dbb_win::nls::decompose`, called by the
 producer: the pure crate gets the decomposed text), then drop the combining marks (U+0300–036F, 1AB0–1AFF, 1DC0–1DFF,
-20D0–20FF, FE20–FE2F) and lower-case (`char::to_lowercase`). "Café" and "cafe" match. Words split on space, `-`, `_`,
-`.`, and lower→upper case changes ("VSCode": `vs`, `code`); the word starts are kept with the folded text
+20D0–20FF, FE20–FE2F) and lower-case (`char::to_lowercase`). "Café" and "cafe" match. Words split on any whitespace
+(no-break and ideographic spaces too), `-`, `_`, `.`, and lower→upper case changes ("VSCode": `vs`, `code`); the word starts are kept with the folded text
 (`catalog::Folded`), because the case is gone after folding.
 
 **Tiers** of one candidate string against the folded query:
@@ -261,7 +309,7 @@ keyword match scores its tier − 150. The best of name and keywords counts.
 |---|---|
 | Frequency and recency | `min(250, 80 × ln(1 + u))`, `u` = Σ over the item's picks of 0.5^(age in days / 14), stored as one decayed value and its day (`usage.rs`) |
 | Learned pick | +300 when this exact folded query (1 to 12 chars) last led to this item |
-| Kind | app +30, setting 0, Control Panel item −20 (the Settings page wins a tie of equal names), action −50; power and update actions only at tier ≥ 800, never fuzzy; update actions only while updates are pending (§7.1) |
+| Kind | app +30, setting 0, Control Panel item −20 (the Settings page wins a tie of equal names), action −50; power and update actions only at tier ≥ 800, never fuzzy, and only for a query of 2 or more folded characters that are neither separators nor whitespace ("a" and "a " must not find "Update and restart" through "and", " l" must not find Lock); update actions only while updates are pending (§7.1) |
 | Uninstaller | −200 for names starting "Uninstall" (folded, in the user's language list of one word: English only, [U] others) |
 
 Ties: higher `u`, shorter name, then alphabetical. **Top hit** = the best instant item when its score ≥ 500; it is the
@@ -272,8 +320,15 @@ row says "Control Panel" as its second text), actions 3, files 6; the calculator
 **Usage file.** `%LOCALAPPDATA%\desktop-but-better\launcher-history.json`, not `settings.json` (a pick must not reload
 every setting): `{"version":1,"items":{"app:<id>":[u,day]},"picks":{"<query>":"app:<id>"}}`, at most 500 items and
 300 picks (least recent go). Written by the shell with `dbb_config::atomic_write`, 5 s after the last pick or when the
-panel closes, never on a timer of its own (the app's one deadline timer). File paths are never stored (files are not
-ranked by us). `launcher.history` off: nothing recorded, the file deleted at the next apply, memory cleared.
+panel closes, never on a timer of its own (the app's one deadline timer). The shell refuses a file over 256 KB, and a
+file `Usage::from_json` returns `None` for (damaged or not version 1) is left alone, never overwritten with an empty
+history: the first pick after that writes a new file and keeps the old one as `launcher-history.json.bad`, and when it
+cannot be kept (the rename fails) nothing is written and the file stays damaged. A file that cannot be opened at the
+moment (not "not found", for example a sharing violation) is not damaged: the history starts empty and no `.bad` is made.
+Only `app:`, `set:` and `cpl:` picks are recorded: `act:` keys (power and update actions) and `file:` keys never are, and
+file paths are never stored (files are not ranked by us). `launcher.history` off: nothing recorded, the file and its
+`.bad` copy deleted at the next apply, memory cleared. Days are counted in UTC (`days since 1970-01-01`): a day ends at
+midnight UTC, which moves a pick's age by hours at most.
 
 **Latency targets.**
 
@@ -297,10 +352,18 @@ ranked by us). `launcher.history` off: nothing recorded, the file deleted at the
   '.lnk' ORDER BY System.Search.Rank DESC`. At most 5 words; a word keeps letters, digits, `.`, `-`, `_` and nothing
   else (quotes, `*`, `'`, parentheses and SQL words cannot reach the text: the sanitiser is a whitelist, unit-tested
   with hostile input). `SCOPE='file:'` keeps mail and other stores out.
-- **Thread.** `dbb-launcher-files`, MTA, started at the first query, parked on a channel. One query at a time; a new
+- **Thread.** `dbb-launcher-files`, MTA, started at the first query, parked on a condvar. One query at a time; a new
   request replaces any waiting one (latest wins); each carries a generation and the UI drops an answer whose generation
-  is not the latest. No cancel call is relied on [U: `ICommand::Cancel` support by this provider]; a running query is
-  left to finish (`DBPROP_COMMANDTIMEOUT` 2 s [U]).
+  is not the latest. **Generations increase for the life of the process and never restart**, not per panel session
+  (the shell keeps one counter): `release` keeps the floor, so a request or answer of an earlier panel session can never
+  pass for a new one. If the thread cannot be spawned, that query's generation gets an `Err` answer and the next query
+  tries again. That `Err` is delivered **synchronously, on the caller's thread, inside `query`** (two locks held): the
+  `notify` callback must never call `query` (it would deadlock) and should only post to the UI. No cancel call is relied on [U: `ICommand::Cancel` support by this provider]; a running query is left to
+  finish. Each command asks for `DBPROP_COMMANDTIMEOUT` = 2 s (`VT_I4`, `DBPROPSET_ROWSET`, optional, through
+  `ICommandProperties::SetProperties`; a provider that refuses it keeps working) and a query over 2 s is logged at
+  `debug`. Windows Search accepts the property (L7a live run: `SetProperties` Ok, status `DBPROPSTATUS_OK`); that it
+  stops a query at 2 s is not verified [U: no slow query was available, and the `WSearch` service is not stopped to
+  make one].
 - **Failure.** The `WSearch` service stopped, the provider missing or an error: the Files section is not shown, one
   `info` line per session. `launcher.file_search` off: the thread never starts.
 - **Ctrl+Enter** on a file: `SHOpenFolderAndSelectItems` through the existing "Show in Explorer" action.
@@ -309,22 +372,36 @@ ranked by us). `launcher.history` off: nothing recorded, the file deleted at the
 
 ### 4.3 Settings pages
 
-- **Primary source: Windows' own localized index.** The Settings app ships its search index as XML files,
-  `%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml` [U: undocumented format]. Each entry names an
-  `ms-settings:` page and carries its title and keywords as indirect resource strings, which `SHLoadIndirectString`
-  resolves in the user's display language [V for the call]; strings that do not resolve that way are tried against the
-  Settings app's own resource file (`%WINDIR%\SystemResources\Windows.UI.SettingsAppThreshold\Windows.UI.SettingsAppThreshold.pri`) [U]. Entries are
-  deduplicated by (page, title). The builder of L5 reads the file on the build PC and writes the parser against what is
-  there; unknown shapes are skipped, never an error.
-- **Fallback:** a built-in table of about 40 pages from Microsoft's documented `ms-settings:` URI list [V] (display,
-  sound, notifications, power, storage, bluetooth, printers, mouse, keyboard, network, wifi, personalization,
-  background, colors, themes, lockscreen, taskbar, apps, defaultapps, startupapps, yourinfo, signinoptions,
-  dateandtime, regionlanguage, gaming, privacy, windowsupdate, troubleshoot, recovery, about, …), English names in
-  one file (`settings_fallback.rs`) so a translation is one table. Used when no index file parses to at least 20
-  entries.
+- **Facts about Windows' index** [U: undocumented format]. The Settings app ships its search index as XML files,
+  `%WINDIR%\ImmersiveControlPanel\Settings\AllSystemSettings_*.xml`. On Windows 11 build 26300 each file holds about
+  1,700 to 1,950 pages and **no `ms-settings:` URI at all**. A page is named by a page id (`SettingsPagePowerAndBattery`),
+  or by a deep link: a control panel canonical name (`Microsoft.ActionCenter`), an app deep link, or a `rundll32`
+  command line. Title and keywords are indirect resource strings, which `SHLoadIndirectString` resolves in the user's
+  display language [V for the call]; strings that do not resolve that way are tried against the Settings app's own
+  resource file (`%WINDIR%\SystemResources\Windows.UI.SettingsAppThreshold\Windows.UI.SettingsAppThreshold.pri`) [U].
+  Entries are deduplicated by (page, title). Unknown shapes are skipped, never an error.
+- **v1 source: the built-in fallback table** (decision, 2026-12-08). A table of about 50 pages from Microsoft's
+  documented `ms-settings:` URI list [V] (display, sound, notifications, power and battery, storage, bluetooth,
+  printers, mouse, network, wifi, personalization, background, colors, themes, lockscreen, taskbar, apps, defaultapps,
+  startupapps, yourinfo, signinoptions, dateandtime, regionlanguage (one entry for the one Windows 11 page), volume
+  mixer, gaming, privacy, windowsupdate, troubleshoot, recovery,
+  about, …), English names in one file (`settings_fallback.rs`) so a translation is one table. It is always the source
+  of the Settings rows, whatever the XML files hold; there is no count rule that switches to it. Pages the hardware
+  lacks (touchpad, Wi-Fi) stay in the table; L11 may hide them.
+- **What the XML adds: keywords only.** `settings_index::parse` gives `RawPage { uri, title, keywords }`. A page is
+  matched to a fallback page when L11 knows the match (by its page id or deep link); its resolved title and keywords
+  then become extra search words of that row, in the user's language. A page with no known match adds nothing. The
+  XML never creates a row and never decides what opens.
+- **Launch rule.** Only a URI that starts with `ms-settings:` is passed to `ShellExecuteExW` or any other launcher,
+  on the launch thread, as the dbb menu's "Windows Settings" row. A `RawPage.uri` that does not (every one on build
+  26300) is never opened: it is a match key and nothing else, and a `rundll32` command line is never run.
+- **Resolving strings.** `dbb_win::settings_pages::resolve` takes strings from this index only (the call loads the
+  module a string names) and refuses `@<file>,-id` unless the file is a bare name or an absolute path under the Windows
+  directory (read with `GetWindowsDirectoryW`, never from an environment variable; a leading `%windir%` or
+  `%SystemRoot%` is replaced by it, any other `%` variable is refused). One string holds one reference: the caller
+  splits a multi-reference string (`@@a,-1@b,-2`) and resolves each part.
 - **Loading:** read, parsed and resolved on a worker of the launcher core (L11) once the app list is in, at background
-  priority, kept for the session (about 1,500 entries, under 600 KB [U]). Opened with `ShellExecuteExW("ms-settings:<page>")` on the
-  launch thread, as the dbb menu's "Windows Settings" row.
+  priority, kept for the session (about 1,900 pages per file, under 1 MB of keywords [U]).
 
 ### 4.4 Calculator and quick answers (`dbb_launcher::calc`, pure)
 
@@ -361,10 +438,10 @@ In v1 (decision 7). Control Panel items are shell items like the apps folder's, 
 |---|---|
 | Source | `SHGetKnownFolderItem(FOLDERID_ControlPanelFolder)` (the shell's Control Panel, `::{26EE0668-A00A-44D7-9371-BEB064C98683}`) [V: KNOWNFOLDERID] → `BindToHandler(BHID_EnumItems)` → `IEnumShellItems`, as §3. Whether the folder enumerates every item or the category view's categories is [U]: the live test of L6b prints the first ten names; if it yields categories, the source is its "All Control Panel Items" child (the item whose parsing name ends in `\0`, enumerated the same way). Items the user's policy hides are left out by the shell itself [U: same live test with `DisallowCPL` if the builder's PC has it; otherwise D14]. |
 | Per item | Name: `GetDisplayName(SIGDN_NORMALDISPLAY)`, which the shell gives in the user's display language [V: SIGDN]: localisation needs nothing of ours. Id: `GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)` (`::{26EE0668-…}\0\::{CLSID}` shape [U: the live test logs ten]). Keywords: the item's canonical name ("Microsoft.DeviceManager"), read from the `System.ApplicationName` value of its CLSID's registration (`HKCR\CLSID\{CLSID}`) when the id ends in a CLSID [V: "Registering Control Panel Items", canonical names], split into words without the company ("device", "manager"); none for items registered as `.cpl` files. |
-| Launch | `apps::launch::Target::from_path(id)`: `ShellExecuteExW` with the parsing name as the file, on the existing launch thread, `allow_foreground()` before [U: `ShellExecuteExW` resolves a `::{CLSID}` parsing name; the L6b live test checks `SHParseDisplayName` on every id without opening anything, D14 opens five]. No "Run as administrator" and no "Open file location" for this kind (the panel offers neither). |
+| Launch | `apps::launch::Target::from_path(id)`: `ShellExecuteExW` with the parsing name as the file, on the existing launch thread, `allow_foreground()` before [U: `ShellExecuteExW` resolves a `::{CLSID}` parsing name; L6b keeps only items whose id `SHCreateItemFromParsingName` accepts, without opening anything, D14 opens five]. No "Run as administrator" and no "Open file location" for this kind (the panel offers neither). |
 | Icons | `apps::icons::shared().get(&Target::from_path(id), px)`: the icon worker already makes items with `SHCreateItemFromParsingName` [V], which takes the same parsing name. No new icon code. |
 | Thread | `dbb-launcher-cpl`, COM STA, background mode while it enumerates. Started at the **first panel open** of the session (not at boot: the list is only needed once someone types), enumerates once, then waits. |
-| Staying current, no polling | `RegNotifyChangeKeyValue(key, TRUE, REG_NOTIFY_CHANGE_NAME \| REG_NOTIFY_CHANGE_LAST_SET, event, TRUE)` [V] on the keys where items are registered [V: "Registering Control Panel Items"]: `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace` and `SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\Cpls`, each under HKLM and HKCU (a key that does not exist is not watched). The thread waits on the four events and its quit message; a notification is one-shot, so each is armed again after it fires. A change marks the list dirty; it is read again 2 s after the last change (the §3 rule). The new list goes to the shell in the same mailbox as the apps (`WM_APP_LAUNCHER_DATA`). |
+| Staying current, no polling | `RegNotifyChangeKeyValue(key, TRUE, REG_NOTIFY_CHANGE_NAME \| REG_NOTIFY_CHANGE_LAST_SET, event, TRUE)` [V] on the keys where items are registered [V: "Registering Control Panel Items"]: `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace` and `SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\Cpls`, each under HKLM and HKCU (a key that does not exist is not watched: keys missing at start stay unwatched, so a per-user item registered later shows after the next change of a watched key or a restart). The thread waits on the four events and its quit message; a notification is one-shot, so each is armed again after it fires. A change marks the list dirty; it is read again 2 s after the last change (the §3 rule). The new list goes to the shell in the same mailbox as the apps (`WM_APP_LAUNCHER_DATA`). |
 | Ranking | Kind `ControlPanel` (−20, §4.1), in the Settings section with the second text "Control Panel". Both a Settings page and a Control Panel item of the same name may show; no de-duplication across kinds (many items open a Settings page, and the user may want the old one). |
 | Cost | Expected 40 to 70 items [U], under 20 KB. Enumeration [U]: the live test measures cold and warm (expected 20 to 300 ms, once per session plus after a registration change). Idle: one parked thread, zero CPU. **Risk:** enumerating may load `.cpl` modules of other vendors into dbb-shell [U]; the live test lists the modules loaded during enumeration (`EnumProcessModules` before and after) and the report names any outside `%WINDIR%` (§12). |
 
@@ -374,10 +451,15 @@ In v1 (decision 7). Control Panel items are shell items like the apps folder's, 
 
 - **Source:** `FOLDERID_Recent` (`%APPDATA%\Microsoft\Windows\Recent`) [V], Windows' own list of recently opened items.
   `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)` over `*.lnk`, newest 12 by last write time, read as
-  bytes by `dbb_win::recent` and parsed in the shell by the existing pure reader `actions::lnk::parse` (it reads target
+  bytes by `dbb_win::recent` (reparse points and directories are not listed; each file is read through a 64 KB + 1 byte
+  limit and dropped when longer, so a file that grew since the listing costs 64 KB at most) and parsed in the shell by the existing pure reader `actions::lnk::parse` (it reads target
   path and arguments with no COM and no access to the target; it stays where it is). The name is the link's file name without `.lnk`. Five are shown with the
-  folder and "2 h ago". Targets are **not** checked for existence (a network path could hang); a click on a gone
-  target shows Windows' own error.
+  folder only in v1 (no "2 h ago": `Doc` carries the modified time, the row does not show it). Whether a target is a folder is the link header's `FileAttributes` (u32 at offset 0x18,
+  `FILE_ATTRIBUTE_DIRECTORY` = 0x10 [V: MS-SHLLINK 2.1]); a link too short to hold it is a file. Targets are **not**
+  checked for existence (a network path could hang). A click on a gone target starts nothing and shows nothing:
+  `apps::launch` calls `ShellExecuteExW` with `SEE_MASK_FLAG_NO_UI`, which also hides Windows' own "cannot find" message.
+  The failure is one `warn` line that never names the path (a user's file path stays out of the log; only an app's own
+  path may be named); whether the launcher shows a message of its own for it is L12's decision.
 - **When:** read on a worker every time the panel opens; the panel shows the last list at once and swaps in the new one
   (cost: one directory listing and 12 small file reads).
 - **Not the jump lists:** the `AutomaticDestinations` files are an undocumented compound format; the custom ones that
@@ -420,24 +502,43 @@ dock width); a launcher grid holds 18 comfortably; Windows keeps Start pins and 
 - `reason` is `SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED`; `reason_updates` is
   `SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_MINOR_HOTFIX | SHTDN_REASON_FLAG_PLANNED` ("Operating System: Hot
   fix (Planned)") [V: system shutdown reason codes; a zero reason is logged as unplanned and can slow the shutdown].
-- The privilege is enabled on our own token right before the call (`OpenProcessToken`, `LookupPrivilegeValueW`,
-  `AdjustTokenPrivileges`) [V: "Changing Privileges in a Token"]. Ordinary users may enable `SE_SHUTDOWN_NAME` on the
+- The privilege is enabled on our own token right before the call (`OpenProcessToken` with `TOKEN_QUERY`,
+  `LookupPrivilegeValueW`, `AdjustTokenPrivileges`) and put back after it through the call's `PreviousState` (nothing
+  is put back when the privilege was already enabled) [V: "Changing Privileges in a Token"]. Ordinary users may enable `SE_SHUTDOWN_NAME` on the
   PC they are signed in to [V: InitiateShutdownW remarks]: no elevation, no admin helper, also for the update rows.
 - `InitiateShutdownW` returns `ERROR_SUCCESS` when Windows accepted the request; the shutdown is asynchronous and apps or
-  the system may still stop it [V]. `ERROR_SHUTDOWN_IN_PROGRESS` and `ERROR_SHUTDOWN_IS_SCHEDULED` are one `warn` line
-  each, nothing shown (the panel is already closed). No grace period, no message, no `SHUTDOWN_GRACE_OVERRIDE`.
-- The calls run on a short-lived worker after the panel closed; a failure is one `warn` line. The guard's end-session
-  path restores the taskbar as on any logoff (`shell-design.md` §3.4).
+  the system may still stop it [V]. `perform` returns `Result<(), PowerError>`
+  (`enum PowerError { OthersSignedIn, Scheduled, Other(String) }`, with `Display`): `ERROR_SHUTDOWN_IN_PROGRESS` is one
+  `warn` line and `Ok` (the shutdown is already on its way); `ERROR_SHUTDOWN_IS_SCHEDULED` is `Err(Scheduled)` (the
+  request was not made; one `warn` line, nothing shown, the panel is already closed); `ERROR_SHUTDOWN_USERS_LOGGED_ON`
+  (1191) is `Err(OthersSignedIn)`, see the next point. No grace period, no message, no `SHUTDOWN_GRACE_OVERRIDE`.
+- **Other users signed in.** The first attempt never forces. Restart and shut down (and the two update rows) without
+  `SHUTDOWN_FORCE_OTHERS` fail with `OthersSignedIn` when another user is signed in to the PC (fast user switching).
+  The launcher then reopens with the "... anyway" row for that action selected, with the text "Someone else is still
+  signed in to this PC." (`PowerError`'s `Display`), but **not armed**: forcing signs the other users out and their
+  unsaved work is lost, so it takes two fresh actions of the user. One Enter or click arms the row, a second one after
+  the confirm delay (§8.3) forces; an Enter that was already on its way as the panel opened can never do both. The
+  "anyway" rows are
+  `PowerAction::{RestartAnyway, ShutDownAnyway, UpdateRestartAnyway, UpdateShutDownAnyway}`: own actions, not a flag on
+  `perform`, so each is its own row and a plain action can never force. Their flags are the plain action's plus
+  `SHUTDOWN_FORCE_OTHERS` [V: without it the call fails with `ERROR_SHUTDOWN_USERS_LOGGED_ON`; with it every session is
+  logged off]; `PowerAction::anyway()` gives the twin. They are never offered in a menu or search before the plain
+  action was refused.
+- The calls run on a short-lived worker after the panel closed; a failure is one `warn` line. **Sleep's call returns only
+  after the PC has resumed**, so its worker can be parked for hours. The guard's end-session path restores the taskbar
+  as on any logoff (`shell-design.md` §3.4).
 - **Confirmation rule:** search rows of sign out, restart, shut down, update and restart, update and shut down need
   Enter twice: the first arms the row (its text becomes "Press Enter again to shut down", "… to update and shut down",
   3 s), the second acts; any other key disarms. Lock and sleep act at once (harmless, reversible). The footer's power
   button opens a small menu level (Sleep; Update and restart, Update and shut down when pending; Restart, Shut down;
   then Sign out, Lock) where one pick acts: the menu is the confirmation.
 - **Account:** the footer shows a disc with the initials and the display name (`GetUserNameExW(NameDisplay)`, else
-  `GetUserNameW`) [V]; a click opens a menu level: Account settings (`ms-settings:yourinfo`), Lock, Sign out. No account
+  the local account's full name, `NetUserGetInfo` level 10 `usri10_full_name` for the `GetUserNameW` name, else
+  `GetUserNameW`) [V]. A local account has no `NameDisplay` (it returned nothing on the build PC), and its full name
+  may be empty too; then the user name shows. A click opens a menu level: Account settings (`ms-settings:yourinfo`), Lock, Sign out. No account
   picture in v1.
 - **Never in tests:** `session::perform` is not called by any test; only the pure flag and reason choice
-  (`session::shutdown_flags(action, fast_startup)`, `session::reason(action)`) is.
+  (`session::shutdown_flags(action, fast_startup)`, `session::reason(action)`) is, with the `PowerError` mapping.
 
 ### 7.1 Pending updates
 
@@ -445,7 +546,7 @@ dock width); a launcher grid holds 18 comfortably; Windows keeps Start pins and 
 |---|---|
 | What "pending" means | The Windows Update Agent's `ISystemInformation::get_RebootRequired` [V]: "a system restart is required to complete the installation or uninstallation of one or more updates". Object: `CoCreateInstance(CLSID_SystemInformation)` (`Microsoft.Update.SystemInfo`, in-process `wuapi.dll`, which asks the Windows Update service). No undocumented registry key and no Update Orchestrator call. |
 | What it may miss | Windows' own Start may show "Update and shut down" for updates that are downloaded and staged for install at shutdown but not yet installed, which `RebootRequired` may not count [U]. D15 compares ours with Windows' Start on the owner's PC over the next update cycle. If they differ, the rows stay as specified (a documented signal, never a guess) and a follow-up looks for another documented source. |
-| Rights and threads | A standard user can create the object and read the property [U: L7c live test as a standard user's process (dbb-shell is never elevated)]. The call is COM, blocking, made on a short-lived MTA worker (`dbb-launcher-wu`), never on the UI thread. Whether it starts the `wuauserv` service when it is stopped, and how long it takes, is [U]: the live test prints the service state before and after (`QueryServiceStatusEx`, read only) and the call's time. |
+| Rights and threads | A standard user can create the object and read the property [U: L7c live test as a standard user's process (dbb-shell is never elevated)]. The call is COM, blocking, made on a short-lived MTA worker (`dbb-launcher-wu`), never on the UI thread. `reboot_required` has no timeout: the caller keeps at most one call in flight (none while the last has not returned). Whether it starts the `wuauserv` service when it is stopped, and how long it takes, is [U]: the live test prints the service state before and after (`QueryServiceStatusEx`, read only) and the call's time. |
 | When it is asked | At a panel open, when the last answer is older than 10 minutes or there is none; the answer is cached with its time. Never on a timer, never while the panel is closed. A resume from sleep (`WM_POWERBROADCAST` `PBT_APMRESUMEAUTOMATIC`, already received by the app) drops the cache, so the next open asks again. An answer that arrives after the panel closed is kept for the next open. A failure (service disabled, `E_ACCESSDENIED`, any `HRESULT`) counts as "not pending" and is one `info` line per session. |
 | Showing | `updates_pending` is a fact of the session model (§10): true adds "Update and restart" and "Update and shut down" to the power menu (above Restart and Shut down, which stay) and to the searchable actions (synonyms "update", "install updates", "update and reboot"); a small accent dot sits on the footer's power glyph. False: neither exists. The rows appear in an open panel as soon as the answer arrives (no layout jump in the result list: the power menu is a separate level; a search for "update" gets its rows on the next keystroke). |
 | If nothing is pending at the call | The flag asks Windows to install "any updates" first [V]; with none, the result is a plain restart or full shutdown [U, harmless]. |
@@ -579,6 +680,30 @@ The keyboard focus is always in the field: typing always edits the query. The **
 | Alt+F4, click outside, focus lost, display change | close (the host's rules) | same |
 | Mouse | hover moves the selection; click opens; wheel scrolls the rows; drag reorders pins | same |
 
+Decisions on the selection (L4, `dbb_launcher::nav`):
+
+- **Footer:** with a footer item selected (Tab reaches it), Left and Right walk the three footer items and Up leaves
+  the footer for the last row; they do not edit the caret. `Nav::arrows_move_selection()` is true for tiles and footer
+  items, and the caller sends Left and Right to the field's caret only when it is false. Typing a character still edits
+  the query whatever is selected.
+- **Home / End** move the caret in a query: a selected row stays put. With an empty query they go to the first / last
+  tile, row or footer item of the area the selection is in.
+- **Any key ends an arming** (Enter excepted), whether or not the selection moved; only a mouse hover on the same row
+  keeps it. Modifiers alone (Shift, Ctrl, Alt), a repeated Enter and a repeated Esc (auto-repeat) do not disarm, and a
+  typed control character (the `WM_CHAR` after Enter or Tab) is not text and does not either. The armed row is held by
+  its key, not its index: rows arriving above it (§8.5) leave the arming and the selection on the same row
+  (`Nav::rows_changed`), and a second Enter acts only on the row with the armed key.
+- **Confirm delay:** a second Enter or click on an armed row acts only `min(max(600 ms, double-click time + 100 ms),
+  2 s)` after the arming (the cap keeps it inside the 3 s arming window, whatever the user's double-click time), so a
+  double-click only arms. The shell passes the user's double-click time (`GetDoubleClickTime()`). The "... anyway" row
+  after a refusal is not armed at reopen (§7): its first Enter or click arms it, its second one forces.
+- **A mouse move onto another item** (the selection moves) ends the "ignore the next Enter" of a vanished armed row,
+  like any key.
+- **The armed row disappears** (a late change such as `updates_pending` turning false): the selection moves to the top
+  hit (row 0 with an empty query) and the next Enter is ignored, so it cannot act on whatever took the row's place.
+- **A repeated Esc** is ignored: a held Esc clears the query but does not close the panel.
+- At most 18 pinned tiles count for the grid and the selection.
+
 Opening an item: `allow_foreground()` on the UI thread, the panel closes with `gives_foreground() == true`, then the
 launch thread starts it (apps, Control Panel items, files, settings pages) or `session::perform` runs on its worker.
 Usage is recorded (§4.1).
@@ -586,8 +711,14 @@ Usage is recorded (§4.1).
 ### 8.4 Text input and IME
 
 There is no webview and no edit control: the field is ours, drawn with `dbb_win::text`, and its editing model is pure
-(`dbb_launcher::field`: a `String`, a caret and an anchor in UTF-16 units, edits by grapheme-safe steps: a surrogate pair
-is never split).
+(`dbb_launcher::field`: a `String`, a caret and an anchor in UTF-16 units, edits by whole `char` steps: a surrogate pair
+is never split). Decided (L4):
+
+- **Code points, not graphemes.** Combining sequences, ZWJ emoji and flags are edited one code point at a time in v1 (a
+  Backspace may take the last part of an emoji sequence): a segmenter would be a new dependency, not asked for.
+- **256 characters in total.** Typing and pasting stop at 256 characters in the field (a paste is also cut to 256 first).
+- **Long queries.** The pure `Geometry::caret_rect` never goes right of the field. Scrolling the text sideways is L15's
+  job: it keeps a horizontal text offset so the caret stays visible inside the field.
 
 1. `app/run.rs::pump` calls `TranslateMessage` **only** for a message whose window is the input window of an open
    popup that asks for text (`popup::wants_text(hwnd)`). Nothing else changes for the bars and menus.
@@ -602,6 +733,10 @@ is never split).
    state read with `GetKeyState`.
 6. Fonts: the UI font is monospaced (JetBrainsMono Nerd Font Mono); GDI font linking draws CJK and other scripts with a
    system font [U: widths; the caret position comes from `text::measure` of the text before it, so it follows].
+7. Type-ahead and AltGr (§2.2): AltGr is character input, not a shortcut. While the panel opens, the fake left Ctrl that
+   Windows sends first (scan `0x21D`) and the right Alt that follows are held like typing keys, with their ups, and the
+   `alt`/`ctrl` flags of the keys typed under AltGr are ignored: they do not drop the buffer. A right Alt without that
+   fake Ctrl (a layout without AltGr) is a plain Alt and drops it. Any other Ctrl, Alt or Win down still drops.
 
 ### 8.5 Empty state and other states
 
@@ -726,7 +861,7 @@ pub enum Intent {
     SetPin { list: PinList, tile: Tile, on: bool },
     MovePin { from: usize, to: usize },
     Picked { query: String, key: String },           // usage record (§4.1); never for files
-    FileQuery { generation: u64, sql: String },      // for the files worker (§4.2)
+    FileQuery { generation: u64, sql: String },      // for the files worker (§4.2); generations only grow, never reset per panel session
 }
 
 // dbb-launcher::view
@@ -789,17 +924,17 @@ pub struct View {
 | 1 | L4 field, nav, layout | `dbb-launcher/src/{field,nav,layout}{.rs,/tests.rs}` | L0 | §8.3 table, arming incl. update rows, geometry × DPI, hit test |
 | 1 | L5 parsers | `dbb-launcher/src/{index_sql,settings_index}{.rs,/tests.rs}`, `settings_fallback.rs` | L0 | hostile SQL input, sample parse, fallback ≥ 40 |
 | 1 | L6 apps folder | `dbb-win/src/apps_folder/**`, `dbb-win/src/nls.rs` (+ `nls/tests.rs`) | L0 | pure debounce and dedupe; `#[ignore]` live counts and ms |
-| 1 | L6b Control Panel | `dbb-win/src/control_panel/**` | L0 | pure canonical words and id parsing; `#[ignore]` live list, ms, modules loaded, `SHParseDisplayName` round trip |
+| 1 | L6b Control Panel | `dbb-win/src/control_panel/**` | L0 | pure canonical words and id parsing; `#[ignore]` live list, ms, modules loaded, `SHCreateItemFromParsingName` round trip |
 | 1 | L7a search index | `dbb-win/src/search_index/**` | L0 | generation handling; `#[ignore]` live query |
 | 1 | L7b system | `dbb-win/src/{recent.rs, recent/tests.rs, settings_pages.rs, settings_pages/tests.rs, clipboard.rs}` | L0 | sort, cap, privacy decision; `#[ignore]` live counts |
 | 1 | L7c session and updates | `dbb-win/src/session/**` | L0 | flags × Fast Startup × updates, reasons; `perform` never called; `#[ignore]` live `RebootRequired` with ms and service state |
 | 1 | L8 config and settings window | `crates/dbb-config/**`, `crates/dbb-settings/**` | L0 | keys, defaults (code vs release), `LOCAL_KEYS`, page |
 | 1 | L9 popup host, icons, glyphs | `dbb-shell/src/popup/**`, `dbb-shell/src/apps/icons/**`, `dbb-win/src/glyph/**` | L0 | text input, caret, frame hook, type icons, glyph rasters; existing tests unchanged |
-| 1 | L13 glass scheme hold | `dbb-shell/src/glass_window/{mod.rs, popup.rs, refraction/mod.rs, refraction/scheme.rs, refraction/tests/mod.rs, refraction/tests/scheme_hold.rs}` (new) | L0 | hold rule tests; existing `glass_window` tests unchanged |
+| 1 | L13 glass scheme hold | `dbb-shell/src/glass_window/{mod.rs, popup.rs, refraction/mod.rs, refraction/scheme.rs, refraction/frames.rs, refraction/tests/mod.rs, refraction/tests/scheme_hold.rs}` (new) | L0 | hold rule tests; existing `glass_window` tests unchanged |
 | 2 | L10 shared hook | `dbb-shell/src/switcher/**` (listed), `top_bar/system.rs` (+ tests), `app/switch.rs` (+ tests) | L1 | existing switcher tests; gate truth table; tags; lifecycle |
 | 2 | L11 launcher core | `dbb-shell/src/launcher/{mod.rs, sources/**, catalog.rs, pins.rs, history.rs, act.rs, updates.rs}` + tests, `mod launcher;` in `main.rs`, `mod lnk` visibility in `actions/mod.rs` | L2, L5, L6, L6b, L7a, L7b, L7c, L8 | catalog build, pins seed once, history on/off, act per intent, updates cache rule |
 | 2 | L14 session model | `dbb-launcher/src/session/**` | L2, L3, L4, L5 | end-to-end pure scenarios: typing, ranking, sections, arming, menus, files generations |
-| 3 | L15 panel | `dbb-shell/src/launcher/panel/**`; in `launcher/mod.rs` the `mod panel;` line and `Launcher::{open, close, toggle, is_open}` | L9, L10, L11, L13, L14 | content decisions as pure tests; paint compiles against `GlassWindow`; glass rules of §8.2.2 asserted |
+| 3 | L15 panel | `dbb-shell/src/launcher/panel/**`; in `launcher/mod.rs` the `mod panel;` line and `Launcher::{open, close, toggle, is_open, sync_panel}` | L9, L10, L11, L13, L14 | content decisions as pure tests; paint compiles against `GlassWindow`; glass rules of §8.2.2 asserted |
 | 4 | L12 wiring, docs, credits | `dbb-shell/src/app/*` (listed), `msgs.rs` (+ tests), `top_bar/bars/platform.rs`, `CREDITS.md`, three docs | all | `cargo test`/`clippy -p dbb-shell` clean (no dead code left); trace lines; perf before/after; hand-over to §11.6 |
 
 ### 11.2 Wave 0
@@ -829,13 +964,13 @@ pub struct View {
 
 #### L1 Win machine (M, about 450 lines)
 
-- **Owns:** `crates/dbb-launcher/src/{winkey.rs, winkey/tests.rs, typeahead.rs, typeahead/tests.rs}`.
+- **Owns:** `crates/dbb-launcher/src/{winkey.rs, winkey/tests/, typeahead.rs, typeahead/tests.rs}`.
 - **Inputs:** none beyond `std`. The tag values are constants of this module (`MASK_TAG`, `LADDER_TAG`, `REPLAY_TAG`,
   `SYNTH_TAG`, values in §2.2 and §2.8); L10 reads them from here.
 - **Work:** §2.2 and §2.3 as pure code, with this API:
   ```rust
   pub struct KeyIn { pub vk: u32, pub scan: u32, pub flags: u32, pub up: bool, pub repeat: bool, pub own: bool,
-                     pub alt: bool, pub ctrl: bool, pub shift: bool, pub time: u32 }
+                     pub alt: bool, pub ctrl: bool, pub shift: bool, pub wins_down: u8, pub time: u32 }
   pub struct Facts { pub active: bool, pub panel_open: bool, pub acked: u32 }
   pub enum Mouse { Button, Wheel }
   pub enum MouseHook { Keep, Arm, Disarm }
@@ -843,20 +978,48 @@ pub struct View {
   pub enum Cmd { Open { seq: u32, trigger: Trigger }, Close { seq: u32 } }
   pub enum Ahead { Keep, Hold, Flush, Drop }
   pub struct Verdict { pub swallow: bool, pub mask: bool, pub mouse: MouseHook, pub post: Option<Cmd>, pub ahead: Ahead }
-  impl Machine { pub const fn new() -> Self; pub fn key(&mut self, k: KeyIn, f: Facts) -> Verdict;
-                 pub fn mouse(&mut self, m: Mouse, now: u32, win_down: bool); pub fn timer(&mut self) -> Ahead;
-                 pub fn posted(&mut self, ok: bool); }
+  impl Machine { pub const fn new() -> Self; pub const fn with_seq(last_seq: u32) -> Self; // new() = with_seq(0)
+                 pub const fn is_opening(&self) -> bool; pub fn key(&mut self, k: KeyIn, f: Facts) -> Verdict;
+                 pub fn mouse(&mut self, m: Mouse, now: u32, win_down: bool) -> MouseHook;
+                 pub fn timer(&mut self) -> Ahead;            // the 600 ms thread timer
+                 pub fn flush(&mut self, seq: u32) -> Ahead;  // the UI's FLUSH, with the number of its open
+                 pub fn posted(&mut self, ok: bool); }       // Machine and Buffer are Copy
   // typeahead: Buffer (fixed array of 32 KeyIn + 256-bit held set; no allocation)
   impl Buffer { pub const fn new() -> Self; pub fn push(&mut self, k: KeyIn) -> bool; pub fn take(&mut self) -> &[KeyIn];
                 pub fn held(&self, vk: u32) -> bool; pub fn clear(&mut self) -> usize /* dropped count */; }
   ```
+- **Contract for L10 (the caller; L1's audit settled it):**
+  - `KeyIn.repeat` = the key was already down before the event: `GetAsyncKeyState(vk) & 0x8000` read before the event is
+    processed. `ctrl`, `shift` (`GetAsyncKeyState`) and `alt` (`LLKHF_ALTDOWN`) are filled for **every down**; the use
+    per state is in §2.2. `scan` and `flags` are passed through for the replay; the fake AltGr Ctrl is scan `0x21D`.
+  - `KeyIn.wins_down` = the physical state of both Win keys before the event, read for every down: bit 0 (value 1) is
+    `GetAsyncKeyState(VK_LWIN) & 0x8000`, bit 1 (value 2) is `GetAsyncKeyState(VK_RWIN) & 0x8000`. The machine keeps no
+    Win state of its own.
+  - Every `Verdict` field is performed, in order; `Arm` and `Disarm` must be idempotent (the machine repeats them).
+    A mouse event of the scoped hook goes to `Machine::mouse`; its `Disarm` is honoured in every state.
+  - After a verdict with `post: Some(Cmd::Open { .. })`, call `posted(ok)` with the result of the post, then check
+    `is_opening()` for the 600 ms timer.
+  - The UI's `FLUSH` carries the open number: `flush(seq)`; the 600 ms timer calls `timer()`. Both return `Ahead::Flush`
+    or `Ahead::Keep`; on `Flush` the caller replays `Buffer::take()`.
+  - Build the machine with `Machine::with_seq(last_seq)` and keep the last sequence number across hook restarts.
+  - `MASK_TAG` and `LADDER_TAG` must equal `switcher::rules`'s mask tag and `dbb_activate::LADDER_TAG`; L10 adds a test
+    that asserts it.
 - **Check:** one test per row of the §2.2 table; Win+E, Win+L, Win+Shift+S, Win+arrow, both Win keys, Win+click,
   Win+wheel, repeat downs: no `Open`; Win alone: mask on down, `Open` on up; a second clean Win with the panel open:
   `Close`; Ctrl+Esc swallows exactly its down and up, Ctrl+Shift+Esc passes; `stale` after 300 ms passes without mask
   and clears on a later ack; own tags pass untouched; **a Win event is never swallowed** (property test over random
   sequences from a fixed seed); a mouse event with `win_down == false` resets the machine; type-ahead: the 32-event cap
   flushes, unmatched ups pass, Win/Alt/Ctrl drop, the timer flushes; `Machine` and `Buffer` allocate nothing (no `Vec`,
-  `String` or `Box` in their fields).
+  `String` or `Box` in their fields). Audit additions (`winkey/tests/{recovery,contract,property}.rs`): a failed post
+  forgets its open and sends one Win press to Windows; a lost Esc up, a lost Win up and a Ctrl repeat cost nothing; the
+  mouse hook is disarmed in every state but an armed hold; `with_seq`; the numbered flush; AltGr held as typing; Ctrl+Win
+  and Shift+Win masked without a panel; no second `Open` from a Win tap while `Opening` (and `Close` when the panel is
+  open); a lost up of one Win key blocks neither the other Win key nor Ctrl+Esc (`wins_down` is physical); the first key
+  typed in the Esc roll-over reaches the panel. The property test models the keys physically down (lost ups, both Win keys, own events, AltGr, Ctrl repeats, failed posts, a slow UI) and asserts: a
+  swallowed up follows a swallowed down of the same key (Esc too), the hook is armed exactly in an armed `WinHeld`, a
+  fresh Win press the machine may take (the other Win key physically up) is masked, a repeat never drops the buffer, and
+  after a few clean Win taps with an answering UI (both keys, LWin alone, RWin alone) every press is masked again and
+  nothing is stuck.
 
 #### L2 search core (M, about 600 lines)
 
@@ -867,7 +1030,9 @@ pub struct View {
   ```rust
   pub fn fold::fold(decomposed: &str) -> Folded;            // marks dropped, lower-cased, word starts kept
   pub fn matcher::score(name: &Folded, query: &Folded) -> Option<(Tier, i32)>;
-  pub struct Usage { .. } impl Usage { pub fn from_json(s: &str) -> Self; pub fn to_json(&self) -> String;
+  pub struct Usage { .. } impl Usage { pub fn from_json(s: &str) -> Option<Usage>; /* None: damaged file, leave it alone
+                                                                                       (L11 also refuses > 256 KB) */
+      pub fn to_json(&self) -> String;
       pub fn record(&mut self, query: &str, key: &str, day: u32); pub fn bonus(&self, key: &str, day: u32) -> i32;
       pub fn learned(&self, query: &str) -> Option<&str>; pub fn clear(&mut self); }
   pub fn rank::rank(entries: &[Entry], query: &Folded, usage: &Usage, day: u32, updates_pending: bool,
@@ -883,7 +1048,9 @@ pub struct View {
   setting 0, Control Panel −20, action −50); power and update actions only at tier ≥ 800, never fuzzy; **update actions
   absent when `updates_pending` is false**; usage decay (14-day half-life) and cap; learned pick +300; uninstaller
   penalty; ties; section caps (Settings 4 counts Control Panel rows too); top hit ≥ 500; usage JSON round trip, caps
-  (500/300), bad file → empty; `rank` of 3,000 synthetic entries under 30 ms in a debug test.
+  (500/300), bad file → `None`, 20,000 items and picks load in under 1 s; separator-only queries (`.`, `-`, `_`) match
+  nothing; one-character queries match no action, spaces and separators not counted (`"a "`, `" l"`, `"s "`); a no-break
+  or ideographic space splits words like an ASCII space (`"visual\u{a0}studio"`, `"code\u{a0}"`); `rank` of 3,000 synthetic entries under 30 ms in a debug test.
 
 #### L3 calculator (M, about 450 lines)
 
@@ -905,18 +1072,28 @@ pub struct View {
 - **Work:** §8.1, §8.3, §8.4 model. API:
   ```rust
   pub struct Field { .. }  impl Field { pub fn text(&self) -> &str; pub fn caret(&self) -> usize; pub fn anchor(&self) -> usize;
-      pub fn insert(&mut self, s: &str); pub fn key(&mut self, k: EditKey) -> bool /* changed */; pub fn select_all(&mut self);
-      pub fn selected(&self) -> &str; pub fn clear(&mut self); }
+      pub fn insert(&mut self, s: &str); pub fn paste(&mut self, s: &str) /* 256 chars, breaks to spaces */;
+      pub fn key(&mut self, k: EditKey) -> bool /* changed */; pub fn select_all(&mut self);
+      pub fn selected(&self) -> &str; pub fn is_empty(&self) -> bool; pub fn clear(&mut self); }
   pub enum Move { Up, Down, Left, Right, PageUp, PageDown, Tab { back: bool }, Home, End }
-  pub struct Nav { .. }  impl Nav { pub fn reset(&mut self, rows: &[Row], tiles: usize, query_empty: bool);
+  pub struct Nav { .. }  impl Nav { pub fn new(power_of: fn(&str) -> Option<Power>) -> Self;
+      pub fn reset(&mut self, rows: &[Row], tiles: usize, query_empty: bool) /* query or empty-query change: top hit */;
+      pub fn rows_changed(&mut self, rows: &[Row], tiles: usize) /* late rows: selection and arming stay on their key */;
       pub fn step(&mut self, m: Move, rows: &[Row], tiles: usize, page: usize) -> Focus;
-      pub fn enter(&mut self, rows: &[Row], now_ms: u64) -> EnterResult /* Act | Armed | Nothing */;
+      pub fn select(&mut self, f: Focus) /* hover, click */;
+      pub fn enter(&mut self, rows: &[Row], now_ms: u64 /* monotonic ms */) -> EnterResult /* Act | Armed | Nothing */;
       pub fn disarm(&mut self) -> bool; pub fn tick(&mut self, now_ms: u64) -> bool /* 3 s arming ended */;
-      pub fn esc(&mut self, query_empty: bool) -> EscResult /* ClearQuery | Close */; pub fn focus(&self) -> Option<Focus>; }
+      pub fn esc(&mut self, query_empty: bool) -> EscResult /* ClearQuery | Close */; pub fn focus(&self) -> Option<Focus>;
+      pub fn armed_row(&self, rows: &[Row]) -> Option<usize> /* for Row::armed */;
+      pub fn arrows_move_selection(&self) -> bool /* tile or footer: Left/Right go to the selection, else to the caret */; }
   pub struct Geometry { .. }  pub fn layout(view: &View, work: RectI, dpi: u32) -> Geometry;
-  impl Geometry { pub fn window(&self) -> RectI /* maximum glass + film */; pub fn glass(&self) -> RectI;
+  pub fn scroll_to(view: &View, work: RectI, dpi: u32, row: usize) -> usize /* first_row that shows row */;
+  pub fn max_first_row(view: &View, work: RectI, dpi: u32) -> usize /* layout clamps first_row to it */;
+  impl Geometry { pub fn window(&self) -> RectI /* maximum glass + film, cut to the work area */; pub fn glass(&self) -> RectI;
       pub fn max_glass(&self) -> RectI; pub fn hit(&self, x: i32, y: i32) -> Option<Focus>; pub fn rows_visible(&self) -> usize;
-      pub fn caret_rect(&self, caret_x: i32) -> RectI; }
+      pub fn row_rect(&self, row: usize) -> Option<RectI>; pub fn tile_rect(&self, tile: usize) -> Option<RectI>;
+      pub fn footer_rect(&self, item: FooterItem) -> RectI; pub fn menu_hit(&self, x: i32, y: i32) -> Option<usize>;
+      pub fn text_left(&self) -> i32; pub fn caret_rect(&self, caret_x: i32) -> RectI /* never right of the field */; }
   ```
   (`RectI` is a local `{ left, top, right, bottom }` of `i32`; text widths come in from the caller, the pure crate does
   not measure text.)
@@ -933,13 +1110,16 @@ pub struct View {
   settings_fallback.rs}` (+ a trimmed sample file under `settings_index/` if the builder needs one).
 - **Inputs:** none.
 - **Work:** §4.2 query, §4.3 parser and fallback. API: `pub fn index_sql::build(words: &[&str], limit: u32) ->
-  Option<String>`; `pub struct RawPage { pub uri: String, pub title: String /* may be an indirect "@…" string */, pub
-  keywords: Vec<String> }`; `pub fn settings_index::parse(xml: &str) -> Vec<RawPage>` (a small scanner over the shapes the
-  file uses; no new crate); `pub fn settings_fallback::pages() -> &'static [(&'static str, &'static str, &'static
-  [&'static str])]`.
-- **Check:** SQL: whitelist sanitiser against quotes, `*`, `'`, `--`, `;`, parentheses, keywords, the 5-word cap,
-  `TOP n`; settings parser over a trimmed sample written by the builder from the file on this PC (no copy of the whole
-  file in the repo), dedupe, unknown shapes skipped; fallback ≥ 40 entries, all `ms-settings:`.
+  Option<String>`; `pub struct RawPage { pub uri: String /* a page id or deep link, not an ms-settings: URI */, pub
+  title: String /* may be an indirect "@…" string */, pub keywords: Vec<String> }`; `pub fn
+  settings_index::parse(xml: &str) -> Vec<RawPage>` (a small scanner over the shapes the file uses; no new crate); `pub
+  fn settings_fallback::pages() -> &'static [(&'static str, &'static str, &'static [&'static str])]`, the v1 source of
+  the Settings rows (§4.3).
+- **Check:** SQL: whitelist sanitiser against quotes (including look-alike modifier letters), `*`, `'`, `--`, `;`,
+  parentheses, keywords, words with no letter or digit, the 5-word cap, `TOP n`; settings parser over a trimmed sample
+  written by the builder from the file on this PC (no copy of the whole file in the repo), dedupe, whole attribute
+  names, unknown shapes skipped, linear time on 80,000 bare `&`; fallback ≥ 40 entries, all `ms-settings:`, no two
+  entries for one Windows 11 page.
 
 #### L6 apps folder (M, about 450 lines)
 
@@ -949,7 +1129,7 @@ pub struct View {
   ```rust
   pub struct AppEntry { pub id: String, pub name: String, pub target: Option<String> }
   pub enum AppsEvent { List(std::sync::Arc<Vec<AppEntry>>), Failed(String) }
-  pub fn start(notify: impl Fn(AppsEvent) + Send + 'static) -> Watcher;   // Drop ends the thread (joined)
+  pub fn start(notify: impl Fn(AppsEvent) + Send + Sync + 'static) -> Watcher; // Drop ends the thread (joined)
   pub fn nls::decompose(s: &str) -> String;                                // NormalizeString(NormalizationD)
   ```
 - **Check:** pure: dedupe by id, the 2 s debounce decision, event coalescing; `decompose("Café")` ends in U+0301;
@@ -958,13 +1138,15 @@ pub struct View {
 
 #### L6b Control Panel items (M, about 350 lines)
 
-- **Owns:** `crates/dbb-win/src/control_panel/**` (`mod.rs`, `enumerate.rs`, `watch.rs`, `tests.rs`).
+- **Owns:** `crates/dbb-win/src/control_panel/**` (`mod.rs`, `enumerate.rs`, `watch.rs`, `modules.rs`, `tests.rs`).
 - **Inputs:** none beyond `windows` (the 2 s debounce is written here too; it is ten lines and L6 is parallel).
 - **Work:** §4.5. API:
   ```rust
   pub struct CplItem { pub id: String /* SIGDN_DESKTOPABSOLUTEPARSING */, pub name: String, pub canonical: Option<String> }
   pub enum CplEvent { List(std::sync::Arc<Vec<CplItem>>), Failed(String) }
-  pub fn start(notify: impl Fn(CplEvent) + Send + 'static) -> Watcher;    // Drop ends the thread (joined)
+  pub fn start(notify: impl Fn(CplEvent) + Send + 'static) -> Watcher;    // Drop waits ≤ 2 s, then leaks a hung worker
+  // A worker that comes back from a hung vendor module may call `notify` once after the drop: L11's callback must only
+  // post (to a window or channel that tolerates a closed receiver), never touch freed state.
   pub fn canonical_words(canonical: &str) -> Vec<String>;                  // "Microsoft.DeviceManager" -> ["device", "manager"]
   pub fn clsid_of(id: &str) -> Option<&str>;                               // the last "::{…}" of a parsing name
   ```
@@ -986,7 +1168,8 @@ pub struct View {
   impl Index { pub fn start(notify: impl Fn(u64, Result<Vec<FileHit>, String>) + Send + 'static) -> Self;
                pub fn query(&self, generation: u64, sql: String); pub fn release(&self); }   // Drop ends the thread
   ```
-- **Check:** pure: generation handling (an older answer is dropped, the latest request wins); `#[ignore]` live test runs
+- **Check:** pure: generation handling (an older answer is dropped, also after a release, since generations never
+  restart; the latest request wins; a spawn failure answers `Err` and the next query retries); `#[ignore]` live test runs
   one query for a word the builder picks, prints hit count and ms (cold, warm).
 
 #### L7b system (M, about 400 lines)
@@ -1012,12 +1195,15 @@ pub struct View {
 - **Inputs:** none beyond `windows`.
 - **Work:** §7 and §7.1. API:
   ```rust
-  pub enum PowerAction { Lock, Sleep, SignOut, Restart, ShutDown, UpdateRestart, UpdateShutDown }
+  pub enum PowerAction { Lock, Sleep, SignOut, Restart, ShutDown, UpdateRestart, UpdateShutDown,
+                         RestartAnyway, ShutDownAnyway, UpdateRestartAnyway, UpdateShutDownAnyway /* + SHUTDOWN_FORCE_OTHERS */ }
+  impl PowerAction { pub fn anyway(self) -> Option<PowerAction>; pub fn forces_others(self) -> bool; }
+  pub enum PowerError { OthersSignedIn, Scheduled, Other(String) }           // Display: the panel's text
   pub fn shutdown_flags(a: PowerAction, fast_startup: bool) -> Option<u32>;   // pure; None for Lock, Sleep, SignOut
   pub fn reason(a: PowerAction) -> u32;                                       // pure (§7 codes)
   pub fn fast_startup() -> bool;
   pub fn modern_standby() -> bool;
-  pub fn perform(a: PowerAction) -> Result<(), String>;                      // never in tests
+  pub fn perform(a: PowerAction) -> Result<(), PowerError>;                  // never in tests; Sleep returns after the resume
   pub fn user_display_name() -> Option<String>;
   pub fn updates::reboot_required() -> Result<bool, String>;                 // WUA; blocking; COM initialised by the caller's thread or here (MTA)
   ```
@@ -1100,20 +1286,29 @@ pub struct View {
   pub fn switcher::hook::set_launcher_active(on: bool);
   pub fn switcher::hook::set_launcher_panel_open(open: bool);
   pub fn switcher::hook::ack_launcher(seq: u32);
-  pub fn switcher::hook::flush_typeahead();                       // posts FLUSH to the hook thread
+  pub fn switcher::hook::flush_typeahead(seq: u32);               // posts FLUSH(seq) to the hook thread (L1 `flush(seq)`)
   pub fn switcher::hook::decode_launcher(wparam: usize, lparam: isize) -> (dbb_launcher::winkey::Cmd, u32 /* tick */);
+  pub fn Switcher::refresh_sticky(&mut self);                     // Sticky Keys changed: read it again (§2.4); SwitchState::refresh_sticky wraps it
   ```
+  `switcher::hook` is `pub(crate)`. A key whose down the hook swallowed never reaches `GetAsyncKeyState`, so the thread
+  keeps the last swallowed down and its tick (`WinState`) and treats its auto-repeats as repeats (§2.2): a held Ctrl+Esc
+  opens the panel once. The procedure reads the switcher's flag on every event, so a machine that did not run while the
+  flag was off is reset when it turns on. A replay (`send_held`) over a fullscreen app is dropped and counted as lost.
 - **Check:** every existing switcher test passes unchanged; new: the gate truth table (switcher × launcher × fullscreen
   × `in_fullscreen` × locked); `is_own_key` covers the four tags; a lifecycle test with `hook: false` (start, flush
   message, stop: one `EV_ENDED`); the procedure's order through the pure `decide` layer; `top_bar::system` builds tagged
-  inputs (pure test of the `INPUT` list). Dead code allowed until L15/L12: the five functions above.
+  inputs (pure test of the `INPUT` list); the flags the procedure reads (`life::active_flags`) against the gate truth
+  table; a repeat of a swallowed key; `refresh_sticky`. Dead code allowed until L15/L12: the four functions above that
+  the app calls (`set_launcher_panel_open`, `ack_launcher`, `flush_typeahead`, `decode_launcher`), `cmd::decode`,
+  `SwitchState::set_launcher` and `refresh_sticky`.
 
 #### L11 launcher core (L, about 950 lines)
 
 - **Owns:** `crates/dbb-shell/src/launcher/{mod.rs, catalog.rs, catalog/tests.rs, pins.rs, pins/tests.rs, history.rs,
-  history/tests.rs, act.rs, act/tests.rs, updates.rs, updates/tests.rs, sources/**}` (new), the `mod launcher;` line
-  of `crates/dbb-shell/src/main.rs`, and in `crates/dbb-shell/src/actions/mod.rs` only the visibility of `mod lnk`
-  (`pub(crate)`), so `sources/recent.rs` can call `actions::lnk::parse`.
+  history/tests.rs, act.rs, act/**, updates.rs, updates/tests.rs, path.rs, path/tests.rs, power.rs, power/tests.rs,
+  receive.rs, testutil.rs, tests/**, sources/**}` (new), the `mod launcher;` line of `crates/dbb-shell/src/main.rs`,
+  and in `crates/dbb-shell/src/actions/mod.rs` only the visibility of `mod lnk` (`pub(crate)`), so `sources/recent.rs`
+  can call `actions::lnk::parse`. One line outside: `actions/exec.rs` `reveal` no longer logs the user's path.
 - **Inputs:** L0 types; L2 `fold::fold`, `Usage`, `actions::entries`; L5 `settings_index::parse`,
   `settings_fallback::pages`; L6 `apps_folder::start`, `nls::decompose`; L6b `control_panel::{start, canonical_words}`;
   L7a `search_index::Index`; L7b `recent::{tracking_on, read, RecentLink}`, `settings_pages::{files, resolve}`,
@@ -1127,27 +1322,37 @@ pub struct View {
     and name for the row; links that do not parse are skipped), all results through one mailbox and one post of `WM_APP_LAUNCHER_DATA = WM_APP + 0x83`.
   - `catalog.rs`: build the `Arc<Catalog>` from apps (+ uninstaller flag), settings pages, Control Panel items (kind
     `ControlPanel`, detail "Control Panel", keywords from `canonical_words`, launch `Target::Path(id)`), and the action
-    entries; folded once with `nls::decompose` + `fold::fold`; rebuilt only when a source changed.
-  - `pins.rs`: the seed rule of §6 (copy `dock.pinned` once when `launcher.pinned` is absent), pin/unpin for both lists,
-    reorder; all writes through `dbb_config::update`.
+    entries; folded once with `nls::decompose` + `fold::fold` (the Settings index's words on the Settings worker, so a
+    rebuild on the UI thread does not fold them again); rebuilt only when a source changed.
+  - `pins.rs`: the seed rule of §6 (copy `dock.pinned` once when `launcher.pinned` is absent), pin/unpin for both lists
+    (`app:` tiles only; two pins are the same app by AUMID when both have one, else by path, so two PWAs sharing a
+    browser's proxy executable stay two pins), reorder by tile place; all writes through `dbb_config::update`. A pin with
+    arguments starts by its path with them, never by its AUMID.
   - `history.rs`: load and save the usage file (§4.1), save 5 s after the last pick or at close through the app's
     deadline, delete when `launcher.history` goes off.
   - `updates.rs`: the §7.1 cache (answer and time; ask at open when older than 10 minutes or absent; drop on resume),
-    the worker thread `dbb-launcher-wu`, the result through the mailbox.
+    the worker thread `dbb-launcher-wu`, the result through the mailbox. A worker that cannot start clears the "in
+    flight" mark (`Os::ask_updates` returns whether it started); one that panics or leaves early still posts an `Err`.
+    A `reboot_required` slower than 1 s logs one `info` line.
   - `act.rs`: run every `Intent` except `WindowsStart` (returned to the app as `AppRequest::WindowsStart`): open through
     `apps::launch` (`AppsFolder` → `Target::from_aumid`, `Path` → `Target::from_path`, `Uri` → `Target::from_path` of
     the URI), locate through "Show in Explorer", run as admin through `launch_elevated` (paths only), copy through
     `clipboard` on a worker, power through `session::perform` on a worker after the panel closed (`Power` →
-    `PowerAction`), account settings through `ms-settings:yourinfo`.
+    `PowerAction`), account settings through `ms-settings:yourinfo`. An `app:` item launches as the dock's click does
+    (its first window is brought forward, by AUMID and by path); a failure of anything else is logged without its path.
   - API for L15 and L12:
     ```rust
     pub(crate) struct Launcher { .. }
-    pub(crate) enum AppRequest { WindowsStart }
+    pub(crate) enum AppRequest {
+        WindowsStart,
+        PowerRefused(power::Refusal),   // open the launcher on the cursor's monitor; the panel reads `refusal()`
+    }
     impl Launcher {
         pub(crate) fn new(settings: &dbb_config::Settings, notify_hwnd: isize) -> Self;
         pub(crate) fn apply_settings(&mut self, settings: &dbb_config::Settings);
         pub(crate) fn ui_ready(&mut self);                         // start the apps thread
         pub(crate) fn on_data(&mut self) -> bool;                  // drain the mailbox; true: something changed
+        pub(crate) fn take_requests(&mut self) -> Vec<AppRequest>; // after on_data and execute, oldest first
         pub(crate) fn catalog(&self) -> std::sync::Arc<dbb_launcher::catalog::Catalog>;
         pub(crate) fn pins(&self) -> Vec<dbb_launcher::catalog::Tile>;
         pub(crate) fn recent(&self) -> Vec<dbb_launcher::catalog::Doc>;
@@ -1158,6 +1363,8 @@ pub struct View {
         pub(crate) fn panel_opened(&mut self);                     // recent, updates, Control Panel start, seed pins
         pub(crate) fn panel_closed(&mut self);                     // release the index session, schedule the history write
         pub(crate) fn execute(&mut self, intent: dbb_launcher::intent::Intent) -> Option<AppRequest>;
+        pub(crate) fn refusal(&self) -> Option<power::Refusal>;    // the held refusal of a power action, for this open
+        pub(crate) fn execute_anyway(&mut self, action: dbb_launcher::intent::Power) -> bool; // the armed "... anyway" row
         pub(crate) fn on_resume(&mut self);                        // drop the updates cache
         pub(crate) fn deadline(&self) -> Option<std::time::Instant>;
         pub(crate) fn on_deadline(&mut self, now: std::time::Instant);
@@ -1172,7 +1379,7 @@ pub struct View {
 
 #### L14 session model (M to L, about 650 lines)
 
-- **Owns:** `crates/dbb-launcher/src/session/**` (`mod.rs`, `menu.rs`, `tests/…`).
+- **Owns:** `crates/dbb-launcher/src/session/**`.
 - **Inputs:** L0 types; L2 `fold`, `rank::rank`, `results::sections`, `actions`, `Usage`; L3 `calc::evaluate`; L4
   `Field`, `Nav`; L5 `index_sql::build`.
 - **Work:** the panel's whole behaviour without a window: the query (field), instant results on every change
@@ -1180,33 +1387,65 @@ pub struct View {
   generation; stale answers dropped), selection and arming (nav), the menu levels (context menu per kind, power menu
   with the update rows only when `updates_pending`, account menu), and `View` for painting. API:
   ```rust
+  pub const CALC_KEY: &str = "calc";                 // the calculator row's key
+  pub const FILES_DEBOUNCE_MS: u64 = 100;            // typing pause before the files request
+  pub const FILES_ANSWER_TIMEOUT_MS: u64 = 5_000;    // safety net: no answer, stop waiting
+  pub const CLICK_CONFIRM_MS: u64 = 600;             // a second click or Enter on an armed row acts after this
+                                                     // (longer when the double-click time + 100 ms is more, 2 s at most)
+
   pub struct Session { .. }
-  pub struct Outcome { pub redraw: bool, pub close: bool, pub intents: Vec<Intent>, pub timer_ms: Option<u32> }
-  pub enum EditKey { .. } // from L4
+  pub enum Refusal { OthersSignedIn }                // why the system refused a power action (L7c's error)
+  pub enum Timer { Keep, Start(u32), Stop }          // one-shot: the shell kills its timer on WM_TIMER, calls
+                                                     // `timer`, then applies the new value
+  pub struct Outcome { pub redraw: bool, pub close: bool, pub intents: Vec<Intent>, pub timer_ms: Timer,
+                       pub forced_power: Option<Power> /* second Enter on an "... anyway" row; never in intents */ }
   impl Session {
       pub fn new(catalog: Arc<Catalog>, pins: Vec<Tile>, recent: Vec<Doc>, user: String, facts: Facts) -> Self;
-      pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome;      // keeps query and, when possible, the selection
-      pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome;
+      // The panel reopens after a refused power action: the "... anyway" row selected, NOT armed (empty query
+      // only); no timer. One Enter or click arms it, a second one after the confirm delay forces. Actions that
+      // cannot be refused: unchanged session, empty outcome.
+      pub fn with_refusal(self, power: Power, refusal: Refusal, now_ms: u64) -> (Self, Outcome);
+      pub fn set_catalog(&mut self, c: Arc<Catalog>) -> Outcome;      // keeps query and, when possible, the selection; closes a menu
+      pub fn set_pins(&mut self, p: Vec<Tile>) -> Outcome;            // closes a menu
       pub fn set_recent(&mut self, r: Vec<Doc>) -> Outcome;
-      pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome;   // older generation: ignored
-      pub fn set_facts(&mut self, f: Facts) -> Outcome;
+      pub fn set_files(&mut self, generation: u64, hits: Vec<Doc>) -> Outcome;   // other generation: ignored; the
+                                                      // worker always answers, even with an empty list
+      pub fn set_facts(&mut self, f: Facts) -> Outcome;               // closes a menu; file_search turned on during a query asks for files
+                                                      // (the one call without a clock that may return Timer::Start)
       pub fn set_usage(&mut self, u: &Usage);
-      pub fn text(&mut self, decomposed: &str, raw: &str) -> Outcome; // typed or pasted text
-      pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, now_ms: u64) -> Outcome;
+      pub fn set_dock_keys(&mut self, keys: Vec<String>);             // catalog keys on the dock, for the menu's dock row
+      pub fn set_viewport(&mut self, work: RectI, dpi: u32);          // page keys and scroll-into-view
+      pub fn set_double_click_ms(&mut self, ms: u32);                 // GetDoubleClickTime(); default 500
+      // Typed (one character) or pasted text. `decompose` is nls::decompose of one character; the session calls
+      // it once per distinct character of the query and folds from the results.
+      pub fn text(&mut self, raw: &str, decompose: &dyn Fn(char) -> String, now_ms: u64) -> Outcome;
+      // `repeat` is bit 30 of WM_KEYDOWN's lParam; a repeated Enter or Esc is ignored (no arming, no acting, no
+      // close). A typed control character in `text` is ignored.
+      pub fn key(&mut self, vk: u32, ctrl: bool, shift: bool, repeat: bool, now_ms: u64) -> Outcome;
       pub fn hover(&mut self, f: Option<Focus>) -> Outcome;
-      pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome;
+      pub fn click(&mut self, f: Focus, right: bool, now_ms: u64) -> Outcome;   // a power row arms; a second click acts after CLICK_CONFIRM_MS
+      pub fn scroll(&mut self, rows: i32) -> Outcome;                 // the wheel; positive: down
+      pub fn menu_hover(&mut self, item: Option<usize>) -> Outcome;
+      pub fn menu_click(&mut self, item: usize) -> Outcome;
       pub fn move_pin(&mut self, from: usize, to: usize) -> Outcome;
-      pub fn timer(&mut self, now_ms: u64) -> Outcome;              // files debounce, arming timeout
+      pub fn timer(&mut self, now_ms: u64) -> Outcome;                // files debounce, files safety net, arming timeout
       pub fn view(&self) -> &View;
   }
   ```
-  The query's folded form needs `nls::decompose`, which is not pure: the caller passes both the decomposed and the raw
-  text.
+  The query's folded form needs `nls::decompose`, which is not pure: the caller passes its per-character form in
+  `text` (a paste needs no alignment of two strings). Every call that takes a clock restates the timer (`Start` or
+  `Stop`); the others leave it (`Keep`). A files request that gets no answer within `FILES_ANSWER_TIMEOUT_MS` stops
+  the Files section's wait (the timer drives it); a late answer to that request still counts. `set_files` (an accepted
+  answer) restates the timer too, so no wake comes 5 s later. The caller must pass `repeat` from bit 30 of
+  `WM_KEYDOWN`'s `lParam`: the popup host's key event must carry it (L15 owns that change in `popup/`), and the shell
+  calls `set_double_click_ms(GetDoubleClickTime())` when it opens a session.
 - **Check:** scenario tests over a fixed catalog: typing "note" puts Notepad as top hit; "device m" finds the Control
   Panel item Device Manager by name, and "manager" finds it by its canonical-name keyword; "2+3*4" shows the calculator row first and Enter gives
   `Copy`; "restart" Enter arms, a second Enter gives `Power(Restart)` and `close`; "update" shows no update row with
-  `updates_pending` false and both with true; Esc clears, Esc closes; Tab reaches the three footer items; the power
-  menu lists the update rows only when pending; a files answer of an old generation changes nothing; `Picked` is emitted
+  `updates_pending` false and both with true; a held (repeated) Enter never arms, acts or forces; a double-click on a power row only arms; the "anyway" row shows only with an empty query; Esc clears, Esc closes; Tab reaches the three footer items; the power
+  menu lists the update rows only when pending; a files answer of an old generation changes nothing (the session's
+  generation counter lives for the process and is never reset when the panel closes and opens again, so an answer
+  that arrives in a later panel session is old too); `Picked` is emitted
   for apps, settings and Control Panel items, never for files; `set_catalog` during a query keeps the query. `cargo test
   -p dbb-launcher`, clippy.
 
@@ -1214,54 +1453,111 @@ pub struct View {
 
 #### L15 panel (L, about 1,000 lines)
 
-- **Owns:** `crates/dbb-shell/src/launcher/panel/**` (`mod.rs`, `content.rs`, `paint/…`, `menus.rs`, `motion.rs`,
-  `drag.rs`, `texts.rs`, tests in sibling files); in `crates/dbb-shell/src/launcher/mod.rs` only the `mod panel;` line
-  and the forwarding methods `Launcher::{open, close, toggle, is_open}` (L11 is merged by then).
+- **Owns:** `crates/dbb-shell/src/launcher/panel/**` (`mod.rs`, `content.rs`, `events.rs`, `outcome.rs`, `link.rs`,
+  `ports.rs`, `paint/…`, `menus.rs`, `motion.rs`, `drag.rs`, `texts.rs`, tests in sibling files); in
+  `crates/dbb-shell/src/launcher/mod.rs` only the `mod panel;` line and the forwarding methods `Launcher::{open, close,
+  toggle, is_open, sync_panel}` (L11 is merged by then); the minimal key changes in `popup/` (below).
 - **Inputs:** L14 `Session`, `Outcome`, `View`; L4 `layout::{layout, Geometry}`; L9 `Content::{wants_text, caret,
   animating}`, `Event::Frame`, `IconCache::get_type`, glyphs; L13 `GlassWindow::hold_scheme`; L10
   `set_launcher_panel_open`, `flush_typeahead`; L11 `Launcher` API; existing `popup::open`, `menu::style`,
   `bar::render::popup_look`, `dbb_win::text`, `apps::icons::shared`, `GlassWindow::{set_glass, set_glass_bounds}`.
 - **Work:**
-  - `content.rs`: the `popup::Content` of the panel: `max_levels` (panel + one menu level), `plan` (the window from
+  - `content.rs`: the `popup::Content` of the panel: `max_levels` is **1**: the menu levels are drawn inside the panel's
+    glass (the layout replaces the list area with the menu), so there is one window; `plan` (the window from
     `Geometry::window()`, constant for the open), `event` → `Session` calls, `wants_text` true, `caret` from the layout,
     `animating` during open/close and pin slides, `gives_foreground` true after a pick, `foreground_result` →
     `flush_typeahead`, `refracts` and `announces_close` left at their defaults (`true`), `closed` →
-    `set_launcher_panel_open(false)` and `Launcher::panel_closed`.
+    `set_launcher_panel_open(false)` and `Work::Closed` (see the link below). The panel never calls the launcher from
+    its window procedure.
+  - **Input (`events.rs`).** A held key reaches the panel as `Event::KeyRepeat(vk)` (the host sends it to a content that
+    `wants_text`; any other content still hears `Event::Key`), so a held Enter never arms. Ctrl counts only without Alt
+    (AltGr is not Ctrl), for the session's flags and for Ctrl+V. Ctrl+V reads the clipboard on one worker at a time and
+    leaves the text in a paste slot of this open (a new slot at every open: a paste that arrives after the close is never
+    typed at the next open). A press below a glass shorter than the window closes with the 90 ms motion, as Esc does. A
+    tile dropped on its own place was dragged, so it is never a click; new pins cancel a drag and a press. The session's
+    clock (`last_clock`) moves only on a call that takes it.
+  - **`popup/` changes (minimal).** `Event::KeyRepeat` (bit 30 of `WM_KEYDOWN`'s `lParam`) for text contents only;
+    for a text content `WM_SYSKEYDOWN` + `VK_F10` is an `Event::Key` (Shift+F10 opens the menu of the selection) and
+    both F10 messages are swallowed (no `SC_KEYMENU`: the menu mode would refuse later `SetForegroundWindow` calls).
+    Alt+F4 and every other system key still go to `DefWindowProc`; other popups are unchanged. `make_ready` of a parked
+    window resets the glass bounds (`set_glass_bounds(0, None)`) the panel pinned, so the next popup draws its own glass.
+  - **The line to the launcher (`link.rs`).** The panel leaves its work (`Work::Intents`, `Work::Forced`, `Work::Closed`)
+    in a thread-local list and posts `WM_APP_LAUNCHER_DATA`. The app's handler of that message runs, in this order,
+    `Launcher::on_data`, `Launcher::sync_panel` (runs the work in order, `Work::Closed` among it as `panel_closed`; hands
+    the launcher's newest data and a waiting paste to the open panel through `popup::content_changed`), then
+    `Launcher::take_requests`. `open` runs `sync_panel` first, so what the closed panel left runs before `panel_opened`
+    and never closes the panel being opened.
   - `paint/`: field, sections, rows, top hit, grid, footer (account disc, Windows Start, power with the update dot),
-    hints, the selected and hover plates, with the window's `look` (scheme of the hand-over in refraction). **Glass rules
-    of §8.2.2:** at the first paint of an open `set_glass_bounds(0, Some(max_glass))` and `hold_scheme(true)`; every
-    paint `set_glass(0, glass, radius)` with the current height, no animation of the height.
+    hints (not drawn under a menu), the selected and hover plates, with the window's `look` (scheme of the hand-over in
+    refraction). Each (glyph, size) has its own image slot. **Glass rules of §8.2.2:** every paint
+    `set_glass(0, glass, radius)` with the current height, no animation of the height; at the first paint of an open,
+    **after** that first `set_glass` (the window has no piece 0 to pin before it), `set_glass_bounds(0, Some(max_glass))`
+    and `hold_scheme(true)`.
   - `menus.rs`: the context, power and account menu levels from `View::menu`.
   - `motion.rs`: open 140 ms grow and fade, close 90 ms fade, through `Event::Frame` (L9 paces it).
   - `drag.rs`: pin reorder (4 px lift, 110 %, 150 ms slides, Esc cancels) → `Session::move_pin`.
   - `texts.rs`: the per-open text raster cache (256 entries).
-  - `Launcher::open(monitor, trigger)`: build the `Session` from the `Launcher`'s data, `panel_opened`, `popup::open`,
-    `set_launcher_panel_open(true)`; `toggle` closes an open panel; `on_data` pushes new catalog, files, recent, pins and
-    facts into an open session.
+  - `Launcher::{open, toggle}(ctx, settings, at, seq)`: `at` is the monitor's rectangle (the cursor's when `None`), `seq`
+    the open number of the keyboard hook (`None` for an open it did not make), `settings` gives the dock's pins and
+    `motion.animations`. `open`: `sync_panel`, build the `Session` from the `Launcher`'s data (`start.rs`), `panel_opened`,
+    `set_launcher_panel_open(true)`, `popup::open`; on an error the open is undone and the type-ahead of `seq` is
+    flushed. `toggle` closes an open panel, else opens. `close` and `is_open` as named. `sync_panel` hands new catalog,
+    files, recent, pins and facts to an open session (`apply_data`). A power refusal of `Scheduled` offers no row: it is
+    only logged at the open (the session has no place for a notice).
 - **Check:** pure tests of what the content decides: a pick closes with `gives_foreground`; the window rectangle of
   `plan` is the same for every query of one open; `set_glass_bounds` and `hold_scheme(true)` are called once per open
   (a fake `GlassWindow`-like recorder or a test seam in `paint`); the footer's Windows Start gives
   `AppRequest::WindowsStart` after the close; `announces_close()` and `refracts()` are `true`; motion ends with a last
-  frame; drag cancel restores the order. `cargo test -p dbb-shell launcher`, clippy (dead code allowed only for the
-  `Launcher::{open, toggle}` callers L12 adds).
+  frame; drag cancel restores the order; the first paint of a recorder that ignores `bounds` until a glass was set still
+  ends pinned; a paste arrives through `sync_panel` and is typed, one that arrives after the close is not typed at the
+  next open; AltGr is not Ctrl; Shift+F10 reaches a text popup and no other popup changes. `cargo test -p dbb-shell
+  launcher popup`, clippy (dead code allowed only for what L12 reaches: `Launcher::{open, toggle, close, sync_panel}`
+  and what only they call).
 
 #### L12 wiring, docs, credits (M, about 400 lines)
 
-- **Owns:** `crates/dbb-shell/src/app/{mod.rs, proc.rs, boot.rs, run.rs, popovers.rs, look.rs, shell.rs}` (as needed),
+- **Owns:** `crates/dbb-shell/src/app/{mod.rs, proc.rs, boot.rs, run.rs, popovers.rs, look.rs, shell.rs, layout.rs}` (as
+  needed; `layout.rs` for `crate::popup::set_fps_ratio(settings.motion.fps_ratio.clone())` next to the dock's
+  `set_fps_ratio`, L9),
   `crates/dbb-shell/src/msgs.rs` (+ tests), `crates/dbb-shell/src/top_bar/bars/platform.rs`, `CREDITS.md`,
   `docs/shell-design.md` (§6.4 Windows glyph row: one sentence + link), `docs/visual-design.md` (§2 Windows glyph row),
   `docs/window-switching.md` (§3.3: the hook is shared, one paragraph).
 - **Inputs:** everything above; the APIs of L10, L11, L15.
-- **Work:** `TranslateMessage` scoped to `popup::wants_text` (§8.4); `WM_APP_LAUNCHER` (ack, then `Launcher::toggle` on
+- **Work:** `TranslateMessage` scoped to `popup::wants_text` (§8.4); `popup::set_fps_ratio` on every settings apply;
+  the popup input windows' `WM_FRAME = WM_APP + 0x50` (L9) noted in the `msgs` block comment; the L9 dead-code items
+  (`IconKey::for_type`, `IconCache::get_type`, `popup::wants_text`, `popup::set_fps_ratio`) all reach a caller;
+  `WM_APP_LAUNCHER` (ack, then `Launcher::toggle` on
   the cursor's monitor) and `WM_APP_LAUNCHER_DATA` (`on_data`) dispatch, both listed in `msgs::APP_MESSAGES`; settings
   apply → `Launcher::apply_settings` and `set_launcher_active`; foreground and fullscreen handlers and lock/unlock feed
-  `active`; resume → `Launcher::on_resume`; the app's deadline includes `Launcher::deadline`; start of the apps thread
+  `active`; the `WM_SETTINGCHANGE` handler calls `SwitchState::refresh_sticky` for `SPI_SETSTICKYKEYS` (§2.4); resume → `Launcher::on_resume`; the app's deadline includes `Launcher::deadline`; start of the apps thread
   after `DBB_UI_READY`; `platform.rs`: today's body of `open_start` becomes `pub fn open_windows_start(monitor)`, and
   `open_start` opens the launcher when `launcher.enabled`, else calls `open_windows_start` (the dock's Start item follows
   through it); `AppRequest::WindowsStart` → `open_windows_start(monitor of the panel)`; trace lines: Win-up tick →
   foreground → first present; **open → liquid ms (cold or warm)** from the window's hand-over; keystroke → draw;
   enumeration and query ms; `reboot_required` ms; capture sessions started during a panel's life (expected 0 or 1, at
   open). `CREDITS.md` gets the §13 lines.
+- **As built (`app/launch.rs`).** `top_bar::open_start` cannot reach the app (it runs inside an app handler), so it posts
+  `WM_APP_LAUNCHER_START` (`msgs`, the clicked monitor's centre in `lParam`) while `launcher.enabled` (a flag the app sets
+  with every settings apply, `top_bar::set_launcher_start`); the app toggles the panel on that monitor. `WM_APP_STICKY_KEYS`
+  carries `SPI_SETSTICKYKEYS` out of the sent `WM_SETTINGCHANGE`. The launcher's one deadline is `TIMER_LAUNCHER` (a one-shot,
+  re-armed after every call that may move it). `App::quit` and `shutdown` close the panel and call `SwitchState::stop` (the
+  hook's flags go off at once) before the guard is told to restore the taskbar. `quit` also sets `App::quitting`: a launcher
+  message still in the queue then opens nothing (`on_launcher` acks an `Open` and flushes its type-ahead, `on_launcher_start`
+  and the launcher's requests return at once). Type-ahead keys held at quit are dropped, never stuck (§2.7). The decisions
+  are pure (`plan_command`, `plan_click`, `plan_request`) and tested. After a settings apply or a resume an open panel is
+  handed the new data (`sync_panel` and the requests, as for `WM_APP_LAUNCHER_DATA`); with the launcher turned off the panel
+  closes before the hook's gate goes off, so the keys it held go back. A refused power action reopens the panel only while
+  `launcher.enabled`. `WM_ENDSESSION` (logoff or shutdown) writes the pending history pick after the taskbar restore was
+  requested (one atomic file write). The trace ends an open whose panel did not open, and counts capture sessions and the
+  liquid hand-over only for the panel's window (named by its first paint). The loop's `TranslateMessage` is
+  `run::translates` = `popup::wants_text`. **Trace lines** (all `DBB_TRACE`, `trace::launcher`, one atomic load without it):
+  `launcher open +N ms (M ms after Win up): <the UI took the open | the popup was opened | foreground taken | first paint
+  (option B glass) | capture session K started | liquid glass presented (window: S sessions made, R source reuses)>` (a
+  capture session started before the liquid line means a cold open; none, a warm one), `launcher keystroke to draw N ms`,
+  `launcher panel closed after N ms; capture sessions started in its life: K`, `launcher file query G answered N ms after it
+  was asked`, `launcher reboot_required <answer> took N ms`, and `trace +N ms: launcher: <apps thread starts | apps listed |
+  Control Panel thread starts | Control Panel items listed | Settings words read>`. The first paint is the call that queues the
+  first frame; the present itself is the `refraction ...: live` log line and the liquid line.
 - **Check:** `cargo test -p dbb-shell`, `cargo clippy -p dbb-shell` **with no `dead_code` warning left**, style check on
   the touched files; the coordinator then runs the milestone suite and hands over to the owner for §11.6. **Performance
   before/after** (one run each, same commands, in the report): dbb-shell idle CPU and context switches over 60 s with the
@@ -1305,9 +1601,9 @@ pub struct View {
 | Refraction: the look changes while typing | §8.2.2: one region, blur pinned at the maximum, scheme held after the hand-over, height snaps; L4 and L15 tests pin the window size per open |
 | `RebootRequired` disagrees with Windows' own "Update and…" rows [U] | D15 over one update cycle; v1 keeps the documented signal and never guesses from undocumented keys |
 | The WUA call starts the update service or is slow [U] | At most once per 10 minutes and only at an open, on a worker; the L7c live test measures it and the service state; a late answer only updates the next open |
-| Enumerating the Control Panel loads third-party `.cpl` modules into dbb-shell [U] | The L6b live test lists them. If any appear, the follow-up runs the enumeration in a short child process (`dbb-shell --list-control-panel`, JSON on stdout), so a faulty module cannot crash the shell |
-| `ShellExecuteExW` refuses a Control Panel parsing name [U] | L6b proves `SHParseDisplayName` on every id; D14 opens five; the fallback is `SEE_MASK_INVOKEIDLIST` with that PIDL in `apps::launch` (a follow-up package) |
-| Settings index format changes (undocumented) | Unknown shapes skipped; fallback table under 20 parsed entries |
+| Enumerating the Control Panel loads third-party `.cpl` modules into dbb-shell [U] | The L6b live test lists them. If any appear, the follow-up runs the enumeration in a short child process (`dbb-shell --list-control-panel`, JSON on stdout), so a faulty module cannot crash the shell. Reading the folder runs vendor code in the shell's process, and only a child process (`dbb-shell --list-control-panel`, a later package) isolates it; until then the worker logs a warning `control panel: a module outside Windows was loaded: <path>` for each new module outside `%WINDIR%`, so users' logs decide whether the child process is needed, and `drop` waits at most 2 s for a hung worker, then leaks it so exit and taskbar restore never stall |
+| `ShellExecuteExW` refuses a Control Panel parsing name [U] | L6b keeps only items whose id `SHCreateItemFromParsingName` accepts; D14 opens five; the fallback is `SEE_MASK_INVOKEIDLIST` with that PIDL in `apps::launch` (a follow-up package) |
+| Settings index format changes (undocumented) | Unknown shapes skipped; the fallback table is the v1 source of Settings rows anyway (§4.3), the XML only adds keywords |
 | OLE DB code size and unsafe | Kept in `search_index` behind a 3-function API; the live test measures it once; failure hides the Files section |
 | A slow shell call stalls icons | File icons by extension only; apps and Control Panel icons as the dock's (shared worker) |
 | Open latency above 100 ms | Option B is always first, so refraction cannot delay it; measure in L12; if above, a follow-up keeps one hidden panel window parked for a minute after close |

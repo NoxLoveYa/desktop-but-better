@@ -12,7 +12,7 @@
 mod exec;
 mod force_quit;
 mod jumplist;
-mod lnk;
+pub(crate) mod lnk;
 mod pin_sync;
 mod pins;
 mod taskband;

@@ -88,6 +88,13 @@ pub const LOCAL_KEYS: &[&str] = &[
     // A pasted preset must never install a keyboard hook (`docs/window-switching.md`).
     "switcher.enabled",
     "switcher.in_fullscreen",
+    // A pasted preset must never install a keyboard hook or carry someone's pins (`docs/start-launcher.md` 9).
+    "launcher.enabled",
+    "launcher.win_key",
+    "launcher.file_search",
+    "launcher.recent_files",
+    "launcher.history",
+    "launcher.pinned",
     // A pasted preset must never ask for an administrator helper (`docs/window-switching.md` 2.8).
     "apps.admin_windows",
 ];

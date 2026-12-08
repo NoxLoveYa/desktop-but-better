@@ -105,6 +105,10 @@ impl GlassWindow {
     pub(super) fn present_first(&mut self) {
         self.draw_frame();
         log::info!("refraction {:#x}: live", self.hwnd());
+        if self.refraction.popup {
+            let stats = self.refraction.stats;
+            crate::trace::launcher::liquid(self.hwnd(), stats.sessions, stats.reused);
+        }
     }
 
     /// The first refraction frame is on screen: the DWM sprites go now (see `draw_frame`). They are left for one
@@ -157,7 +161,8 @@ impl GlassWindow {
 
     /// A new backdrop frame is on the glass: the scheme may need to follow it.
     fn note_backdrop_changed(&mut self, now: Instant) {
-        if !self.look.scheme_auto {
+        // Also nothing while the scheme is held and already measured: the gate would arm its timer for no read.
+        if !self.refraction.may_measure(self.look.scheme_auto) {
             return;
         }
         match self.refraction.luma_gate.request(now) {

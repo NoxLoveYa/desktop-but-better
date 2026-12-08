@@ -143,3 +143,116 @@ fn a_thread_that_could_not_be_started_leaves_the_state_stopped() {
     assert!(!l.alive());
     assert_eq!(l.sync(true), Some(Act::Spawn { gen: 2 }));
 }
+
+// --- the launcher's gate (`docs/start-launcher.md` 2.4) --------------------------------------------------------------
+
+fn launcher(on: bool, fullscreen: bool, sticky: bool) -> LauncherGate {
+    LauncherGate {
+        on,
+        fullscreen,
+        sticky,
+    }
+}
+
+#[test]
+fn the_launcher_is_active_only_when_on_without_a_fullscreen_front_and_without_sticky_keys() {
+    for bits in 0..8u32 {
+        let (on, fullscreen, sticky) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+        assert_eq!(
+            launcher(on, fullscreen, sticky).active(),
+            on && !fullscreen && !sticky,
+            "on {on}, fullscreen {fullscreen}, sticky {sticky}"
+        );
+    }
+}
+
+#[test]
+fn the_thread_and_the_hook_follow_the_switcher_or_the_launcher() {
+    // switcher.wanted x fullscreen x in_fullscreen x launcher.on x sticky: the whole table.
+    for bits in 0..32u32 {
+        let (wanted, fullscreen, in_fullscreen, on, sticky) = (
+            bits & 1 != 0,
+            bits & 2 != 0,
+            bits & 4 != 0,
+            bits & 8 != 0,
+            bits & 16 != 0,
+        );
+        let s = gate(wanted, fullscreen, in_fullscreen);
+        let l = launcher(on, fullscreen, sticky);
+        assert_eq!(thread_wanted(&s, &l), wanted || on, "{bits:#b}");
+        let switcher_hook = wanted && (in_fullscreen || !fullscreen);
+        let launcher_active = on && !fullscreen && !sticky;
+        assert_eq!(
+            hook_wanted(&s, &l),
+            switcher_hook || launcher_active,
+            "{bits:#b}"
+        );
+    }
+}
+
+#[test]
+fn the_flags_the_procedure_reads_follow_the_gates_and_make_the_hook_wanted_exactly_when_either_is_set(
+) {
+    // `SWITCHER_ACTIVE` and `LAUNCHER_ACTIVE` as `Switcher::update` writes them: the whole table.
+    for bits in 0..32u32 {
+        let (wanted, fullscreen, in_fullscreen, on, sticky) = (
+            bits & 1 != 0,
+            bits & 2 != 0,
+            bits & 4 != 0,
+            bits & 8 != 0,
+            bits & 16 != 0,
+        );
+        let s = gate(wanted, fullscreen, in_fullscreen);
+        let l = launcher(on, fullscreen, sticky);
+        let flags = active_flags(&s, &l);
+        let why = format!("{bits:#b}");
+        assert_eq!(
+            flags.switcher,
+            wanted && (in_fullscreen || !fullscreen),
+            "{why}"
+        );
+        assert_eq!(flags.launcher, on && !fullscreen && !sticky, "{why}");
+        assert_eq!(
+            flags.switcher || flags.launcher,
+            hook_wanted(&s, &l),
+            "{why}"
+        );
+    }
+    // Over a game with `in_fullscreen`: the switcher's machine runs, the launcher's does not.
+    let flags = active_flags(&gate(true, true, true), &launcher(true, true, false));
+    assert_eq!(
+        flags,
+        Active {
+            switcher: true,
+            launcher: false
+        }
+    );
+}
+
+#[test]
+fn in_fullscreen_keeps_the_hook_for_the_switcher_never_the_launcher() {
+    // A game in front, `switcher.in_fullscreen` on, both features on: the hook stays, the Win machine is inactive.
+    let s = gate(true, true, true);
+    let l = launcher(true, true, false);
+    assert!(hook_wanted(&s, &l));
+    assert!(s.hook() && !l.active());
+    // The same with the switcher off: nothing holds the hook.
+    let s = gate(false, true, true);
+    assert!(!hook_wanted(&s, &l));
+    assert!(
+        thread_wanted(&s, &l),
+        "the thread stays parked, ready for the game to end"
+    );
+}
+
+#[test]
+fn the_launcher_alone_holds_the_hook_and_gives_it_up_over_a_game() {
+    let none = gate(false, false, false);
+    assert!(hook_wanted(&none, &launcher(true, false, false)));
+    assert!(!hook_wanted(&none, &launcher(true, true, false)));
+    assert!(
+        !hook_wanted(&none, &launcher(true, false, true)),
+        "sticky keys: Windows' Start"
+    );
+    assert!(!hook_wanted(&none, &launcher(false, false, false)));
+}

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 
+mod launcher;
 mod media;
 mod sheet;
 

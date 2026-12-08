@@ -80,6 +80,23 @@ fn a_popup_takes_the_dock_of_the_monitor_its_anchor_is_on() {
 }
 
 #[test]
+fn the_loop_translates_messages_only_for_the_text_popup_window() {
+    use super::run::translates;
+    // No popup is open in a test: no window asks for text, so no message of any window is translated (the bars, the
+    // menus, the app window and a null handle keep hearing keys as before).
+    assert!(!translates(0));
+    assert!(!translates(0x1234));
+    assert!(!translates(isize::MAX));
+    // The input window of a popup that asks for text (the launcher's field): its messages, and nobody else's.
+    crate::popup::text::set_wanting(0x1234, true);
+    assert!(translates(0x1234));
+    assert!(!translates(0x1235), "another window");
+    assert!(!translates(0), "a null handle");
+    crate::popup::text::set_wanting(0x1234, false);
+    assert!(!translates(0x1234), "the popup stopped asking");
+}
+
+#[test]
 fn animations_need_windows_and_the_key_and_windows_off_always_wins() {
     use super::layout::motion_on;
     let motion = |animations| dbb_config::Motion {

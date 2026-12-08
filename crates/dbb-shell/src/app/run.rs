@@ -9,7 +9,8 @@ use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage,
-    RegisterWindowMessageW, SetTimer, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_QUIT,
+    RegisterWindowMessageW, SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
+    QS_ALLINPUT, WM_QUIT,
 };
 
 use crate::appbar::RelayoutBackoff;
@@ -32,6 +33,11 @@ use super::{
 
 impl App {
     pub(super) fn quit(&mut self, how: Quit) {
+        // First: the panel closes and the keyboard hook gives the keys back, before the guard is told to restore the
+        // taskbar (`Quit::All`) or this process is gone. The flag stops a launcher message that is still queued from
+        // opening the panel again.
+        self.quitting = true;
+        self.release_keyboard();
         match how {
             Quit::All => {
                 if let Some(g) = &self.guard {
@@ -48,9 +54,11 @@ impl App {
 
     /// Everything that must end before the process does: watchers, bars (each takes its reservation back), windows.
     fn shutdown(&mut self) {
-        // First: the popups' windows (pinned ones too) must go while the thread's state is alive, not in its destructor.
+        // First: the launcher's panel (what it left runs) and the keyboard hook (`quit` did it already; a second call changes
+        // nothing), then the popups' windows (pinned ones too), which must go while the thread's state is alive, not in
+        // its destructor.
+        self.release_keyboard();
         crate::popup::dismiss_all();
-        self.switch.stop();
         self.watchers.stop();
         self.follow = Follow::default();
         self.apps = None;
@@ -111,6 +119,11 @@ fn wait_set() -> Vec<(Wake, HANDLE)> {
     })
 }
 
+/// Whether the loop calls `TranslateMessage` for a message of `window`: only the input window of the open text popup.
+pub(super) fn translates(window: isize) -> bool {
+    crate::popup::wants_text(window)
+}
+
 /// Drains the queue. `true` once `WM_QUIT` was taken.
 fn pump() -> bool {
     let mut msg = MSG::default();
@@ -119,6 +132,11 @@ fn pump() -> bool {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             if msg.message == WM_QUIT {
                 return true;
+            }
+            // `WM_CHAR` and the IME only for the input window of an open popup that asks for text (the launcher's field);
+            // every other window, the bars and the menus, hears the keys as before.
+            if translates(msg.hwnd.0 as isize) {
+                let _ = TranslateMessage(&msg);
             }
             DispatchMessageW(&msg);
         }
@@ -223,6 +241,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_tray();
         a.sync_media();
         a.sync_switcher();
+        a.sync_launcher();
         a.sync_admin();
         a.start_admin_update();
     });
@@ -310,11 +329,15 @@ fn new_app(
 ) -> App {
     let mut dock_ui = DockUi::new(hwnd.0 as isize);
     dock_ui.set_dev_label(dev.show_label);
+    let settings = crate::trace::timed("settings load", settings_watch::load_initial);
     App {
+        launcher: crate::launcher::Launcher::new(&settings, hwnd.0 as isize),
+        launcher_monitor: None,
+        quitting: false,
         hwnd,
         host,
         guard,
-        settings: crate::trace::timed("settings load", settings_watch::load_initial),
+        settings,
         watch: SettingsWatch::new(),
         glass_env: render::Env::read(system.as_ref().map(SystemWatch::snapshot), None),
         energy_saver: None,

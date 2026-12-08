@@ -8,6 +8,8 @@
 //! Also under `DBB_TRACE`: the steps of the start-up with their times ([`mark`], [`timed`]) and the memory breakdown of
 //! `memtrace` (docs/qa/memory-startup.md).
 
+pub mod launcher;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};

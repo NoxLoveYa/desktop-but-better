@@ -43,6 +43,15 @@ fn render_one(name: &str, px: u32) -> windows::core::Result<IconImage> {
 }
 
 fn read_bitmap(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> windows::core::Result<IconImage> {
+    let (w, h, mut rgba) = read_bgra(hbm)?;
+    bgra_to_premultiplied_rgba(&mut rgba);
+    Ok(IconImage { w, h, rgba })
+}
+
+/// The width, the height and the 32 bit BGRA pixels (top-down, as the bitmap holds them) of `hbm`.
+pub(super) fn read_bgra(
+    hbm: windows::Win32::Graphics::Gdi::HBITMAP,
+) -> windows::core::Result<(u32, u32, Vec<u8>)> {
     let mut bm = BITMAP::default();
     // SAFETY: `bm` is a BITMAP of the size passed.
     let got = unsafe {
@@ -87,6 +96,5 @@ fn read_bitmap(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> windows::core::Re
     if lines == 0 {
         return Err(E_FAIL.into());
     }
-    bgra_to_premultiplied_rgba(&mut rgba);
-    Ok(IconImage { w, h, rgba })
+    Ok((w, h, rgba))
 }
