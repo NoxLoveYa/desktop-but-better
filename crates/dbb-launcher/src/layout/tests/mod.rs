@@ -226,6 +226,104 @@ fn window_is_the_max_glass_plus_the_film() {
     );
 }
 
+/// Views that differ as much as the panel's states do.
+fn varied_views() -> [View; 4] {
+    [
+        View::default(),
+        query_view(60),
+        empty_view(18, 6),
+        menu_view(7),
+    ]
+}
+
+#[test]
+fn the_window_is_cut_to_a_small_work_area_without_moving_the_glass() {
+    // 1366 x 768 at 125 %: a 728 px work area; the film would end below it.
+    let work = RectI::new(0, 0, 1366, 728);
+    let g = layout(&query_view(40), work, 120);
+    let (glass, film) = (g.max_glass(), s(FILM, 120));
+    assert_eq!(
+        g.window().bottom,
+        work.bottom,
+        "the film shrinks at the bottom"
+    );
+    assert!(glass.bottom + film > work.bottom, "the film was cut");
+    assert_eq!(
+        g.window().top,
+        glass.top - film,
+        "the free sides keep their film"
+    );
+    assert_eq!(
+        (g.window().left, g.window().right),
+        (glass.left - film, glass.right + film)
+    );
+    assert_eq!(glass.top, 131, "the glass keeps its 18 % top");
+    assert_eq!(glass.height(), 546, "and its 75 % height");
+    assert_eq!(glass.width(), s(GLASS_W, 120));
+    for v in varied_views() {
+        let other = layout(&v, work, 120);
+        assert_eq!(other.window(), g.window(), "one window for every view");
+        assert_eq!(other.max_glass(), glass);
+    }
+}
+
+#[test]
+fn the_window_is_cut_to_a_narrow_work_area_at_200_percent() {
+    let work = RectI::new(0, 0, 1366, 700);
+    let g = layout(&query_view(3), work, 192);
+    let glass = g.max_glass();
+    assert_eq!(
+        (glass.left, glass.right),
+        (55, 1311),
+        "92 % of 1366, centred"
+    );
+    assert_eq!(
+        g.window(),
+        RectI::new(0, 126 - 88, 1366, 700),
+        "film cut left, right and bottom"
+    );
+    for v in varied_views() {
+        assert_eq!(layout(&v, work, 192).window(), g.window());
+    }
+    let off = RectI::new(100, 50, 1466, 750);
+    let g = layout(&query_view(3), off, 192);
+    assert_eq!((g.window().left, g.window().right), (100, 1466));
+    assert_eq!(g.window().bottom, 750);
+    assert!(g.window().top >= off.top);
+}
+
+#[test]
+fn the_window_holds_the_glass_and_stays_in_the_work_area_for_every_size() {
+    for (w, h, dpi) in [
+        (1366, 728, 120),
+        (1366, 700, 192),
+        (800, 500, 96),
+        (1920, 1040, 96),
+        (3840, 2120, 144),
+    ] {
+        let work = RectI::new(0, 0, w, h);
+        let g = layout(&query_view(40), work, dpi);
+        let win = g.window();
+        assert!(
+            win.left >= work.left && win.top >= work.top,
+            "{w}x{h}@{dpi}"
+        );
+        assert!(
+            win.right <= work.right && win.bottom <= work.bottom,
+            "{w}x{h}@{dpi}"
+        );
+        let glass = g.max_glass();
+        assert!(
+            win.left <= glass.left && win.top <= glass.top,
+            "{w}x{h}@{dpi}"
+        );
+        assert!(
+            win.right >= glass.right && win.bottom >= glass.bottom,
+            "{w}x{h}@{dpi}"
+        );
+    }
+}
+
 #[test]
 fn glass_height_follows_the_content_and_stops_at_the_maximum() {
     let mut last = 0;
@@ -312,17 +410,15 @@ fn a_section_header_comes_with_the_first_row_of_its_section() {
     let (_, apps) = g.headers()[0];
     assert_eq!(apps.bottom, g.row_rect(1).unwrap().top);
     assert_eq!(apps.height(), 24);
-    // Scrolled to the second apps row: its section header is gone, the Settings one stays.
-    let rows = vec![
-        row(Section::Apps),
-        row(Section::Apps),
-        row(Section::Settings),
-    ];
+    // Scrolled into the apps (a long list; 19 is clamped to the last full page): the Apps header is gone, the
+    // Settings one stays.
+    let mut rows = vec![row(Section::Apps); 20];
+    rows.extend(vec![row(Section::Settings); 4]);
     let g = layout(
         &View {
             query: "q".into(),
             rows,
-            first_row: 1,
+            first_row: 19,
             ..View::default()
         },
         WORK,

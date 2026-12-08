@@ -1,6 +1,8 @@
 use super::*;
 use crate::view::Section;
 
+mod arming;
+
 fn power_of(key: &str) -> Option<Power> {
     Some(match key {
         "act:lock" => Power::Lock,
@@ -158,7 +160,7 @@ fn grid_left_and_right_walk_the_tiles_and_clamp() {
     let rows = recent(1);
     let mut n = nav(&rows, 8, true);
     n.select(Focus::Tile(5));
-    assert!(n.in_grid());
+    assert!(n.arrows_move_selection());
     assert_eq!(
         n.step(Move::Right, &rows, 8, 8),
         Focus::Tile(6),
@@ -177,7 +179,7 @@ fn left_and_right_leave_rows_and_the_field_alone() {
     let mut n = nav(&rows, 0, false);
     assert_eq!(n.step(Move::Left, &rows, 0, 8), Focus::Row(0));
     assert_eq!(n.step(Move::Right, &rows, 0, 8), Focus::Row(0));
-    assert!(!n.in_grid());
+    assert!(!n.arrows_move_selection());
     let mut n = nav(&[], 0, true);
     assert_eq!(n.step(Move::Right, &[], 0, 8), FIELD);
 }
@@ -201,8 +203,9 @@ fn page_moves_by_the_visible_rows_and_clamps() {
 
 #[test]
 fn home_and_end_go_to_the_first_and_last_item_of_the_area() {
-    let rows: Vec<Row> = (0..5).map(app).collect();
-    let mut n = nav(&rows, 0, false);
+    let rows = recent(5);
+    let mut n = nav(&rows, 0, true);
+    n.select(Focus::Row(2));
     assert_eq!(n.step(Move::End, &rows, 0, 8), Focus::Row(4));
     assert_eq!(n.step(Move::Home, &rows, 0, 8), Focus::Row(0));
     let rows = recent(1);
@@ -210,6 +213,99 @@ fn home_and_end_go_to_the_first_and_last_item_of_the_area() {
     n.select(Focus::Tile(3));
     assert_eq!(n.step(Move::End, &rows, 9, 8), Focus::Tile(8));
     assert_eq!(n.step(Move::Home, &rows, 9, 8), Focus::Tile(0));
+}
+
+#[test]
+fn home_and_end_in_a_query_leave_the_selected_row_to_the_caret() {
+    let rows = query_rows();
+    let mut n = nav(&rows, 0, false);
+    n.select(Focus::Row(2));
+    assert_eq!(n.step(Move::Home, &rows, 0, 8), Focus::Row(2));
+    assert_eq!(n.step(Move::End, &rows, 0, 8), Focus::Row(2));
+    assert_eq!(n.focus(), Some(Focus::Row(2)));
+    n.select(FIELD);
+    assert_eq!(n.step(Move::End, &rows, 0, 8), FIELD);
+}
+
+#[test]
+fn at_most_18_tiles_count() {
+    let rows = recent(1);
+    let mut n = nav(&rows, 30, true);
+    n.select(Focus::Tile(3));
+    assert_eq!(n.step(Move::End, &rows, 30, 8), Focus::Tile(17));
+    assert_eq!(n.step(Move::Right, &rows, 30, 8), Focus::Tile(17));
+    n.select(Focus::Tile(11));
+    assert_eq!(n.step(Move::Down, &rows, 30, 8), Focus::Tile(17));
+    assert_eq!(n.step(Move::Down, &rows, 30, 8), Focus::Row(0));
+    assert_eq!(n.step(Move::Up, &rows, 30, 8), Focus::Tile(17));
+    n.select(Focus::Tile(25));
+    assert_eq!(
+        n.step(Move::Left, &rows, 30, 8),
+        Focus::Tile(16),
+        "a stale tile is clamped"
+    );
+}
+
+#[test]
+fn the_arrows_move_the_selection_only_on_tiles_and_footer_items() {
+    let rows = query_rows();
+    let mut n = nav(&rows, 4, false);
+    assert!(!n.arrows_move_selection(), "a row: the caret moves");
+    n.select(FIELD);
+    assert!(!n.arrows_move_selection());
+    n.select(Focus::Tile(0));
+    assert!(n.arrows_move_selection());
+    n.select(Focus::Footer(FooterItem::Account));
+    assert!(
+        n.arrows_move_selection(),
+        "the footer items walk with Left and Right"
+    );
+    assert!(
+        !Nav::new(power_of).arrows_move_selection(),
+        "nothing selected yet"
+    );
+}
+
+#[test]
+fn rows_changed_keeps_the_selected_row_by_key() {
+    let mut rows = vec![app(1), app(2), app(3)];
+    let mut n = nav(&rows, 0, false);
+    n.select(Focus::Row(1));
+    rows.insert(0, app(9));
+    rows.insert(0, app(8));
+    n.rows_changed(&rows, 0);
+    assert_eq!(n.focus(), Some(Focus::Row(3)), "still app:2");
+    rows.retain(|r| r.key != "app:8");
+    n.rows_changed(&rows, 0);
+    assert_eq!(n.focus(), Some(Focus::Row(2)));
+}
+
+#[test]
+fn rows_changed_clamps_when_the_selected_row_is_gone() {
+    let mut rows = vec![app(1), app(2), app(3)];
+    let mut n = nav(&rows, 0, false);
+    n.select(Focus::Row(2));
+    rows.truncate(2);
+    n.rows_changed(&rows, 0);
+    assert_eq!(n.focus(), Some(Focus::Row(1)));
+    n.rows_changed(&[], 0);
+    assert_eq!(n.focus(), Some(FIELD));
+}
+
+#[test]
+fn rows_changed_leaves_the_field_the_footer_and_tiles_in_place() {
+    let rows = recent(2);
+    let mut n = nav(&rows, 4, true);
+    n.rows_changed(&recent(5), 4);
+    assert_eq!(n.focus(), Some(FIELD), "no jump to a row");
+    n.select(Focus::Tile(3));
+    n.rows_changed(&rows, 2);
+    assert_eq!(n.focus(), Some(Focus::Tile(1)), "tiles are clamped");
+    n.rows_changed(&rows, 0);
+    assert_eq!(n.focus(), Some(FIELD));
+    n.select(Focus::Footer(FooterItem::Power));
+    n.rows_changed(&[], 0);
+    assert_eq!(n.focus(), Some(Focus::Footer(FooterItem::Power)));
 }
 
 #[test]
@@ -356,124 +452,4 @@ fn enter_on_a_stale_row_does_nothing() {
     let mut n = nav(&query_rows(), 0, false);
     n.select(Focus::Row(9));
     assert_eq!(n.enter(&query_rows(), 0), EnterResult::Nothing);
-}
-
-#[test]
-fn sign_out_restart_shut_down_and_both_update_rows_arm_first() {
-    for key in [
-        "act:signout",
-        "act:restart",
-        "act:shutdown",
-        "act:update-restart",
-        "act:update-shutdown",
-    ] {
-        let rows = vec![act(key)];
-        let mut n = nav(&rows, 0, false);
-        assert_eq!(n.enter(&rows, 1_000), EnterResult::Armed, "{key}");
-        assert_eq!(n.armed_row(), Some(0), "{key}");
-        assert_eq!(n.enter(&rows, 1_500), EnterResult::Act, "{key}");
-        assert_eq!(n.armed_row(), None, "{key}");
-        assert_eq!(
-            n.enter(&rows, 2_000),
-            EnterResult::Armed,
-            "{key}: arms again after acting"
-        );
-    }
-}
-
-#[test]
-fn lock_and_sleep_never_arm() {
-    for key in ["act:lock", "act:sleep"] {
-        let rows = vec![act(key)];
-        let mut n = nav(&rows, 0, false);
-        assert_eq!(n.enter(&rows, 0), EnterResult::Act, "{key}");
-        assert_eq!(n.armed_row(), None, "{key}");
-    }
-}
-
-#[test]
-fn only_action_rows_arm() {
-    let rows = vec![row(Section::Apps, Kind::App, "act:restart")];
-    let mut n = nav(&rows, 0, false);
-    assert_eq!(n.enter(&rows, 0), EnterResult::Act);
-}
-
-#[test]
-fn any_other_key_disarms() {
-    let rows = vec![act("act:shutdown"), app(1)];
-    let mut n = nav(&rows, 0, false);
-    n.enter(&rows, 0);
-    assert!(n.disarm());
-    assert!(!n.disarm(), "already disarmed");
-    assert_eq!(
-        n.enter(&rows, 10),
-        EnterResult::Armed,
-        "a fresh first Enter"
-    );
-}
-
-#[test]
-fn moving_the_selection_disarms_and_staying_does_not() {
-    let rows = vec![act("act:shutdown"), app(1)];
-    let mut n = nav(&rows, 0, false);
-    n.enter(&rows, 0);
-    assert_eq!(n.step(Move::Up, &rows, 0, 8), Focus::Row(0), "no move");
-    assert_eq!(n.armed_row(), Some(0));
-    n.step(Move::Down, &rows, 0, 8);
-    assert_eq!(n.armed_row(), None);
-    n.step(Move::Up, &rows, 0, 8);
-    assert_eq!(n.enter(&rows, 0), EnterResult::Armed);
-    n.select(Focus::Row(0));
-    assert_eq!(n.armed_row(), Some(0), "selecting the same row keeps it");
-    n.select(Focus::Row(1));
-    assert_eq!(n.armed_row(), None);
-}
-
-#[test]
-fn the_arming_ends_after_three_seconds() {
-    let rows = vec![act("act:restart")];
-    let mut n = nav(&rows, 0, false);
-    n.enter(&rows, 5_000);
-    assert!(!n.tick(7_999));
-    assert_eq!(n.armed_row(), Some(0));
-    assert!(n.tick(8_000));
-    assert_eq!(n.armed_row(), None);
-    assert!(!n.tick(9_000), "nothing left to end");
-}
-
-#[test]
-fn a_late_second_enter_arms_again_instead_of_acting() {
-    let rows = vec![act("act:restart")];
-    let mut n = nav(&rows, 0, false);
-    n.enter(&rows, 0);
-    assert_eq!(n.enter(&rows, 3_000), EnterResult::Armed);
-    assert_eq!(n.enter(&rows, 3_100), EnterResult::Act);
-}
-
-#[test]
-fn reset_ends_the_arming() {
-    let rows = vec![act("act:restart")];
-    let mut n = nav(&rows, 0, false);
-    n.enter(&rows, 0);
-    n.reset(&rows, 0, false);
-    assert_eq!(n.armed_row(), None);
-    assert_eq!(n.enter(&rows, 1), EnterResult::Armed);
-}
-
-#[test]
-fn esc_clears_a_query_first_and_closes_second() {
-    let rows = vec![act("act:restart")];
-    let mut n = nav(&rows, 0, false);
-    assert_eq!(n.esc(false), EscResult::ClearQuery);
-    n.reset(&[], 0, true);
-    assert_eq!(n.esc(true), EscResult::Close);
-}
-
-#[test]
-fn esc_ends_the_arming() {
-    let rows = vec![act("act:restart")];
-    let mut n = nav(&rows, 0, false);
-    n.enter(&rows, 0);
-    assert_eq!(n.esc(false), EscResult::ClearQuery);
-    assert_eq!(n.armed_row(), None);
 }

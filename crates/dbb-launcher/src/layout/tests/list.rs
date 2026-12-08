@@ -173,6 +173,109 @@ fn caret_rect_follows_the_text_width() {
 }
 
 #[test]
+fn the_caret_stays_inside_the_field_for_a_long_query() {
+    for dpi in [96, 192] {
+        let g = layout(&query_view(1), work_for(dpi), dpi);
+        let far = g.caret_rect(100_000);
+        assert_eq!(far.right, g.field().right, "dpi {dpi}");
+        assert_eq!(far.width(), s(CARET_W, dpi));
+        assert_eq!(g.caret_rect(i32::MAX / 2).left, far.left);
+        let edge = g.field().right - s(TEXT_INSET, dpi) - g.field().left;
+        assert!(
+            g.caret_rect(edge - 100).right < g.field().right,
+            "a caret that fits is not moved"
+        );
+    }
+}
+
+#[test]
+fn max_first_row_is_where_the_last_row_meets_the_bottom() {
+    let v = query_view(40);
+    // 41 rows (top hit and 40). List area 476: the last 11 rows are 440, a 12th would make 480.
+    assert_eq!(max_first_row(&v, WORK, 96), 30);
+    let g = layout(
+        &View {
+            first_row: 30,
+            ..v.clone()
+        },
+        WORK,
+        96,
+    );
+    assert!(g
+        .row_rect(40)
+        .is_some_and(|r| r.bottom <= g.footer_rect(FooterItem::Account).top));
+    assert_eq!(
+        max_first_row(&query_view(3), WORK, 96),
+        0,
+        "a list that fits never scrolls"
+    );
+    assert_eq!(max_first_row(&View::default(), WORK, 96), 0);
+    assert_eq!(max_first_row(&menu_view(7), WORK, 96), 0);
+}
+
+#[test]
+fn a_first_row_past_the_end_is_clamped_to_the_last_full_page() {
+    let v = query_view(40);
+    let max = max_first_row(&v, WORK, 96);
+    let g = layout(
+        &View {
+            first_row: 1_000,
+            ..v.clone()
+        },
+        WORK,
+        96,
+    );
+    assert_eq!(
+        g,
+        layout(
+            &View {
+                first_row: max,
+                ..v.clone()
+            },
+            WORK,
+            96
+        )
+    );
+    assert!(g.row_rect(40).is_some(), "the last row is on screen");
+    assert!(g.rows_visible() >= 11, "no blank space below the last row");
+    // A list that shrank under a scrolled view (the query got narrower).
+    let shrunk = View {
+        first_row: 30,
+        ..query_view(5)
+    };
+    let g = layout(&shrunk, WORK, 96);
+    assert!(g.row_rect(0).is_some(), "everything fits again");
+    assert_eq!(g.rows_visible(), 6);
+    // The trailing hint counts: it must fit too.
+    let v = View {
+        hint: Some(Hint::LoadingApps),
+        first_row: 99,
+        ..query_view(40)
+    };
+    let g = layout(&v, WORK, 96);
+    assert!(g.hint_rect().is_some() && g.row_rect(40).is_some());
+}
+
+#[test]
+fn scroll_to_never_goes_past_the_last_full_page() {
+    let v = View {
+        first_row: 1_000,
+        ..query_view(40)
+    };
+    assert_eq!(scroll_to(&v, WORK, 96, 40), 30);
+    assert_eq!(
+        scroll_to(&v, WORK, 96, 100),
+        30,
+        "no such row: the clamped scroll"
+    );
+    let v = View {
+        first_row: 5,
+        ..query_view(3)
+    };
+    assert_eq!(scroll_to(&v, WORK, 96, 2), 0);
+}
+
+#[test]
 fn scroll_to_moves_the_least_that_shows_the_row() {
     let v = query_view(40);
     assert_eq!(scroll_to(&v, WORK, 96, 3), 0, "already visible");

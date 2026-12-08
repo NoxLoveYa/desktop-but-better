@@ -9,7 +9,7 @@
 //! line. Rows scroll by whole rows from `View::first_row`; the grid and the first section header belong to row 0 and
 //! scroll away with it. An open menu level replaces the list area.
 
-use crate::nav::GRID_COLUMNS;
+use crate::nav::{FOOTER, GRID_COLUMNS, GRID_MAX};
 use crate::view::{Focus, FooterItem, Hint, Row, Section, View};
 
 /// Glass width, design px.
@@ -34,8 +34,6 @@ pub const FOOTER_H: i32 = 48;
 pub const TILE_W: i32 = 100;
 /// Pinned tile size, design px.
 pub const TILE_H: i32 = 88;
-/// Tiles shown at most (6 columns by 3 rows).
-pub const GRID_MAX: usize = 18;
 /// Footer button plate, design px.
 pub const PLATE: i32 = 32;
 /// Transparent margin of the window around the glass on each side, design px (about 768 px wide with the glass).
@@ -52,11 +50,6 @@ const WIDTH_CLAMP: (i32, i32) = (92, 100);
 const HEIGHT_CLAMP: (i32, i32) = (75, 100);
 const BOTTOM_MARGIN: i32 = 12;
 const FOOTER_GAP: i32 = 4;
-const FOOTER: [FooterItem; 3] = [
-    FooterItem::Account,
-    FooterItem::WindowsStart,
-    FooterItem::Power,
-];
 
 /// An integer rectangle; `right` and `bottom` are exclusive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,12 +141,20 @@ pub fn layout(view: &View, work: RectI, dpi: u32) -> Geometry {
     place(&input(view, view.first_row), work, dpi)
 }
 
+/// The largest useful `first_row`: the first row from which everything after it (rows and the trailing hint) fits, so
+/// scrolling never leaves blank space below the last row. 0 when the whole list fits. [`layout`] clamps to it.
+pub fn max_first_row(view: &View, work: RectI, dpi: u32) -> usize {
+    let items = items(&input(view, 0), dpi);
+    last_first(&items, view.rows.len(), list_avail(work, dpi))
+}
+
 /// The `first_row` that shows `row` whole with the least scrolling from `view.first_row`.
 pub fn scroll_to(view: &View, work: RectI, dpi: u32, row: usize) -> usize {
+    let max = max_first_row(view, work, dpi);
     if row >= view.rows.len() {
-        return view.first_row.min(view.rows.len().saturating_sub(1));
+        return view.first_row.min(max);
     }
-    let mut first = view.first_row.min(row);
+    let mut first = view.first_row.min(max).min(row);
     while first < row
         && !place(&input(view, first), work, dpi)
             .rows
@@ -191,15 +192,57 @@ fn max_glass_rect(work: RectI, dpi: u32) -> RectI {
     RectI::new(left, top, left + width, top + height)
 }
 
+/// The window: the maximum glass plus the film, cut to the work area. The film is only a margin, so it shrinks on a
+/// clamped side and the glass never moves. Built from the work area and DPI alone, like the maximum glass.
+fn window_rect(max_glass: RectI, work: RectI, dpi: u32) -> RectI {
+    let film = max_glass.inflate(scale(FILM, dpi));
+    RectI::new(
+        film.left.max(work.left),
+        film.top.max(work.top),
+        film.right.min(work.right),
+        film.bottom.min(work.bottom),
+    )
+}
+
+/// What the glass spends on everything but the list: its padding, the field and the footer.
+fn chrome(dpi: u32) -> i32 {
+    2 * scale(PAD, dpi) + scale(FIELD_H, dpi) + scale(FOOTER_H, dpi)
+}
+
+/// The tallest the list area can be.
+fn list_avail(work: RectI, dpi: u32) -> i32 {
+    (max_glass_rect(work, dpi).height() - chrome(dpi)).max(0)
+}
+
+/// The first row from which every block after it fits `list_height` (see [`max_first_row`]).
+fn last_first(items: &[Item], rows: usize, list_height: i32) -> usize {
+    let mut best = rows.saturating_sub(1);
+    let (mut used, mut i) = (0, items.len());
+    while i > 0 {
+        let owner = items[i - 1].owner;
+        let mut group = 0;
+        while i > 0 && items[i - 1].owner == owner {
+            i -= 1;
+            group += items[i].height;
+        }
+        if used + group > list_height {
+            break;
+        }
+        used += group;
+        best = owner;
+    }
+    best.min(rows.saturating_sub(1))
+}
+
 fn place(inp: &Input, work: RectI, dpi: u32) -> Geometry {
     let s = |design: i32| scale(design, dpi);
     let max_glass = max_glass_rect(work, dpi);
     let items = items(inp, dpi);
-    let chrome = 2 * s(PAD) + s(FIELD_H) + s(FOOTER_H);
-    let avail = (max_glass.height() - chrome).max(0);
+    let chrome = chrome(dpi);
+    let avail = list_avail(work, dpi);
     let total: i32 = items.iter().map(|i| i.height).sum();
     let glass = RectI {
-        bottom: max_glass.top + chrome + total.min(avail),
+        bottom: (max_glass.top + chrome + total.min(avail)).min(max_glass.bottom),
         ..max_glass
     };
     let inner = RectI::new(
@@ -218,7 +261,7 @@ fn place(inp: &Input, work: RectI, dpi: u32) -> Geometry {
     };
     let mut g = Geometry {
         dpi,
-        window: max_glass.inflate(s(FILM)),
+        window: window_rect(max_glass, work, dpi),
         glass,
         max_glass,
         field,
@@ -330,7 +373,9 @@ fn has_header(section: Section) -> bool {
 impl Geometry {
     /// Places the blocks that start at `inp.first_row` and fit whole into `list`.
     fn fill_list(&mut self, inp: &Input, items: &[Item], list: RectI) {
-        let first = inp.first_row.min(inp.rows.len().saturating_sub(1));
+        let first = inp
+            .first_row
+            .min(last_first(items, inp.rows.len(), list.height().max(0)));
         let mut y = list.top;
         for item in items.iter().filter(|i| i.owner >= first) {
             if y + item.height > list.bottom {
@@ -359,7 +404,8 @@ impl Geometry {
         }
     }
 
-    /// The window to create: the maximum glass plus the film. Identical for every view of one work area and DPI.
+    /// The window to create: the maximum glass plus the film, cut to the work area. Identical for every view of one
+    /// work area and DPI.
     pub fn window(&self) -> RectI {
         self.window
     }
@@ -389,12 +435,14 @@ impl Geometry {
         self.field.left + scale(TEXT_INSET, self.dpi)
     }
 
-    /// The caret for a text `caret_x` px wide before it (`text::measure` of the text up to the caret).
+    /// The caret for a text `caret_x` px wide before it (`text::measure` of the text up to the caret). It never goes
+    /// right of the field; scrolling a long text sideways is the panel's job (L15, §8.4).
     pub fn caret_rect(&self, caret_x: i32) -> RectI {
         let height = scale(CARET_H, self.dpi);
-        let x = self.text_left() + caret_x.max(0);
+        let width = scale(CARET_W, self.dpi).max(1);
+        let x = (self.text_left() + caret_x.max(0)).min(self.field.right - width);
         let top = self.field.top + (self.field.height() - height) / 2;
-        RectI::new(x, top, x + scale(CARET_W, self.dpi).max(1), top + height)
+        RectI::new(x, top, x + width, top + height)
     }
 
     /// A visible row's rectangle, `None` when it is scrolled out or a menu covers the list.

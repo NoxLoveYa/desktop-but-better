@@ -239,6 +239,44 @@ fn paste_is_cut_at_256_chars() {
 }
 
 #[test]
+fn the_field_never_holds_more_than_256_chars_in_total() {
+    let mut f = field(&"a".repeat(250));
+    f.paste(&"é".repeat(20));
+    assert_eq!(f.text().chars().count(), TEXT_MAX_CHARS);
+    assert!(
+        f.text().ends_with("aéééééé"),
+        "the paste is cut, not the old text"
+    );
+    assert_eq!(f.caret(), TEXT_MAX_CHARS);
+    f.insert("zz");
+    assert_eq!(
+        f.text().chars().count(),
+        TEXT_MAX_CHARS,
+        "typing at the cap adds nothing"
+    );
+
+    let mut f = field(&"😀".repeat(255));
+    f.insert("😀😀");
+    assert_eq!(f.text().chars().count(), TEXT_MAX_CHARS);
+    assert_eq!(f.caret(), TEXT_MAX_CHARS * 2, "pairs stay whole");
+
+    // A selection makes room for as many characters as it holds.
+    let mut f = field(&"a".repeat(256));
+    f.key(EditKey::Home { extend: false });
+    f.key(EditKey::Right {
+        word: false,
+        extend: true,
+    });
+    f.key(EditKey::Right {
+        word: false,
+        extend: true,
+    });
+    f.insert("xyz");
+    assert_eq!(f.text().chars().count(), TEXT_MAX_CHARS);
+    assert!(f.text().starts_with("xy"));
+}
+
+#[test]
 fn paste_replaces_the_selection() {
     let mut f = field("abc");
     f.select_all();

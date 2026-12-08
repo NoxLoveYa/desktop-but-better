@@ -9,10 +9,13 @@ use crate::view::{Focus, FooterItem, Row};
 
 /// Columns of the pinned grid (§6).
 pub const GRID_COLUMNS: usize = 6;
+/// Tiles shown at most (6 columns by 3 rows); the layout and the selection both stop here.
+pub const GRID_MAX: usize = 18;
 /// How long an armed row waits for its second Enter, in milliseconds (§7).
 pub const ARM_MS: u64 = 3_000;
 
-const FOOTER: [FooterItem; 3] = [
+/// The footer items in their Tab and Left/Right order.
+pub(crate) const FOOTER: [FooterItem; 3] = [
     FooterItem::Account,
     FooterItem::WindowsStart,
     FooterItem::Power,
@@ -54,9 +57,10 @@ pub enum EscResult {
     Close,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// The armed row is kept by its key, never by its index: rows may arrive above it while it waits (§8.5).
+#[derive(Clone, Debug)]
 struct Armed {
-    row: usize,
+    key: String,
     until: u64,
 }
 
@@ -68,6 +72,8 @@ pub struct Nav {
     focus: Option<Focus>,
     query_empty: bool,
     armed: Option<Armed>,
+    /// The keys of the rows the selection index points into (the last rows passed to `reset` or `rows_changed`).
+    keys: Vec<String>,
 }
 
 impl Nav {
@@ -78,6 +84,7 @@ impl Nav {
             focus: None,
             query_empty: true,
             armed: None,
+            keys: Vec::new(),
         }
     }
 
@@ -86,6 +93,7 @@ impl Nav {
     pub fn reset(&mut self, rows: &[Row], _tiles: usize, query_empty: bool) {
         self.query_empty = query_empty;
         self.armed = None;
+        self.keys = row_keys(rows);
         self.focus = Some(if !query_empty && !rows.is_empty() {
             Focus::Row(0)
         } else {
@@ -98,17 +106,46 @@ impl Nav {
         self.focus
     }
 
-    /// The row waiting for its second Enter, for `Row::armed`.
-    pub fn armed_row(&self) -> Option<usize> {
-        self.armed.map(|a| a.row)
+    /// Rows or tiles arrived, left or reordered while the query stayed: the selection stays on the same row (found by
+    /// its key; the nearest index when the key is gone, the field when no row is left) and does not jump to the top
+    /// hit. The arming ends only when its row is gone.
+    pub fn rows_changed(&mut self, rows: &[Row], tiles: usize) {
+        let tiles = if self.query_empty {
+            tiles.min(GRID_MAX)
+        } else {
+            0
+        };
+        self.focus = self.focus.map(|f| match f {
+            Focus::Row(i) => {
+                let key = self.keys.get(i);
+                let found = key.and_then(|k| rows.iter().position(|r| r.key == *k));
+                normalize(Focus::Row(found.unwrap_or(i)), rows.len(), tiles)
+            }
+            other => normalize(other, rows.len(), tiles),
+        });
+        if let Some(a) = &self.armed {
+            if !rows.iter().any(|r| r.key == a.key) {
+                self.armed = None;
+            }
+        }
+        self.keys = row_keys(rows);
     }
 
-    /// Whether the selection is in the pinned grid (Left and Right then move tiles, not the caret).
-    pub fn in_grid(&self) -> bool {
-        matches!(self.focus, Some(Focus::Tile(_)))
+    /// The index in `rows` of the row waiting for its second Enter, for `Row::armed`.
+    pub fn armed_row(&self, rows: &[Row]) -> Option<usize> {
+        let armed = self.armed.as_ref()?;
+        rows.iter().position(|r| r.key == armed.key)
     }
 
-    /// Puts the selection on `f` (hover, click). Ends the arming when the selection moves.
+    /// Whether Left and Right move the selection (tiles and footer items) instead of the caret. The caller sends
+    /// them to the field's caret when this is `false`. Home and End in a query belong to the caret as well: a
+    /// selected row stays put ([`Nav::step`]).
+    pub fn arrows_move_selection(&self) -> bool {
+        matches!(self.focus, Some(Focus::Tile(_) | Focus::Footer(_)))
+    }
+
+    /// Puts the selection on `f` (hover, click). Ends the arming when the selection moves; selecting the same item
+    /// again (the mouse resting on it) keeps it.
     pub fn select(&mut self, f: Focus) {
         if self.focus != Some(f) {
             self.armed = None;
@@ -116,11 +153,15 @@ impl Nav {
         self.focus = Some(f);
     }
 
-    /// Moves the selection and returns it. Any move ends the arming. `page` is the rows visible
+    /// Moves the selection and returns it. Any key ends the arming, moved or not. `page` is the rows visible
     /// (`Geometry::rows_visible`). Left and Right outside the grid and the footer leave the selection (the caret
-    /// moves).
+    /// moves); so do Home and End on a row in a query. At most [`GRID_MAX`] tiles count.
     pub fn step(&mut self, m: Move, rows: &[Row], tiles: usize, page: usize) -> Focus {
-        let tiles = if self.query_empty { tiles } else { 0 };
+        let tiles = if self.query_empty {
+            tiles.min(GRID_MAX)
+        } else {
+            0
+        };
         let cur = normalize(self.focus.unwrap_or(Focus::Field), rows.len(), tiles);
         let next = match m {
             Move::Up => up(cur, rows.len(), tiles, self.query_empty),
@@ -129,18 +170,19 @@ impl Nav {
             Move::PageUp | Move::PageDown => {
                 paged(cur, rows.len(), page.max(1), m == Move::PageDown)
             }
-            Move::Home | Move::End => ends(cur, rows.len(), tiles, m == Move::End),
+            Move::Home | Move::End => {
+                ends(cur, rows.len(), tiles, m == Move::End, self.query_empty)
+            }
             Move::Tab { back } => tab(cur, rows, tiles, self.query_empty, back),
         };
-        if Some(next) != self.focus {
-            self.armed = None;
-        }
+        self.armed = None;
         self.focus = Some(next);
         next
     }
 
     /// Enter. A power row that needs a second Enter is armed by the first one (`Armed`, 3 s); the second one gives
-    /// `Act`. Everything else gives `Act`. With the field selected and a query, the top hit is the selection.
+    /// `Act` only on the same row (by key) within 3 s. Everything else gives `Act`. With the field selected and a
+    /// query, the top hit is the selection. `now_ms` is a monotonic 64-bit clock in milliseconds (never wall time).
     pub fn enter(&mut self, rows: &[Row], now_ms: u64) -> EnterResult {
         let mut focus = self.focus.unwrap_or(Focus::Field);
         if focus == Focus::Field && !self.query_empty && !rows.is_empty() {
@@ -152,7 +194,7 @@ impl Nav {
             Focus::Tile(_) | Focus::Footer(_) => EnterResult::Act,
             Focus::Row(i) => match rows.get(i) {
                 None => EnterResult::Nothing,
-                Some(row) if self.needs_arming(row) => self.arm_or_act(i, now_ms),
+                Some(row) if self.needs_arming(row) => self.arm_or_act(row, now_ms),
                 Some(_) => EnterResult::Act,
             },
         }
@@ -163,9 +205,10 @@ impl Nav {
         self.armed.take().is_some()
     }
 
-    /// The clock: ends an arming older than 3 s. `true` when it ended (redraw).
+    /// The clock: ends an arming older than 3 s. `true` when it ended (redraw). `now_ms` is the same monotonic
+    /// 64-bit clock as for [`Nav::enter`].
     pub fn tick(&mut self, now_ms: u64) -> bool {
-        match self.armed {
+        match &self.armed {
             Some(a) if now_ms >= a.until => {
                 self.armed = None;
                 true
@@ -188,18 +231,23 @@ impl Nav {
         row.kind == Kind::Action && (self.power_of)(&row.key).is_some_and(Power::arms_first)
     }
 
-    fn arm_or_act(&mut self, row: usize, now_ms: u64) -> EnterResult {
-        if self.armed.is_some_and(|a| a.row == row && now_ms < a.until) {
+    fn arm_or_act(&mut self, row: &Row, now_ms: u64) -> EnterResult {
+        let same = |a: &Armed| a.key == row.key && now_ms < a.until;
+        if self.armed.as_ref().is_some_and(same) {
             self.armed = None;
             EnterResult::Act
         } else {
             self.armed = Some(Armed {
-                row,
+                key: row.key.clone(),
                 until: now_ms.saturating_add(ARM_MS),
             });
             EnterResult::Armed
         }
     }
+}
+
+fn row_keys(rows: &[Row]) -> Vec<String> {
+    rows.iter().map(|r| r.key.clone()).collect()
 }
 
 /// Clamps a stale focus to what exists.
@@ -275,9 +323,11 @@ fn paged(cur: Focus, rows: usize, page: usize, down: bool) -> Focus {
     }
 }
 
-fn ends(cur: Focus, rows: usize, tiles: usize, end: bool) -> Focus {
+fn ends(cur: Focus, rows: usize, tiles: usize, end: bool, query_empty: bool) -> Focus {
     match cur {
         Focus::Tile(_) => Focus::Tile(if end { tiles - 1 } else { 0 }),
+        // In a query Home and End edit the caret (§8.3); the selection stays.
+        Focus::Row(_) if !query_empty => cur,
         Focus::Row(_) => Focus::Row(if end { rows - 1 } else { 0 }),
         Focus::Footer(_) => Focus::Footer(FOOTER[if end { FOOTER.len() - 1 } else { 0 }]),
         Focus::Field => Focus::Field,
