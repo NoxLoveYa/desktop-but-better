@@ -74,6 +74,18 @@ pub(super) fn front_fullscreen(
         .is_some_and(|(_, fullscreen)| *fullscreen)
 }
 
+/// What the log says when the fullscreen fact of the foreground monitor changed (`docs/start-launcher.md` 11.6 D7): the
+/// launcher's Win key machine stands down over a fullscreen app, so Windows' Start answers the Win key there.
+pub(super) fn fullscreen_note(was: bool, now: bool) -> Option<&'static str> {
+    match (was, now) {
+        (false, true) => {
+            Some("launcher inactive (fullscreen app in front): the Win key is Windows'")
+        }
+        (true, false) => Some("launcher active again (no fullscreen app in front)"),
+        _ => None,
+    }
+}
+
 /// The switcher's state in the app.
 pub(super) struct SwitchState {
     hook: Switcher,
@@ -83,6 +95,8 @@ pub(super) struct SwitchState {
     locked: bool,
     /// `launcher.enabled && launcher.win_key`.
     launcher: bool,
+    /// A fullscreen app is in front (the last judgement), for the log line of a change.
+    fullscreen: bool,
 }
 
 impl SwitchState {
@@ -96,6 +110,7 @@ impl SwitchState {
             enabled: false,
             locked: false,
             launcher: false,
+            fullscreen: false,
         }
     }
 
@@ -141,8 +156,12 @@ impl SwitchState {
         judged: &[bool],
         front: Option<isize>,
     ) {
-        self.hook
-            .set_fullscreen(front_fullscreen(monitors, judged, front));
+        let fullscreen = front_fullscreen(monitors, judged, front);
+        let was = std::mem::replace(&mut self.fullscreen, fullscreen);
+        if let Some(note) = fullscreen_note(was, fullscreen).filter(|_| self.launcher) {
+            log::info!("{note}");
+        }
+        self.hook.set_fullscreen(fullscreen);
     }
 
     /// The thread said something (`WM_APP_SWITCH_HOOK`).
@@ -234,6 +253,11 @@ impl App {
     /// A session change (lock, unlock, reconnect).
     pub(super) fn on_switch_session(&mut self, wparam: usize) {
         self.switch.on_session(wparam);
+    }
+
+    /// Sticky Keys was switched (`WM_APP_STICKY_KEYS`): the launcher's gate reads it again.
+    pub(super) fn switch_refresh_sticky(&mut self) {
+        self.switch.refresh_sticky();
     }
 
     /// Resume from sleep and display changes.
@@ -373,7 +397,7 @@ impl App {
     }
 }
 
-fn now_tick() -> u32 {
+pub(super) fn now_tick() -> u32 {
     // SAFETY: a plain call.
     unsafe { GetTickCount() }
 }

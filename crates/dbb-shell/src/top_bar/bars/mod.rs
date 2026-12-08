@@ -33,7 +33,10 @@ mod tray_rects;
 mod tray_state;
 mod volume_slider;
 
-pub use platform::{close_start, open_power_menu, open_start, start_is_front, start_monitor};
+pub use platform::{
+    close_start, open_power_menu, open_start, open_windows_start, set_launcher_start,
+    start_is_front, start_monitor,
+};
 
 use std::collections::HashMap;
 use std::path::Path;

@@ -145,6 +145,21 @@ fn unlock_and_reconnects_install_the_hook_again_lock_does_not() {
 }
 
 #[test]
+fn the_log_names_a_launcher_that_stands_down_over_a_fullscreen_app_and_comes_back() {
+    let inactive = fullscreen_note(false, true).unwrap();
+    assert!(inactive.contains("launcher inactive (fullscreen"));
+    assert!(fullscreen_note(true, false)
+        .unwrap()
+        .contains("launcher active again"));
+    assert_eq!(fullscreen_note(false, false), None);
+    assert_eq!(
+        fullscreen_note(true, true),
+        None,
+        "said once, not at every judgement"
+    );
+}
+
+#[test]
 fn the_front_window_counts_by_its_own_monitor() {
     let monitors = [monitor("A", 11, 0, 1920), monitor("B", 22, 1920, 3840)];
     // A game on the second monitor, the focus on it: fullscreen in front.

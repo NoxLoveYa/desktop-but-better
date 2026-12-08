@@ -276,6 +276,23 @@ fn motion_accent_and_bounce_keys_run_their_hooks() {
             ..Hooks::default()
         }
     );
+    // The launcher's keys (and the dock's pins its own copy follows) run its hook; `dock.pinned` also lays the dock out.
+    for k in [
+        "launcher.enabled",
+        "launcher.win_key",
+        "launcher.pinned",
+        "dock.pinned",
+    ] {
+        assert_eq!(
+            hooks(&keys(&[k])),
+            Hooks {
+                launcher: true,
+                ..Hooks::default()
+            },
+            "{k}"
+        );
+    }
+    assert!(!plan(&keys(&["launcher.history"])).any());
     // The keys of the other plans run no hook.
     assert_eq!(
         hooks(&keys(&[

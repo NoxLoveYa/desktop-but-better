@@ -193,6 +193,7 @@ impl Panel {
             // After the first glass: the window has no piece 0 to pin before it.
             s.bounds(Some(glass));
             s.hold_scheme(true);
+            crate::trace::launcher::event("first paint (option B glass)");
         }
         let places = self
             .drag
@@ -220,6 +221,7 @@ impl Panel {
             folders: &self.folders,
         };
         self.painter.paint(s, &mut *self.icons, &cx);
+        crate::trace::launcher::drawn();
     }
 
     /// The image slot a glyph at `size` px was drawn with.
@@ -297,6 +299,11 @@ impl Content for Panel {
         if !taken {
             log::warn!("launcher: the panel did not get the foreground");
         }
+        crate::trace::launcher::event(if taken {
+            "foreground taken"
+        } else {
+            "foreground refused"
+        });
         if let Some(seq) = self.seq {
             (self.ports.flush_typeahead)(seq);
         }
@@ -304,6 +311,7 @@ impl Content for Panel {
 
     fn closed(&mut self, _reason: CloseReason) {
         (self.ports.panel_open)(false);
+        crate::trace::launcher::end();
         link::set_open(false);
         link::push(Work::Closed);
     }

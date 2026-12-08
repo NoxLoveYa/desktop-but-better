@@ -135,6 +135,12 @@ impl Os for System {
             let answer = updates::reboot_required();
             let took = started.elapsed();
             log::debug!("reboot_required: {:?} in {} ms", answer, took.as_millis());
+            if crate::trace::enabled() {
+                log::info!(
+                    "trace: launcher reboot_required {answer:?} took {:.1} ms",
+                    took.as_secs_f64() * 1000.0
+                );
+            }
             if took > SLOW_UPDATE_CHECK {
                 log::info!("reboot_required took {} ms", took.as_millis());
             }

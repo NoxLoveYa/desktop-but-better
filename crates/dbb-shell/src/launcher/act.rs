@@ -132,6 +132,7 @@ fn file_query(cx: &mut Ctx, generation: u64, sql: String) {
     };
     *cx.query_generation = (*cx.query_generation).max(generation);
     index.query(generation, sql);
+    crate::trace::launcher::files_asked(generation);
 }
 
 /// Runs one intent. Only `WindowsStart` (and a refusal, later, through the mailbox) comes back to the app.

@@ -90,6 +90,8 @@ impl App {
         let on = motion_on(windows, &self.settings.motion);
         self.dock_ui.set_speed(self.settings.motion.speed);
         self.dock_ui.set_fps_ratio(&self.settings.motion.fps_ratio);
+        // The popups' motion (the launcher's open and close) takes the same limit.
+        crate::popup::set_fps_ratio(self.settings.motion.fps_ratio.clone());
         self.dock_ui
             .set_animations(&mut self.docks, &self.monitors, on);
         // The top bars' tray rows follow the same setting.

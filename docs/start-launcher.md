@@ -1533,6 +1533,20 @@ pub struct View {
   foreground → first present; **open → liquid ms (cold or warm)** from the window's hand-over; keystroke → draw;
   enumeration and query ms; `reboot_required` ms; capture sessions started during a panel's life (expected 0 or 1, at
   open). `CREDITS.md` gets the §13 lines.
+- **As built (`app/launch.rs`).** `top_bar::open_start` cannot reach the app (it runs inside an app handler), so it posts
+  `WM_APP_LAUNCHER_START` (`msgs`, the clicked monitor's centre in `lParam`) while `launcher.enabled` (a flag the app sets
+  with every settings apply, `top_bar::set_launcher_start`); the app toggles the panel on that monitor. `WM_APP_STICKY_KEYS`
+  carries `SPI_SETSTICKYKEYS` out of the sent `WM_SETTINGCHANGE`. The launcher's one deadline is `TIMER_LAUNCHER` (a one-shot,
+  re-armed after every call that may move it). `App::quit` and `shutdown` close the panel and call `SwitchState::stop` (the
+  hook's flags go off at once) before the guard is told to restore the taskbar. The loop's `TranslateMessage` is
+  `run::translates` = `popup::wants_text`. **Trace lines** (all `DBB_TRACE`, `trace::launcher`, one atomic load without it):
+  `launcher open +N ms (M ms after Win up): <the UI took the open | the popup was opened | foreground taken | first paint
+  (option B glass) | capture session K started | liquid glass presented (window: S sessions made, R source reuses)>` (a
+  capture session started before the liquid line means a cold open; none, a warm one), `launcher keystroke to draw N ms`,
+  `launcher panel closed after N ms; capture sessions started in its life: K`, `launcher file query G answered N ms after it
+  was asked`, `launcher reboot_required <answer> took N ms`, and `trace +N ms: launcher: <apps thread starts | apps listed |
+  Control Panel thread starts | Control Panel items listed | Settings words read>`. The first paint is the call that queues the
+  first frame; the present itself is the `refraction ...: live` log line and the liquid line.
 - **Check:** `cargo test -p dbb-shell`, `cargo clippy -p dbb-shell` **with no `dead_code` warning left**, style check on
   the touched files; the coordinator then runs the milestone suite and hands over to the owner for §11.6. **Performance
   before/after** (one run each, same commands, in the report): dbb-shell idle CPU and context switches over 60 s with the

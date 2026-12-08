@@ -65,6 +65,14 @@ pub const WM_APP_EXPLORER_ANSWERED: u32 = WM_APP + 21;
 /// the user's pick of another player): the bar item and an open media popover read the state again.
 pub const WM_APP_MEDIA: u32 = WM_APP + 22;
 
+/// A click on the top bar's Windows glyph or the dock's Start item while `launcher.enabled` (`top_bar::open_start`): the app
+/// opens or closes the launcher on that bar's monitor. `wParam` 1 = the monitor's centre is in `lParam` ([`post_launcher_start`]
+/// packs it as the reveal does), 0 = the cursor's monitor.
+pub const WM_APP_LAUNCHER_START: u32 = WM_APP + 0x17;
+/// Sticky Keys was switched on or off (`WM_SETTINGCHANGE` with `SPI_SETSTICKYKEYS`, sent: only a post is safe there): the
+/// launcher's Win key gate reads it again (`SwitchState::refresh_sticky`).
+pub const WM_APP_STICKY_KEYS: u32 = WM_APP + 0x18;
+
 /// Quiet period after the last `ABN_POSCHANGED` / `SPI_SETWORKAREA` of a burst before one layout runs.
 pub const TIMER_RELAYOUT: usize = 1;
 pub const RELAYOUT_QUIET_MS: u32 = 100;
@@ -92,13 +100,20 @@ pub const TIMER_SIM_REMOVAL: usize = 12;
 /// A lost GPU device waits for something that posts no message when it lets go (`glass_window::REPLACE_RETRY_MS` after the
 /// last look): the replacement is checked again. A one-shot, armed only while a replacement waits.
 pub const TIMER_REPLACE_RETRY: usize = 13;
+/// The launcher's one deadline (`Launcher::deadline`: the usage history's delayed write): a one-shot, set by
+/// `App::arm_launcher_timer` after every call that may move it, killed when nothing waits.
+pub const TIMER_LAUNCHER: usize = 14;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
-/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x16` (room up to `0x27`),
+/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x18` (room up to `0x27`),
 /// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x4C`, `apps::icons` `0x42`, the top bars, `apps::names` and `apps::tab_title` `0x60..=0x64`,
-/// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`. A new id is added here and to the test that
-/// compares them (it fails when two are equal).
+/// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`, the launcher `0x82..=0x83` (`0x82` the Win key machine's
+/// command, `0x83` a worker's data; its Start click is `WM_APP_LAUNCHER_START` in this file). A new id is added here and to
+/// the test that compares them (it fails when two are equal).
+///
+/// Not in the list: the popup host's `WM_FRAME = WM_APP + 0x50` (`popup::frame`), the frame clock's message to the **input
+/// windows of the popups** (not the app window), so it never reaches `app_proc`. No other window of ours may use `0x50`.
 #[cfg(test)]
 pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
     ("WM_APP_ABN", WM_APP_ABN),
@@ -169,6 +184,16 @@ pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
         "switcher::WM_APP_SWITCH_HOOK",
         crate::switcher::WM_APP_SWITCH_HOOK,
     ),
+    (
+        "switcher::WM_APP_LAUNCHER",
+        crate::switcher::WM_APP_LAUNCHER,
+    ),
+    (
+        "launcher::WM_APP_LAUNCHER_DATA",
+        crate::launcher::WM_APP_LAUNCHER_DATA,
+    ),
+    ("WM_APP_LAUNCHER_START", WM_APP_LAUNCHER_START),
+    ("WM_APP_STICKY_KEYS", WM_APP_STICKY_KEYS),
 ];
 
 /// Every timer id of the app window and the bars' windows (the tray host's and the popups' timers belong to windows of
@@ -187,6 +212,7 @@ pub(crate) const APP_TIMERS: &[(&str, usize)] = &[
     ("TIMER_MEDIA_GRACE", TIMER_MEDIA_GRACE),
     ("TIMER_SIM_REMOVAL", TIMER_SIM_REMOVAL),
     ("TIMER_REPLACE_RETRY", TIMER_REPLACE_RETRY),
+    ("TIMER_LAUNCHER", TIMER_LAUNCHER),
     ("dock::wm::TIMER_STARTING", crate::dock::wm::TIMER_STARTING),
     ("dock::wm::TIMER_AUTOHIDE", crate::dock::wm::TIMER_AUTOHIDE),
     ("dock::wm::TIMER_PREVIEW", crate::dock::wm::TIMER_PREVIEW),
@@ -451,6 +477,29 @@ fn reveal_point(
     cursor: impl FnOnce() -> Option<(i32, i32)>,
 ) -> Option<(i32, i32)> {
     anchor.or_else(cursor)
+}
+
+/// The launcher's Start click (see [`WM_APP_LAUNCHER_START`]): `monitor` is the clicked bar's monitor rectangle, `None` the
+/// cursor's monitor. Only a post: the click runs inside a handler that holds the app.
+pub fn post_launcher_start(monitor: Option<dbb_win::backdrop::Rect>) -> bool {
+    match monitor {
+        Some(m) => post(
+            WM_APP_LAUNCHER_START,
+            1,
+            dbb_taskbar::supervise::pack_point(((m.left + m.right) / 2, (m.top + m.bottom) / 2)),
+        ),
+        None => post(WM_APP_LAUNCHER_START, 0, 0),
+    }
+}
+
+/// Sticky Keys changed (see [`WM_APP_STICKY_KEYS`]).
+pub fn post_sticky_keys() {
+    post(WM_APP_STICKY_KEYS, 0, 0);
+}
+
+/// The monitor centre of a [`WM_APP_LAUNCHER_START`] (`None`: the cursor's monitor).
+pub fn decode_launcher_start(w: usize, l: isize) -> Option<(i32, i32)> {
+    decode_reveal(w, l)
 }
 
 /// The point of a [`WM_APP_REVEAL`] (`None`: the primary monitor).
