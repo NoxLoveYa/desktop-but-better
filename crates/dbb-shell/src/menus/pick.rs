@@ -67,8 +67,23 @@ pub enum Outcome {
 
 /// What the shell opens for [`Outcome::WindowsSettings`].
 const WINDOWS_SETTINGS_URI: &str = "ms-settings:";
-/// What the shell opens for [`Outcome::TaskManager`] (found on the system folders' path).
+/// What the shell opens for [`Outcome::TaskManager`], in the system folder ([`system_file`]): never a bare name, which
+/// the shell would also look up in the current folder (a planted `taskmgr.exe` there would get the UAC prompt).
 const TASK_MANAGER_EXE: &str = "taskmgr.exe";
+
+/// `name` in the system folder (`GetSystemDirectoryW`, never an environment variable); `None` when it cannot be read.
+fn system_file(name: &str) -> Option<String> {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    // SAFETY: `buf` is a live local buffer the call writes at most its length into.
+    let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    (n > 0 && n < buf.len()).then(|| {
+        Path::new(&String::from_utf16_lossy(&buf[..n]))
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    })
+}
 
 /// The effect of the row `id` of the menu `ctx` opened for, with the settings as they are now.
 pub fn resolve(id: u32, ctx: &Ctx, settings: &Settings) -> Outcome {
@@ -174,7 +189,10 @@ pub fn perform(outcome: Outcome) {
         Outcome::Quit => msgs::post_quit(),
         Outcome::RevealTaskbar => msgs::post_reveal(),
         Outcome::WindowsSettings => launch_windows(WINDOWS_SETTINGS_URI),
-        Outcome::TaskManager => launch_windows(TASK_MANAGER_EXE),
+        Outcome::TaskManager => match system_file(TASK_MANAGER_EXE) {
+            Some(path) => launch_windows(path),
+            None => log::warn!("menu: cannot open {TASK_MANAGER_EXE}: no system folder"),
+        },
         Outcome::None => {}
     }
 }
@@ -182,9 +200,10 @@ pub fn perform(outcome: Outcome) {
 /// Opens `what` through the shell on the launch thread of the dock (never the UI thread), as the dock does for an app:
 /// the foreground is allowed first (the pick is the user's input), so the window comes to the front. A failure is one
 /// `warn` line.
-fn launch_windows(what: &'static str) {
+fn launch_windows(what: impl Into<String>) {
+    let what: String = what.into();
     allow_foreground();
-    launch(Target::from_path(what), move |result| {
+    launch(Target::from_path(what.clone()), move |result| {
         if let Err(e) = result {
             log::warn!("menu: cannot open {what}: {e}");
         }
