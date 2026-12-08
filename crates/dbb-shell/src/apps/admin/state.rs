@@ -1,7 +1,13 @@
 //! Whether the admin helper can be used right now: one atomic the UI thread reads at every activation (no lock, no
 //! waiting) and the worker thread writes. Pure rules around it are tested; the atomics are plain storage.
 
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::{
+    sync::{
+        atomic::{AtomicU32, AtomicU8, Ordering},
+        Condvar, Mutex,
+    },
+    time::Duration,
+};
 
 use dbb_admin_helper::client::ConnectError;
 
@@ -51,6 +57,9 @@ impl HelperState {
 static STATE: AtomicU8 = AtomicU8::new(HelperState::Off as u8);
 static HELPER_PID: AtomicU32 = AtomicU32::new(0);
 
+/// Wakes [`wait_while_starting`] at every change of the state (the lock guards nothing: the state is the atomic).
+static CHANGED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
 /// The state now.
 pub fn state() -> HelperState {
     HelperState::from_u8(STATE.load(Ordering::Acquire))
@@ -61,12 +70,33 @@ pub(super) fn set(s: HelperState) {
     if s != HelperState::Ready {
         HELPER_PID.store(0, Ordering::Release);
     }
+    announce();
 }
 
 /// Ready, with the helper's process id (for `AllowSetForegroundWindow`).
 pub(super) fn set_ready(pid: u32) {
     HELPER_PID.store(pid, Ordering::Release);
     STATE.store(HelperState::Ready as u8, Ordering::Release);
+    announce();
+}
+
+/// Tells a waiter the state changed. The lock is taken for the notify so a waiter that has just read `Starting` is already
+/// asleep on the condition variable, or has not read yet (no lost wake-up).
+fn announce() {
+    drop(CHANGED.0.lock());
+    CHANGED.1.notify_all();
+}
+
+/// Blocks while the helper is `Starting`, at most `limit`; the state it ended with. No polling: the setters wake it.
+pub(super) fn wait_while_starting(limit: Duration) -> HelperState {
+    if let Ok(guard) = CHANGED.0.lock() {
+        drop(
+            CHANGED
+                .1
+                .wait_timeout_while(guard, limit, |()| state() == HelperState::Starting),
+        );
+    }
+    state()
 }
 
 /// The helper's process id while it is ready, `0` otherwise.

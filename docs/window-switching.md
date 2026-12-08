@@ -458,8 +458,20 @@ is unchanged: pipe ACL, client check, one registered `dbb-shell.exe`, no command
 **Setup and removal** (`apps.admin_windows`, off by default and in the release defaults, local, never in a preset). The
 settings window's toggle starts `dbb-admin-helper.exe --install --sid <SID>` (on) or `--uninstall` (off) with
 `ShellExecuteExW` and the `runas` verb: one UAC prompt each, on a worker, and the key is written only when the elevated run
-succeeded (a cancelled prompt leaves the switch as it was). The elevated run:
+succeeded (a cancelled prompt, or a request that finds another one running (`Busy`), leaves the switch as it was). The
+elevated run:
 
+- first takes a machine-wide mutex, `Global\desktop-but-better.admin-helper-setup` (`setup::lock`), before it reads or
+  touches anything, and waits for it at most 30 s; `--install` and `--uninstall` both take it and hold it until they end. When
+  another run holds it all that time (or the mutex cannot be opened), the run ends with **exit code 11** (`exit::BUSY`),
+  changes nothing, and the unelevated side reads it as `RequestError::SetupBusy` (not the plain `Busy` of the request
+  mutex below). The unelevated request mutex below dies with
+  the program that holds it: a dbb-shell that restarts during an open prompt could start a second prompt while the first
+  elevated run goes on, and two approved runs would delete and rename the same files; the lock makes the second one wait.
+  Any local account can create that name first, with no privilege: a `Global\` mutex made at medium integrity gets the DACL
+  `D:(A;;0x1f0001;;;SY)(A;;0x120001;;;<logon SID>)(A;;0x1f0001;;;<user>)`, with no Administrators entry. The same user's
+  elevated run opens it and waits 30 s; another account's run (any session) fails at `CreateMutexW` with access denied and
+  ends with 11 at once. Denial only, accepted; no private namespace, the elevated code stays minimal;
 - copies the helper into `%ProgramFiles%\desktop-but-better\` (the folder keeps its inherited permissions: administrators
   write, users do not), because a task that ran a file the user can write would give every program of the user silent
   admin rights. What is copied is **the running file itself, not a path**: the elevated run starts from the folder of
@@ -512,9 +524,66 @@ The settings window shows the state: the toggle is on or off; a line at start sa
 differs byte for byte from the one next to `dbb-settings.exe`, "not installed" when the key is on without a helper, and
 "still installed" when the key is off with one. The two files are compared on a worker thread (sizes first, bytes only when
 the sizes match), never on the UI thread; the line appears when the worker is done, if nothing else is on the status line.
-The installed copy is replaced by switching the setting off and on. The elevated run is waited for without a time limit, and
-the toggle stays busy until it ends, so a second request cannot start while the first is still running; it starts in the
-system folder.
+The installed copy is replaced by switching the setting off and on, or by the automatic update below. The elevated run is
+waited for without a time limit, and the toggle stays busy until it ends, so a second request cannot start while the first is
+still running; it starts in the system folder. One named mutex (`Local\desktop-but-better.admin-helper-request`) is held for
+the length of every request (`setup::request`, in `dbb-admin-helper`, which both programs call), so the settings window and
+dbb-shell never run two elevated installs together; the one that comes second gets `RequestError::Busy` and starts nothing.
+(The setup lock above is a different one: an elevated run that cannot take it is `RequestError::SetupBusy`.)
+`setup::claim` takes the mutex and `Claim::request` runs the elevated install while holding it (`setup::request` is both),
+so a caller can look at its own state between the two. Busy says why: "dbb is already showing an administrator prompt for the
+admin helper." `SetupBusy` says: "The admin helper's setup is locked by another program or another run; try again later."
+A process of the same session can hold the request mutex and so block both the automatic update and the toggle (denial only,
+accepted).
+
+**Automatic update** (owner decision 2026-12-08; `apps::admin::update` in dbb-shell). With `apps.admin_windows` on, dbb-shell
+reinstalls an outdated helper by itself, at its own start, with no toggle needed. It needs a reinstall when any of these holds
+(`update::decide::reason`, pure, checked in this order): nothing is installed (no registration or no copy); the installed copy
+differs byte for byte from the `dbb-admin-helper.exe` next to `dbb-shell.exe` (the settings window's comparison, `setup::inspect`,
+on a worker, sizes first); `client=` in `admin-helper.cfg` is not the running `dbb-shell.exe` (`fsid::same_image`); or the Hello
+handshake said the protocol is not ours (`HelperState::OutOfDate`) **and the installed copy is not the shipped file**. Then
+it starts the same elevated `--install --sid <SID>` as the toggle (`setup::claim`, then `Claim::request`: `ShellExecuteExW`,
+`runas`, on a worker thread of its own, waited for without a time limit); the elevated run's own steps (the copy by handle, the
+permission checks) are unchanged. On success it connects to the new helper the way a setting change does
+(`worker::reconnect`: drop the old connection, start the task, connect; a `Start` that reaches the worker after the setting was
+switched off does nothing).
+
+- *Protocol cause.* When the installed copy equals the shipped file and the helper still speaks another protocol, the file
+  next to dbb-shell is itself out of date (a partial rebuild): installing the same bytes cannot change that, and asking would
+  repeat at every start. `decide::reason` returns nothing then, and the log says once that the shipped helper must be rebuilt
+  (`warn`). The protocol cause is therefore a backstop to the byte comparison (it fires when the installed copy cannot be
+  compared). It reads the handshake of the start, so the check first waits for the helper to leave `Starting` (the state
+  setters wake it, `state::wait_while_starting`; no polling), at most 15 s.
+- *Look again after the claim.* The worker claims the request first, then reads the setting and the facts once more and
+  decides again, and only a "prompt" starts the install; this does not reinstall what the settings window just removed. A
+  "wait" releases the claim and goes back to waiting (a game came in front meanwhile). The toggle path is unchanged.
+
+- *Deferral while fullscreen.* The UAC prompt switches to the secure desktop and would pull a fullscreen app out, so the prompt
+  waits until none is in front. The UI thread already judges every monitor at each foreground event (§ the fullscreen rule of
+  `docs/shell-design.md` 4.4); it reports whether any monitor has a fullscreen app (`update::fullscreen_changed`, a mutex and a
+  condition variable), and the worker sleeps on the condition variable until a verdict says false. Before the first verdict
+  (the bars are still starting) the answer is unknown and counts as fullscreen, so a stalled start cannot let the prompt land
+  over a game that was already fullscreen. No polling, no timer. The first check also waits 10 s after the start, so the
+  prompt does not land in the middle of the sign-in. Switching the setting off ends the check at its next wake (the end of the
+  start delay, of the handshake wait or of a fullscreen wait, and once more after the claim); a prompt already open is not
+  withdrawn. No `SetForegroundWindow` or `AllowSetForegroundWindow` is called for the prompt: Windows shows it itself.
+- *One prompt per version.* A cancelled prompt or a failed install, **including a failure after the approval** (the elevated
+  run's exit code is not 0), is recorded as declined, so there is no automatic retry for that version. It is recorded in
+  `%LOCALAPPDATA%\desktop-but-better\admin-helper-declined.txt` (not in `settings.json`): `helper=<64 hex digits, the SHA-256 of
+  the helper file next to dbb-shell.exe>` and `reason=<one line, at most 200 characters>`. While that hash equals the shipped
+  file's, the shell does not ask again; the next version has another hash and asks once. A missing, oversized or corrupt file
+  counts as "nothing was turned down". A success deletes the file. A request that finds another one in its prompt
+  (`RequestError::Busy`, the settings window's) is skipped and not recorded. An elevated run that exited with 11 (the setup
+  lock, `RequestError::SetupBusy`: another run, or another account that holds the name) **is** recorded, or a squatted name
+  would prompt at every start. So is the protocol cause when the helper is still `OutOfDate` after the reinstall and the
+  reconnect (the update waits for the handshake of the new helper, at most 15 s). The settings window keeps saying "out of
+  date" and its toggle (off, on) still works as the manual path. Two different dbb copies run in turn (other paths) prompt at
+  each switch, through the client cause (`client=` names the other `dbb-shell.exe`); the record holds the helper file's hash,
+  which is the same for both, so it does not stop that, and the cause is accepted.
+- *Log.* One `info` line per decision, from `dbb-admin-update`: `needed (<reason>); showing the administrator prompt`,
+  `... a fullscreen app is in front: waiting until it leaves`, `... turned down for this version already: not asking again`,
+  `installed; connecting to the new helper`, `declined (<why>); not asking again for this version`, and the `warn` that the
+  shipped helper itself is out of date.
 
 **Accepted risk, said plainly.** With the helper on, **any program that runs as you can bring an elevated window (an admin
 console, say) to the front while you type**: the pipe takes only the one registered `dbb-shell.exe`, but code of the same user
@@ -522,6 +591,15 @@ can run that file itself and send the commands, and the helper cannot tell the d
 two commands do (bring a visible top-level window to the front, minimise it), never run anything. Bringing it to the front now
 includes sending a short Alt key tap into the input stream and joining the input of the window in front (§2.5); the
 settings toggle says so in its hint.
+
+**The automatic update widens this, and the document says so.** Before it, the UAC prompt of the helper appeared only after the
+user's own click on the toggle. Now code of the same user can make dbb itself raise that prompt at the next start of dbb-shell,
+with no click on the toggle, by replacing the `dbb-admin-helper.exe` next to `dbb-shell.exe` (the file differs from the
+installed copy, so the update asks). The prompt is the same one, naming the same file, and the user can approve a replaced
+file as before; what changed is who starts it. A user may learn that such a prompt at sign-in is normal after an update, which
+makes a planted one easier to approve. The copy by handle closes a swap after the approval but not one before it; only code
+signing would. Long term: once releases are signed, prompt automatically only when the helper file passes an Authenticode
+check, and stay silent (the toggle remains) otherwise.
 
 **Lifetime.** While the setting is on, dbb-shell starts the task once at its start (`schtasks /Run`, from the worker) and
 connects, waiting up to 6 s for the pipe (the one bounded wait, on the worker). The helper has no timer and no poll: one
@@ -559,8 +637,10 @@ Switching the setting off drops the connection, which ends the helper. The helpe
   not one (zero, or outside the 32 significant bits) is refused, never guessed. The version is read before the length, so a
   client of version 1, 2 or 3 (20 or 28 bytes) still learns that it is out of date. Version mismatch: the helper replies `Version`
   with its own, dbb-shell falls back to its own ladder and marks the helper out of date (the settings window says "out of date";
-  switching the setting off and on installs the matching copy). **The handshake** is the first message on the pipe: `Hello`,
-  answered with the helper's version; dbb-shell sends no command before it matched (`client::connect`).- What a stolen or rogue client could do is what the helper does: bring a visible top-level window to the front (with the ladder of §2.5), or minimise it. The
+  switching the setting off and on installs the matching copy, and so does the automatic update at the next start of dbb-shell,
+  once per version). **The handshake** is the first message on the pipe: `Hello`,
+  answered with the helper's version; dbb-shell sends no command before it matched (`client::connect`).
+- What a stolen or rogue client could do is what the helper does: bring a visible top-level window to the front (with the ladder of §2.5), or minimise it. The
   consent is the UAC prompt of the setup; the registration binds one `dbb-shell.exe` and one user. The remaining weakness is
   the prompt itself: a program of the user can start the same prompt (it names `dbb-admin-helper.exe`) and, if the user
   approves, register a `dbb-shell.exe` placed next to its own copy of the helper, **or put its own program in place of the

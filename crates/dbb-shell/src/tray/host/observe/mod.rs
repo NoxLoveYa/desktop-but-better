@@ -24,7 +24,6 @@ mod cache;
 mod hook;
 mod own;
 mod plan;
-mod sha256;
 mod stamps;
 mod thread;
 

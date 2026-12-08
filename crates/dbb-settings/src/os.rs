@@ -142,7 +142,7 @@ pub fn spawn_admin_helper(on: bool, proxy: EventLoopProxy<UserEvent>) -> std::io
         .name("dbb-admin-setup".into())
         .spawn(move || {
             let result = match admin_helper_exe() {
-                Some(exe) => dbb_admin_helper::setup::request(&exe, on),
+                Some(exe) => dbb_admin_helper::setup::request(&exe, on).map_err(|e| e.to_string()),
                 None => Err("dbb-admin-helper.exe was not found next to dbb-settings.exe".into()),
             };
             let _ = proxy.send_event(UserEvent::AdminHelper(on, result));

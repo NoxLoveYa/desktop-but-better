@@ -46,3 +46,14 @@ fn the_end_of_a_request_says_what_happened() {
         .text
         .contains("Could not remove"));
 }
+
+#[test]
+fn a_busy_request_names_the_prompt_that_is_open() {
+    let busy = dbb_admin_helper::setup::RequestError::Busy.to_string();
+    let s = done(true, &Err(busy));
+    assert!(
+        s.error && s.text.contains("already showing an administrator prompt"),
+        "{}",
+        s.text
+    );
+}

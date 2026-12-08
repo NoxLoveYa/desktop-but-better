@@ -2,9 +2,11 @@
 //!
 //! The helper runs elevated through a Task Scheduler task that runs a copy in `%ProgramFiles%\desktop-but-better\`, a folder
 //! only administrators can write: a task that ran a file the user can write would give every program of the user silent
-//! admin rights. [`request`] (unelevated, from the settings window) starts the helper's own `--install` or `--uninstall`
-//! through one UAC prompt; [`elevated`] is what that elevated run does. [`status`] says whether the copy exists, is
-//! registered and is the one that ships next to the settings window.
+//! admin rights. [`request`] (unelevated, from the settings window or dbb-shell's automatic update) starts the helper's own
+//! `--install` or `--uninstall` through one UAC prompt, one at a time on the machine; [`claim`] is the same in two steps, so
+//! the caller can look again once it holds the claim. [`elevated`] is what that elevated run does, behind a lock of its own
+//! ([`lock`]) so two approved runs never overlap. [`status`] says whether the copy exists, is registered and is the one that ships next to the settings window;
+//! [`inspect`] gives the facts behind it.
 
 use std::path::{Path, PathBuf};
 
@@ -24,12 +26,13 @@ use crate::{
 
 mod acl;
 mod elevated;
+mod lock;
 mod request;
 mod source;
 mod xml;
 
 pub use elevated::{install, uninstall};
-pub use request::request;
+pub use request::{claim, request, Claim, RequestError};
 pub use xml::task_xml;
 
 fn known_folder_program_files() -> Option<PathBuf> {
@@ -81,15 +84,34 @@ fn same_file_contents(a: &Path, b: &Path) -> Option<bool> {
     Some(a == b)
 }
 
-/// The helper's state for the settings window. `shipped`: the `dbb-admin-helper.exe` next to the running program. Reads both
-/// files in full when their sizes are equal: call it from a worker thread, never the UI thread.
-pub fn status(shipped: &Path) -> Status {
+/// What setup left on this machine, as found.
+#[derive(Clone, Debug)]
+pub struct Found {
+    /// The registration file, when it is there and is what setup writes.
+    pub registration: Option<Registration>,
+    /// The installed copy of the helper exists.
+    pub installed: bool,
+    /// The installed copy equals the shipped file byte for byte (`None`: one of them cannot be read).
+    pub same: Option<bool>,
+}
+
+/// Reads what is installed and compares it with `shipped`, the `dbb-admin-helper.exe` next to the running program. Reads
+/// both files in full when their sizes are equal: call it from a worker thread, never the UI thread.
+pub fn inspect(shipped: &Path) -> Found {
     let installed = installed_exe();
-    let installed_ok = installed.as_deref().is_some_and(Path::is_file);
-    let same = installed
-        .as_deref()
-        .and_then(|i| same_file_contents(i, shipped));
-    status_from(read_registration().is_some(), installed_ok, same)
+    Found {
+        registration: read_registration(),
+        installed: installed.as_deref().is_some_and(Path::is_file),
+        same: installed
+            .as_deref()
+            .and_then(|i| same_file_contents(i, shipped)),
+    }
+}
+
+/// The helper's state for the settings window ([`inspect`]'s rules): call it from a worker thread, never the UI thread.
+pub fn status(shipped: &Path) -> Status {
+    let found = inspect(shipped);
+    status_from(found.registration.is_some(), found.installed, found.same)
 }
 
 #[cfg(test)]

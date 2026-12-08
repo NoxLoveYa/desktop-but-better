@@ -6,8 +6,8 @@ use dbb_win::tray::table::{key_of, IconKey};
 
 use super::cache::{self, ensure, file_name, is_copy_name};
 use super::plan::{follow, plan, Follow, Plan, Skip};
-use super::sha256::sha256;
 use super::stamps::{next_stamp, Stamps, MAX_KEYS};
+use crate::sha256::sha256;
 
 mod live;
 mod live_start;

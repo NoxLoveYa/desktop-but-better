@@ -1,5 +1,6 @@
-//! SHA-256 of a byte string (FIPS 180-4), for the name of the cached hook DLL. A page of code instead of a dependency: it is
-//! used once per start on a 200 KB file, and the name only has to change when the content does.
+//! SHA-256 of a byte string (FIPS 180-4), for the name of the cached hook DLL and for the admin helper's file in the declined
+//! update record. A page of code instead of a dependency: it is used once per start on a file of a few hundred KB, and the
+//! name only has to change when the content does.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

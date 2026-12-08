@@ -111,6 +111,21 @@ pub fn sync(enabled: bool) {
     }
 }
 
+/// Whether `apps.admin_windows` is on now.
+pub(super) fn enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
+/// The helper was installed again (the automatic update): the old connection goes (its helper was ended by the install)
+/// and the new helper is started and connected at once, the way a setting change does it.
+pub(super) fn reconnect() {
+    if enabled() {
+        state::set(HelperState::Starting);
+        send(Msg::Stop);
+        send(Msg::Start { force: true });
+    }
+}
+
 /// A display or session change: a helper that is gone is started again.
 pub fn environment_changed() {
     if ENABLED.load(Ordering::Acquire) && state::state() == HelperState::Failed {
@@ -137,6 +152,9 @@ fn run(rx: Receiver<Msg>) {
     let mut failed_at: Option<Instant> = None;
     while let Ok(msg) = rx.recv() {
         match msg {
+            // Off by now: a `Start` queued before a `sync(false)` (the automatic update's reconnect) starts nothing, and
+            // the state does not stay `Starting` (the reconnect set it).
+            Msg::Start { .. } if !enabled() => state::set(HelperState::Off),
             Msg::Start { force } => {
                 let since = failed_at.map(|t| t.elapsed().as_millis() as u64);
                 if let Some(c) = &conn {

@@ -10,11 +10,13 @@
 //! The shell decides per window ([`elevation`]): a window of a process above our integrity level goes to the helper when the
 //! helper is connected and current ([`route`]); everything else, and every case where the helper is off, missing or failing,
 //! takes the shell's own ladder, as far as Windows allows it, plus one `info` line naming the window as elevated. The calls to the helper are
-//! queued to a worker thread ([`worker`]): the UI thread never waits on the pipe.
+//! queued to a worker thread ([`worker`]): the UI thread never waits on the pipe. An outdated helper is reinstalled by the
+//! shell itself at its start ([`update`]).
 
 mod elevation;
 mod route;
 mod state;
+mod update;
 mod worker;
 
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetForegroundWindow};
@@ -22,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetForeg
 use super::Hwnd;
 pub use route::Elevated;
 pub use state::HelperState;
+pub use update::{fullscreen_changed, start as start_update};
 pub use worker::{environment_changed, sync};
 use worker::{post, restart_on_demand, Job};
 
