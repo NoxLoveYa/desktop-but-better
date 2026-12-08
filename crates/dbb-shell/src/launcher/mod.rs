@@ -444,6 +444,11 @@ impl Launcher {
         self.history.write_if_due(now);
     }
 
+    /// Writes the history pick that still waits for its deadline (the session ends: one atomic file write).
+    pub(crate) fn flush_history(&mut self) {
+        self.history.flush();
+    }
+
     /// Opens the panel on the monitor `at` (the cursor's when `None`; nothing happens when it is open). `seq`: the open
     /// number [`crate::switcher::hook::decode_launcher`] gave, for the type-ahead (`None`: an open the keyboard did not
     /// make). `settings` gives the dock's pins and `motion.animations`. See `panel` for how the app drives an open panel.

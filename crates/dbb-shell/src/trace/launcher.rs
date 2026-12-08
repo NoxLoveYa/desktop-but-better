@@ -17,6 +17,8 @@ struct Timeline {
     sessions: u32,
     /// The liquid hand-over was already told for this open.
     liquid: bool,
+    /// The panel's own window (its first paint names it): a pinned popover's sessions are not the panel's.
+    window: Option<isize>,
 }
 
 fn ms(from: Instant, now: Instant) -> f64 {
@@ -31,6 +33,7 @@ impl Timeline {
             key: None,
             sessions: 0,
             liquid: false,
+            window: None,
         }
     }
 
@@ -62,13 +65,23 @@ impl Timeline {
         ))
     }
 
-    fn session(&mut self, now: Instant) -> String {
+    /// A capture session of `window`: counted only for the panel's own window.
+    fn session(&mut self, window: isize, now: Instant) -> Option<String> {
+        if self.window != Some(window) {
+            return None;
+        }
         self.sessions += 1;
-        self.event(&format!("capture session {} started", self.sessions), now)
+        Some(self.event(&format!("capture session {} started", self.sessions), now))
     }
 
-    fn liquid(&mut self, now: Instant, sessions: u64, reused: u64) -> Option<String> {
-        if std::mem::replace(&mut self.liquid, true) {
+    fn liquid(
+        &mut self,
+        window: isize,
+        now: Instant,
+        sessions: u64,
+        reused: u64,
+    ) -> Option<String> {
+        if self.window != Some(window) || std::mem::replace(&mut self.liquid, true) {
             return None;
         }
         let what = format!(
@@ -131,14 +144,22 @@ pub fn drawn() {
     with(Timeline::drawn);
 }
 
-/// A capture session was made (`GlassWindow::note_session`).
-pub fn session() {
-    with(|t, now| Some(t.session(now)));
+/// The panel's window painted: it is the one window whose sessions and hand-over this open counts.
+pub fn window(hwnd: isize) {
+    with(|t, _| {
+        t.window = Some(hwnd);
+        None
+    });
 }
 
-/// The first refraction frame of a popup window was presented. `sessions` and `reused`: that window's `Stats`.
-pub fn liquid(sessions: u64, reused: u64) {
-    with(|t, now| t.liquid(now, sessions, reused));
+/// A capture session was made for the window `hwnd` (`GlassWindow::note_session`).
+pub fn session(hwnd: isize) {
+    with(|t, now| t.session(hwnd, now));
+}
+
+/// The first refraction frame of the popup window `hwnd` was presented. `sessions` and `reused`: that window's `Stats`.
+pub fn liquid(hwnd: isize, sessions: u64, reused: u64) {
+    with(|t, now| t.liquid(hwnd, now, sessions, reused));
 }
 
 /// The panel closed: the summary of the open.

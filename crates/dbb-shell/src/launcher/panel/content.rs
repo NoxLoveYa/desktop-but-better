@@ -273,6 +273,8 @@ impl Content for Panel {
             return;
         }
         let pal = menu_palette(look, &self.hc, crate::accent::highlight());
+        // The trace counts the capture sessions of this window only (a pinned popover's are not the panel's).
+        crate::trace::launcher::window(window.hwnd());
         self.paint_on(window, glass, pal);
     }
 

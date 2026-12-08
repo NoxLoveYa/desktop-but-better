@@ -156,7 +156,7 @@ impl GlassWindow {
         self.refraction.stats.sessions += 1;
         crate::trace::count("sessions", why);
         if self.refraction.popup {
-            crate::trace::launcher::session();
+            crate::trace::launcher::session(self.hwnd());
         }
     }
 

@@ -107,7 +107,7 @@ impl GlassWindow {
         log::info!("refraction {:#x}: live", self.hwnd());
         if self.refraction.popup {
             let stats = self.refraction.stats;
-            crate::trace::launcher::liquid(stats.sessions, stats.reused);
+            crate::trace::launcher::liquid(self.hwnd(), stats.sessions, stats.reused);
         }
     }
 

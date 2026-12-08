@@ -30,6 +30,73 @@ fn timer_ms(at: Instant, now: Instant) -> u32 {
     u32::try_from(left.as_millis() + 1).unwrap_or(u32::MAX)
 }
 
+/// What the app does with a command of the hook's Win key machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// Nothing to do (a `Close` with no panel open).
+    Idle,
+    /// Give the keys the hook held for open `seq` back: no panel will take them.
+    Flush(u32),
+    /// Toggle the panel for open `seq`. `flush`: it was open, so the toggle closes it and no panel takes the foreground
+    /// and flushes what the hook held.
+    Toggle { seq: u32, flush: bool },
+    /// Close the panel.
+    Close,
+}
+
+/// The step for `cmd`. `quitting`: the UI is ending. `wanted`: `launcher.enabled && launcher.win_key`. `open`: the panel
+/// is open. The hook's `Open` is acknowledged before this, whatever the answer.
+fn plan_command(cmd: Cmd, quitting: bool, wanted: bool, open: bool) -> Step {
+    match cmd {
+        // Turned off since the hook posted, or the UI is ending: the keys it held go to the window they were meant for.
+        Cmd::Open { seq, .. } if quitting || !wanted => Step::Flush(seq),
+        Cmd::Open { seq, .. } => Step::Toggle { seq, flush: open },
+        Cmd::Close { .. } if open => Step::Close,
+        Cmd::Close { .. } => Step::Idle,
+    }
+}
+
+/// What a Start click does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Click {
+    /// The UI is ending: nothing.
+    Ignore,
+    /// Toggle the panel.
+    Panel,
+    /// The launcher was turned off since the click posted: what the click meant before it (Windows' Start).
+    WindowsStart,
+}
+
+fn plan_click(quitting: bool, enabled: bool) -> Click {
+    if quitting {
+        Click::Ignore
+    } else if enabled {
+        Click::Panel
+    } else {
+        Click::WindowsStart
+    }
+}
+
+/// What the app does with an [`AppRequest`] of the launcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reaction {
+    Ignore,
+    /// Open Windows' own Start on the panel's monitor.
+    WindowsStart,
+    /// Open the panel again on its monitor, to show the refusal.
+    Reopen,
+}
+
+fn plan_request(request: &AppRequest, quitting: bool, enabled: bool) -> Reaction {
+    match request {
+        _ if quitting => Reaction::Ignore,
+        AppRequest::WindowsStart => Reaction::WindowsStart,
+        // Turned off meanwhile: no panel opens for a refusal.
+        AppRequest::PowerRefused(_) if enabled => Reaction::Reopen,
+        AppRequest::PowerRefused(_) => Reaction::Ignore,
+    }
+}
+
 impl App {
     /// `launcher.enabled && launcher.win_key`: the Win key machine may open the panel.
     fn launcher_keys_wanted(&self) -> bool {
@@ -40,25 +107,25 @@ impl App {
     /// up on one the UI does not take) and toggles the panel on the cursor's monitor; a `Close` closes it.
     pub(super) fn on_launcher(&mut self, wparam: usize, lparam: isize) {
         let (cmd, tick) = hook::decode_launcher(wparam, lparam);
-        match cmd {
-            Cmd::Open { seq, trigger } => {
-                hook::ack_launcher(seq);
-                if !self.launcher_keys_wanted() {
-                    // Turned off since the hook posted: the keys it held go to the window they were meant for.
-                    log::info!(
-                        "launcher: open {seq} ({trigger:?}) after the launcher was turned off"
-                    );
-                    hook::flush_typeahead(seq);
-                    return;
-                }
-                let was_open = self.launcher.is_open();
+        if let Cmd::Open { seq, .. } = cmd {
+            hook::ack_launcher(seq);
+        }
+        let open = self.launcher.is_open();
+        match plan_command(cmd, self.quitting, self.launcher_keys_wanted(), open) {
+            Step::Idle => {}
+            Step::Flush(seq) => {
+                log::info!(
+                    "launcher: open {seq} while the launcher is off or the UI is quitting: the keys go back"
+                );
+                hook::flush_typeahead(seq);
+            }
+            Step::Toggle { seq, flush } => {
                 self.show_launcher(None, Some(seq), true, Some(now_tick().wrapping_sub(tick)));
-                if was_open {
-                    // The toggle closed it: no panel will take the foreground and flush what the hook held.
+                if flush {
                     hook::flush_typeahead(seq);
                 }
             }
-            Cmd::Close { .. } => {
+            Step::Close => {
                 self.launcher.close();
                 self.arm_launcher_timer();
             }
@@ -70,11 +137,10 @@ impl App {
     pub(super) fn on_launcher_start(&mut self, wparam: usize, lparam: isize) {
         let at = msgs::decode_launcher_start(wparam, lparam)
             .and_then(|(x, y)| monitor_rect_at(&self.monitors, x, y));
-        if self.settings.launcher.enabled {
-            self.show_launcher(at, None, true, None);
-        } else {
-            // Turned off since the click posted: what the click meant before the launcher.
-            crate::top_bar::open_windows_start(at);
+        match plan_click(self.quitting, self.settings.launcher.enabled) {
+            Click::Ignore => {}
+            Click::Panel => self.show_launcher(at, None, true, None),
+            Click::WindowsStart => crate::top_bar::open_windows_start(at),
         }
     }
 
@@ -111,6 +177,10 @@ impl App {
         };
         if let Err(e) = result {
             log::warn!("launcher: the panel did not open: {e}");
+            if opening {
+                // No panel will close: the timeline of this open ends here, so no later popup is counted in it.
+                crate::trace::launcher::end();
+            }
         } else if opening && self.launcher.is_open() {
             crate::trace::launcher::event("the popup was opened (the open call returned)");
         }
@@ -121,33 +191,47 @@ impl App {
     /// the panel's work runs and an open panel is handed the data (`sync_panel`), then the requests for the app.
     pub(super) fn on_launcher_data(&mut self) {
         self.launcher.on_data();
+        self.hand_panel_data();
+        self.arm_launcher_timer();
+    }
+
+    /// The panel's work runs and an open panel is handed the launcher's data (`sync_panel`), then the requests for the
+    /// app run.
+    fn hand_panel_data(&mut self) {
         self.launcher.sync_panel();
         for request in self.launcher.take_requests() {
             self.launcher_request(request);
         }
-        self.arm_launcher_timer();
     }
 
     fn launcher_request(&mut self, request: AppRequest) {
-        match request {
+        match plan_request(&request, self.quitting, self.settings.launcher.enabled) {
+            Reaction::Ignore => {}
             // The footer's "Windows Start": the panel is closed already; Windows' Start opens on the panel's monitor.
-            AppRequest::WindowsStart => crate::top_bar::open_windows_start(self.launcher_monitor),
+            Reaction::WindowsStart => crate::top_bar::open_windows_start(self.launcher_monitor),
             // A restart or shutdown was refused: the panel opens again on its monitor and shows why.
-            AppRequest::PowerRefused(_) => {
-                self.show_launcher(self.launcher_monitor, None, false, None);
-            }
+            Reaction::Reopen => self.show_launcher(self.launcher_monitor, None, false, None),
         }
     }
 
     /// The `launcher.*` settings changed (and at start): the launcher's workers, history and pins follow, the Win key
-    /// machine and the Start click are switched, and a panel that is open while the launcher is off closes.
+    /// machine and the Start click are switched, a panel that is open while the launcher is off closes, and one that stays
+    /// open is handed the new data.
     pub(super) fn sync_launcher(&mut self) {
-        let l = &self.settings.launcher;
+        let (enabled, win_key) = {
+            let l = &self.settings.launcher;
+            (l.enabled, l.win_key)
+        };
         self.launcher.apply_settings(&self.settings);
-        self.switch.set_launcher(l.enabled && l.win_key);
-        crate::top_bar::set_launcher_start(l.enabled);
-        if !l.enabled && self.launcher.is_open() {
+        let open = self.launcher.is_open();
+        if !enabled && open {
+            // Before the hook's gate goes off: the close gives back the keys the hook still holds for this panel.
             self.launcher.close();
+        }
+        self.switch.set_launcher(enabled && win_key);
+        crate::top_bar::set_launcher_start(enabled);
+        if enabled && open {
+            self.hand_panel_data();
         }
         self.arm_launcher_timer();
     }
@@ -157,9 +241,13 @@ impl App {
         self.launcher.ui_ready();
     }
 
-    /// The PC resumed from sleep: the pending-updates answer is dropped.
+    /// The PC resumed from sleep: the pending-updates answer is dropped, and an open panel is handed what that changed.
     pub(super) fn on_launcher_resume(&mut self) {
         self.launcher.on_resume();
+        if self.launcher.is_open() {
+            self.hand_panel_data();
+            self.arm_launcher_timer();
+        }
     }
 
     /// Sets the one timer for the launcher's deadline (the history write), or kills it when nothing waits. Called after
@@ -169,6 +257,11 @@ impl App {
             Some(at) => msgs::set_timer(TIMER_LAUNCHER, timer_ms(at, Instant::now())),
             None => msgs::kill_timer(TIMER_LAUNCHER),
         }
+    }
+
+    /// The session is ending (`WM_ENDSESSION`): a pick that still waits for the delayed history write goes to the file now.
+    pub(super) fn flush_launcher_history(&mut self) {
+        self.launcher.flush_history();
     }
 
     /// `TIMER_LAUNCHER`: the deadline is due.
