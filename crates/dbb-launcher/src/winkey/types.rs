@@ -84,12 +84,27 @@ pub enum Ahead {
     Drop,
 }
 
+/// Where the mask key of a held Win key may be sent (`docs/start-launcher.md` 2.1, "Strategies"). The machine never
+/// swallows a Win event; the caller may, for the `Up` of a hold, replace the real up by its own injected one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    /// Not the start or the end of a Win hold.
+    No,
+    /// This Win down starts a hold (the machine is in `WinHeld`): the mask of `mask` may wait for the matching up.
+    Down,
+    /// This is the up of the held Win key, whether the hold was clean or not: if the caller put the mask off, it is
+    /// owed now, and the caller may replace this up by `mask key, same up` (never lose it: when its own `SendInput`
+    /// fails the real up passes). Every `Down` is closed by exactly one `Up`, unless the up is never seen.
+    Up,
+}
+
 /// The machine's answer to one event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub swallow: bool,
     /// Inject `0xE8` down and up (tag [`MASK_TAG`]) after this event.
     pub mask: bool,
+    pub tap: Tap,
     pub mouse: MouseHook,
     pub post: Option<Cmd>,
     pub ahead: Ahead,
@@ -100,6 +115,7 @@ impl Verdict {
     pub const PASS: Verdict = Verdict {
         swallow: false,
         mask: false,
+        tap: Tap::No,
         mouse: MouseHook::Keep,
         post: None,
         ahead: Ahead::Keep,

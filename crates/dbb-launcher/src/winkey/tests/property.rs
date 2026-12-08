@@ -33,6 +33,7 @@ struct Seen {
     esc_swallows: u32,
     lost_ups: u32,
     failed_posts: u32,
+    tap_ups: u32,
 }
 
 struct World {
@@ -49,6 +50,8 @@ struct World {
     /// What the UI has acknowledged, and the open it will acknowledge next.
     acked: u32,
     ack_due: Option<u32>,
+    /// A `Tap::Down` was given and its `Tap::Up` has not come (a lost up leaves it set until the next `Tap::Down`).
+    owed: bool,
     stats: Seen,
 }
 
@@ -64,6 +67,7 @@ impl World {
             armed: false,
             acked: 0,
             ack_due: None,
+            owed: false,
             stats: Seen::default(),
         }
     }
@@ -180,12 +184,14 @@ impl World {
     fn run(&mut self, k: KeyIn, f: Facts) {
         let must_mask = self.must_mask(&k, f);
         let held_before = self.buf.held(k.vk);
+        let before = self.m.state;
         let v = self.m.key(k, f);
         let ctx = format!("{k:?} {f:?} {v:?} state {:?}", self.m.state);
         if k.own {
             assert_eq!(v, Verdict::PASS, "an own event was touched: {ctx}");
             return;
         }
+        self.check_tap(before, &k, v, &ctx);
         let win = k.vk == VK_LWIN || k.vk == VK_RWIN;
         assert!(!(win && v.swallow), "a Win event was swallowed: {ctx}");
         assert!(
@@ -210,6 +216,29 @@ impl World {
             self.ack_due = if ok { Some(seq) } else { self.ack_due };
         }
         self.settle(&ctx);
+    }
+
+    /// The mask hand-off (`Tap`): `Down` only on a Win down that starts a masked hold, `Up` exactly on the up of the held
+    /// Win key and only after a `Down`. Neither is ever swallowed, so a caller that replaces the up by its own injected
+    /// one (or lets the real one pass when that fails) never loses a Win event.
+    fn check_tap(&mut self, before: State, k: &KeyIn, v: Verdict, ctx: &str) {
+        let ends_hold = k.up && matches!(before, State::WinHeld { vk, .. } if vk == k.vk);
+        assert_eq!(v.tap == Tap::Up, ends_hold, "tap up mismatch: {ctx}");
+        match v.tap {
+            Tap::Down => {
+                let held = matches!(self.m.state, State::WinHeld { vk, .. } if vk == k.vk);
+                assert!(!k.up && v.mask && !v.swallow && held, "bad tap down: {ctx}");
+                self.owed = true;
+            }
+            Tap::Up => {
+                assert!(self.owed, "a tap up without a tap down: {ctx}");
+                assert!(!v.swallow && k.up, "a tap up was swallowed: {ctx}");
+                assert_eq!(self.m.state, State::Idle, "{ctx}");
+                self.owed = false;
+                self.stats.tap_ups += 1;
+            }
+            Tap::No => {}
+        }
     }
 
     /// A swallowed up always follows a swallowed down of the same key (Esc included).
@@ -420,7 +449,9 @@ fn the_machine_keeps_its_invariants_and_finds_its_way_back() {
         total.esc_swallows += s.esc_swallows;
         total.lost_ups += s.lost_ups;
         total.failed_posts += s.failed_posts;
+        total.tap_ups += s.tap_ups;
     }
+    assert!(total.tap_ups > 300, "tap ups {}", total.tap_ups);
     assert!(total.held > 300, "held {}", total.held);
     assert!(total.drops > 30, "drops {}", total.drops);
     assert!(total.esc_swallows > 30, "esc {}", total.esc_swallows);

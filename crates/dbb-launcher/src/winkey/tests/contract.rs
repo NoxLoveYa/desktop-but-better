@@ -73,6 +73,7 @@ fn a_win_up_after_active_went_false_opens_nothing() {
     assert_eq!(
         v,
         Verdict {
+            tap: Tap::Up, // the mask that waited for this up is still owed
             mouse: MouseHook::Disarm,
             ..Verdict::PASS
         }

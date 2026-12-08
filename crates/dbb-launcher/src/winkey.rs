@@ -11,6 +11,9 @@
 //! - The hook thread keeps one `Machine` for its whole life across hook restarts and builds it with
 //!   [`Machine::with_seq`] from the last sequence number it produced, so a restarted thread never counts below the
 //!   UI's last acknowledgement.
+//! - `Verdict::tap` lets the caller move the mask of a held Win key from its down to its up (`Tap::Down`, `Tap::Up`).
+//!   The machine's own verdict never changes: it still never swallows a Win event, and `mask` is still set on the down.
+//!   A caller that replaces the up by its own injected one must pass the real up when that injection fails.
 //! - [`MASK_TAG`] and [`LADDER_TAG`] must equal `switcher::rules`'s mask tag and `dbb_activate::LADDER_TAG`
 //!   (L10 asserts it in a test).
 
@@ -18,7 +21,7 @@ use crate::typeahead::{KeySet, CAP};
 
 mod types;
 
-pub use types::{Ahead, Cmd, Facts, KeyIn, Mouse, MouseHook, Trigger, Verdict};
+pub use types::{Ahead, Cmd, Facts, KeyIn, Mouse, MouseHook, Tap, Trigger, Verdict};
 
 /// `dwExtraInfo` of the mask key (`VK 0xE8`, "DBMK") the takeover injects after a Win down.
 pub const MASK_TAG: usize = 0x4442_4D4B;
@@ -278,6 +281,7 @@ impl Machine {
         };
         Verdict {
             mask: true,
+            tap: Tap::Down,
             mouse: MouseHook::Arm,
             ..Verdict::PASS
         }
@@ -318,6 +322,7 @@ impl Machine {
         } else if k.up {
             self.state = State::Idle;
             v.mouse = MouseHook::Disarm;
+            v.tap = Tap::Up;
             if clean && f.active {
                 v.post = Some(self.open_or_close(f, k.time, Trigger::WinKey));
             }

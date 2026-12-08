@@ -75,7 +75,30 @@ So the takeover never swallows a Win key event: it lets Win down through, then i
 `MASK_TAG`). Windows sees Win, `0xE8`, …, Win up and does not open Start; Win+E, Win+R, Win+X, Win+D, Win+L, Win+V,
 Win+Tab, Win+Shift+S, Win+arrows, Win+numbers, Win+. and the Copilot key (Win+Shift+F23) see a held Win as before
 [U: D2 checks each]. Because neither half of the Win key is ever swallowed, no key can be left logically down, whatever
-fails.
+fails. (This is the `down` strategy. The default `up` strategy replaces the real up by an injected one; see "Strategies"
+below for why that cannot leave a key down.)
+
+**Strategies (`DBB_WIN_MASK`, A/B while Start still opens).** Owner report 2026-12-08, build 26300: with the mask sent
+after the down, Windows' Start opens as well [U: the likely cause is the order: the injected mask is queued behind the Win
+down but may reach the shell before it processes that down, so no key sits between the down and the up]. The hook reads
+`DBB_WIN_MASK` once, when its thread starts, and logs `launcher: Win mask strategy <name>`; an unknown value logs a warning
+and uses the default. Set it in the environment of the process that starts dbb, then restart dbb.
+
+| value | what the hook does |
+|---|---|
+| `up` (default) | The Win down passes with no mask. On the up of a hold (any hold the machine began, clean or not: `Verdict::tap` is `Tap::Up`) the real up is **swallowed** and one `SendInput` injects `0xE8` down, `0xE8` up, and the up of the same Win key, all tagged `MASK_TAG`. Windows sees the mask right before the release. |
+| `down` | The behaviour before this note: `0xE8` down and up right after the Win down. |
+| `both` | `down`, and the `up` sequence too. |
+| `vkff` | Like `down`, with `VK 0xFF` (also unassigned) instead of `0xE8`. |
+
+`up` is the default because it is the only order that does not depend on how the system queues events a procedure
+injects: by the up, the down was processed long ago, and the three injected events reach Windows in one batch. Ctrl+Win
+and Shift+Win (no hold, no up waited for) are masked at the down under every strategy. A Win key is never lost or left
+down: the injected events carry `MASK_TAG`, so both machines skip them (the injected up is never swallowed or handled
+again, no loop); the real up is swallowed only when `SendInput` took all three events, and passes when it took fewer or
+none. One line per open from the Win key, written by the UI thread after the open is handled:
+`launcher: Win open 3: mask strategy up, this press masked yes, mask keys sent 5 (0 failed)` (`this press masked`: a mask
+was sent for the last Win press the machine took; the counts are the hook's totals since the process started).
 
 ### 2.2 The machine (`dbb_launcher::winkey`, pure)
 
@@ -103,7 +126,8 @@ Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
 
 The facts the UI keeps in atomics: `active` (§2.4), `panel_open`, `acked` (last open number the UI took). Mouse input per
 event (only while the scoped mouse hook of §2.3 exists): `Button` or `Wheel`. Output (`Verdict`): `swallow`, `mask`
-(inject `0xE8` down+up), `mouse` (`Arm` / `Disarm` / keep; the caller's `Arm` and `Disarm` must be idempotent), `post`
+(inject `0xE8` down+up), `tap` (`Down`: this Win down starts a hold; `Up`: this is the up of the held Win key, so a
+mask that waited is owed now and the caller may replace the up; §2.1 "Strategies"), `mouse` (`Arm` / `Disarm` / keep; the caller's `Arm` and `Disarm` must be idempotent), `post`
 (`Open { seq, trigger }` or `Close { seq }`), `ahead` (`Hold` / `Flush` / `Drop`).
 
 States: `Idle`, `WinHeld { vk, clean, since, armed }`, `EscHeld { opened }`, `Opening { since, seq }`. A fresh (not

@@ -4,43 +4,34 @@
 use std::sync::atomic::Ordering;
 
 use windows::Win32::UI::Accessibility::{SKF_STICKYKEYSON, STICKYKEYS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, VIRTUAL_KEY,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT};
 use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPI_GETSTICKYKEYS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 use super::ui::COUNTERS;
+use super::winmask::mask_inputs;
 use crate::switcher::keys::MASK_VK;
-use crate::switcher::rules::{Physical, MASK_TAG};
+use crate::switcher::rules::Physical;
 
 /// The mask key, down and up (`docs/window-switching.md` 3.3): the app in front saw Alt go down and gets no Tab, so
 /// Windows would open its menu when Alt goes up. A key typed in between, even one nothing is bound to, ends that. Sent
 /// from the procedure itself, not after it: Alt's release may be the next event the system takes. `true`: both events
 /// were taken.
 pub fn send_mask_key() -> bool {
-    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(MASK_VK),
-                wScan: 0,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: MASK_TAG,
-            },
-        },
-    };
-    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
-    // SAFETY: `inputs` is a live array and the size is that of one `INPUT`.
-    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    let inputs = mask_inputs(MASK_VK);
+    send_counted(&inputs) as usize == inputs.len()
+}
+
+/// Sends a batch that holds a mask key and counts it (`masks`, and `mask_failures` when the system did not take every
+/// event). Returns how many events the system took.
+pub(super) fn send_counted(inputs: &[INPUT]) -> u32 {
+    let sent = send_inputs(inputs);
     COUNTERS.masks.fetch_add(1, Ordering::Relaxed);
-    if sent != 2 {
+    if sent as usize != inputs.len() {
         COUNTERS.mask_failures.fetch_add(1, Ordering::Relaxed);
     }
-    sent == 2
+    sent
 }
 
 /// The physical key states the Win machine needs for a key down of `vk`, read before the event is processed.

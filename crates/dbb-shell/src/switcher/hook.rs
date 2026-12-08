@@ -44,6 +44,7 @@ mod mouse;
 mod proc;
 mod replay;
 mod ui;
+mod winmask;
 mod winstate;
 use decide::{settle, Part};
 use hooks::HOOKS;
@@ -75,6 +76,18 @@ pub fn ack_launcher(seq: u32) {
 /// keys it held, in its own loop. A flush of an earlier open is ignored by the machine.
 pub fn flush_typeahead(seq: u32) {
     post_thread(HOOK_TID.load(Ordering::Acquire), MSG_FLUSH, seq as usize);
+}
+
+/// The UI's one log line of an open number `seq` that came from the Win key: the mask strategy, whether this press was
+/// masked, and the hook's mask totals (`docs/start-launcher.md` 2.1, "Strategies").
+pub fn win_open_line(seq: u32) -> String {
+    winmask::report(
+        seq,
+        winmask::strategy(),
+        ui::press_masked(),
+        COUNTERS.masks.load(Ordering::Relaxed),
+        COUNTERS.mask_failures.load(Ordering::Relaxed),
+    )
 }
 
 /// The command and the tick of a [`crate::switcher::WM_APP_LAUNCHER`] message (`wParam`, `lParam`).

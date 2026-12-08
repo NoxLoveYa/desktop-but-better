@@ -9,6 +9,7 @@ fn idle_win_down_passes_masks_and_arms_the_mouse() {
             v,
             Verdict {
                 mask: true,
+                tap: Tap::Down,
                 mouse: MouseHook::Arm,
                 ..Verdict::PASS
             }
@@ -182,6 +183,7 @@ fn win_up_clean_with_the_panel_closed_posts_open_and_waits_for_the_post() {
     assert_eq!(
         v,
         Verdict {
+            tap: Tap::Up,
             mouse: MouseHook::Disarm,
             post: open_cmd(1, Trigger::WinKey),
             ..Verdict::PASS
@@ -210,6 +212,7 @@ fn win_up_clean_with_the_panel_open_posts_close() {
     assert_eq!(
         v,
         Verdict {
+            tap: Tap::Up,
             mouse: MouseHook::Disarm,
             post: Some(Cmd::Close { seq: 0 }),
             ..Verdict::PASS
@@ -300,4 +303,43 @@ fn a_win_down_after_a_lost_up_starts_a_new_hold() {
     let v = m.key(dn(VK_LWIN, 3000), IDLE);
     assert_eq!((v.mask, v.mouse), (true, MouseHook::Arm));
     assert!(m.key(up(VK_LWIN, 3050), IDLE).post.is_some());
+}
+
+#[test]
+fn tap_marks_the_start_and_the_end_of_a_hold_and_nothing_else() {
+    let mut m = Machine::new();
+    assert_eq!(m.key(dn(VK_LWIN, 0), IDLE).tap, Tap::Down);
+    assert_eq!(m.key(rep(VK_LWIN, 500), IDLE).tap, Tap::No);
+    // A letter spoils the hold, but its Win up still ends it: the mask that waited for the up is owed anyway.
+    assert_eq!(m.key(dn(E, 600), IDLE).tap, Tap::No);
+    assert_eq!(m.key(up(E, 650), IDLE).tap, Tap::No);
+    let v = m.key(up(VK_LWIN, 700), IDLE);
+    assert_eq!((v.tap, v.swallow, v.post), (Tap::Up, false, None));
+    assert_eq!(
+        m.key(up(VK_LWIN, 750), IDLE).tap,
+        Tap::No,
+        "one up per hold"
+    );
+}
+
+#[test]
+fn ctrl_win_and_a_win_the_machine_does_not_take_have_no_hold_to_wait_for() {
+    let mut m = Machine::new();
+    let ctrl = KeyIn {
+        ctrl: true,
+        ..dn(VK_LWIN, 0)
+    };
+    let v = m.key(ctrl, IDLE);
+    assert_eq!(
+        (v.mask, v.tap),
+        (true, Tap::No),
+        "masked now: no up will wait"
+    );
+    assert_eq!(m.key(up(VK_LWIN, 50), IDLE).tap, Tap::No);
+    let alt = KeyIn {
+        alt: true,
+        ..dn(VK_LWIN, 100)
+    };
+    assert_eq!(m.key(alt, IDLE).tap, Tap::No);
+    assert_eq!(m.key(up(VK_LWIN, 150), IDLE).tap, Tap::No);
 }

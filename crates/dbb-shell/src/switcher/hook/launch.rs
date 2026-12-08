@@ -11,16 +11,20 @@ use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use dbb_launcher::winkey::{Cmd, MouseHook, TYPEAHEAD_MS};
+use dbb_launcher::winkey::{Cmd, MouseHook, Tap, Verdict, TYPEAHEAD_MS};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
 
 use super::cmd::encode;
 use super::decide::Part;
-use super::keyio::{read_physical, send_inputs};
+use super::keyio::{read_physical, send_counted, send_inputs};
 use super::replay::{Batch, Held};
-use super::ui::{front_fullscreen, launcher_active, launcher_facts, COUNTERS, LAST_OPEN};
+use super::ui::{
+    front_fullscreen, launcher_active, launcher_facts, press_masked, set_press_masked, COUNTERS,
+    LAST_OPEN,
+};
+use super::winmask;
 use super::winstate::{Stepped, TimerAct, WinState};
 use super::{mouse, post_thread, MSG_ARM_MOUSE, MSG_DISARM_MOUSE, MSG_LOST};
 use crate::switcher::rules::{needs_physical, win_key_in, Physical};
@@ -45,6 +49,8 @@ pub(super) fn with_state<R>(f: impl FnOnce(&mut WinState) -> R) -> Option<R> {
 /// A fresh machine for a thread that starts: its numbers continue above the last open any earlier thread produced.
 pub(super) fn reset() {
     with_state(|s| *s = WinState::new(LAST_OPEN.load(Ordering::Acquire)));
+    // Reads `DBB_WIN_MASK` and logs the strategy now, so the procedure never reads the environment.
+    winmask::strategy();
 }
 
 /// Runs the Win machine for one raw event and does what its verdict says (post, mask request, timer, mouse hook, replay).
@@ -67,13 +73,40 @@ pub(super) fn key_part(app: isize, vk: u32, scan: u32, flags: u32, time: u32) ->
         ))
     })
     .flatten();
-    stepped.map_or_else(Part::default, |st| carry_out(app, time, st))
+    stepped.map_or_else(Part::default, |st| carry_out(app, (vk, flags, time), st))
 }
 
-/// What the verdict asks of the thread, in the order the spec gives: the post and its result, the timer, the mouse hook,
-/// the type-ahead. The Win key itself is never swallowed (the machine only asks for Ctrl+Esc and the held keys).
-fn carry_out(app: isize, tick: u32, st: Stepped) -> Part {
+/// What the strategy (`winmask`) wants sent for this Win event: the mask key after a Win down, or, for the up of a hold,
+/// the replacement of the real up. `true`: the real up was replaced (all three injected events were taken) and the
+/// caller swallows it. When the system takes less, nothing is swallowed and the real up passes: no Win key is left down.
+fn send_win_mask(vk: u32, flags: u32, v: Verdict) -> bool {
+    let s = winmask::strategy();
+    if v.tap == Tap::Down {
+        set_press_masked(false);
+    }
+    if let Some(mask_vk) = winmask::down_mask(s, v) {
+        let batch = winmask::mask_inputs(mask_vk);
+        let all = send_counted(&batch) as usize == batch.len();
+        if v.tap == Tap::Down {
+            set_press_masked(all);
+        }
+        return false;
+    }
+    if !winmask::replaces_up(s, v) {
+        return false;
+    }
+    let replaced = winmask::replace_up(&winmask::up_batch(s, vk, flags), send_counted);
+    set_press_masked(replaced || press_masked());
+    replaced
+}
+
+/// What the verdict asks of the thread, in the order the spec gives: the mask key (before the post, so the UI's line of
+/// an open reads the final state), the post and its result, the timer, the mouse hook, the type-ahead. `event` is the
+/// raw `(vk, flags, tick)`. The machine never swallows a Win key; only a replaced Win up is swallowed, here.
+fn carry_out(app: isize, event: (u32, u32, u32), st: Stepped) -> Part {
+    let (vk, flags, tick) = event;
     let v = st.verdict;
+    let replaced = send_win_mask(vk, flags, v);
     if let Some(cmd) = v.post {
         if let Cmd::Open { seq, .. } = cmd {
             LAST_OPEN.store(seq, Ordering::Release);
@@ -91,8 +124,8 @@ fn carry_out(app: isize, tick: u32, st: Stepped) -> Part {
     }
     send_held(st.held);
     Part {
-        swallow: v.swallow,
-        mask: v.mask,
+        swallow: v.swallow || replaced,
+        mask: false, // sent above, with the strategy's key
     }
 }
 
