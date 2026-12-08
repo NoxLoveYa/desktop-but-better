@@ -84,6 +84,7 @@ impl Host {
             Raw::ToActive(event) => Ok(self.content.event(event)),
             Raw::Activated => {
                 self.content.raised();
+                self.follow_content();
                 Err(Outcome::Stay)
             }
             Raw::Event(event) => {

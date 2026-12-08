@@ -21,14 +21,21 @@ use windows::{
 
 use super::{bgra_to_premultiplied_rgba, render::read_bgra, IconImage};
 
-/// `SHIL_SMALL`, `SHIL_LARGE`, `SHIL_EXTRALARGE` and `SHIL_JUMBO`: the system image lists, 16, 32, 48 and 256 px.
+/// `SHIL_SMALL`, `SHIL_LARGE`, `SHIL_EXTRALARGE` and `SHIL_JUMBO`: the system image lists. At 100 % scale they are 16, 32,
+/// 48 and 256 px; the first three follow the system DPI in a DPI-aware process (at 150 % the large list is 48 px), the
+/// jumbo list is always 256 px.
 const SHIL_SMALL: i32 = 1;
 const SHIL_LARGE: i32 = 0;
 const SHIL_EXTRALARGE: i32 = 2;
 const SHIL_JUMBO: i32 = 4;
 
-/// The system image list to draw an icon of `px` from: the smallest of the four sizes that is at least `px` (the jumbo
-/// list for anything above 48). The icon is taken at that size and drawn by the caller at `px`.
+/// The size a picture the shell has no 256 px version of takes in the jumbo list's corner: the extra large list's size
+/// at 100 % scale.
+const CORNER: u32 = 48;
+
+/// The system image list to draw an icon of `px` from: the smallest of the four sizes that is at least `px`, taking the
+/// sizes at 100 % scale (the jumbo list for anything above 48). The icon is taken at that size and drawn by the caller
+/// at `px`.
 pub(super) fn list_for(px: u32) -> i32 {
     match px {
         0..=16 => SHIL_SMALL,
@@ -81,14 +88,59 @@ fn render_type_inner(ext: &str, px: u32) -> windows::core::Result<IconImage> {
     if got == 0 {
         return Err(E_FAIL.into());
     }
+    let wanted = list_for(px);
+    let image = read_from_list(wanted, info.iIcon)?;
+    // Many types have no 256 px picture: the jumbo list then returns a 256 px image with the small one in its top left
+    // corner. That one is read from the extra large list instead.
+    if wanted == SHIL_JUMBO && in_corner(&image.rgba, image.w, image.h) {
+        return read_from_list(SHIL_EXTRALARGE, info.iIcon);
+    }
+    Ok(image)
+}
+
+/// The picture `index` of the system image list `list`.
+fn read_from_list(list: i32, index: i32) -> windows::core::Result<IconImage> {
     // SAFETY: a plain call; the list belongs to the system and the COM wrapper releases our reference.
-    let list: IImageList = unsafe { SHGetImageList(list_for(px)) }?;
+    let list: IImageList = unsafe { SHGetImageList(list) }?;
     // SAFETY: a plain call on the list; the icon is ours and destroyed below.
-    let icon = unsafe { list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) }?;
+    let icon = unsafe { list.GetIcon(index, ILD_TRANSPARENT.0) }?;
     let image = read_icon(icon);
     // SAFETY: `GetIcon` hands the icon over and nothing uses it any more.
     let _ = unsafe { DestroyIcon(icon) };
     image
+}
+
+/// The box (left, top, right, bottom; right and bottom excluded) of the pixels of a `w` by `h` image of 4 byte pixels
+/// (alpha last, BGRA or RGBA alike) whose alpha is not 0. `None`: the image is empty.
+pub(super) fn opaque_box(pixels: &[u8], w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+    let mut found: Option<(u32, u32, u32, u32)> = None;
+    if w == 0 {
+        return found;
+    }
+    let rows = pixels
+        .as_chunks::<4>()
+        .0
+        .chunks_exact(w as usize)
+        .take(h as usize);
+    for (y, row) in (0..).zip(rows) {
+        for (x, p) in (0..).zip(row) {
+            if p[3] != 0 {
+                let (l, t, r, b) = found.unwrap_or((x, y, x + 1, y + 1));
+                found = Some((l.min(x), t.min(y), r.max(x + 1), b.max(y + 1)));
+            }
+        }
+    }
+    found
+}
+
+/// The picture fits in the top left [`CORNER`] by [`CORNER`] pixels of an image that is larger than that: the shell had
+/// no picture of that size and drew a smaller one in the corner. An empty image or one that is no larger than the corner
+/// is not.
+pub(super) fn in_corner(pixels: &[u8], w: u32, h: u32) -> bool {
+    w > CORNER
+        && h > CORNER
+        && opaque_box(pixels, w, h)
+            .is_some_and(|(_, _, right, bottom)| right <= CORNER && bottom <= CORNER)
 }
 
 /// The pixels of `icon`: its colour bitmap, with the alpha it carries, or from its mask when it carries none.

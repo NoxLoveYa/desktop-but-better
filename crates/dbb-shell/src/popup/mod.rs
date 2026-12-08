@@ -165,7 +165,8 @@ pub enum Event {
     Char(char),
     /// One tick of the popup's frame clock, only while [`Content::animating`] is `true`: `now` is the compositor's time
     /// (QPC, 100 ns) to evaluate the animation at. The host draws after it only when the monitor's frame limit says a
-    /// frame is due (the tick that ends the run always draws).
+    /// frame is due (the tick that ends the run always draws). `now == i64::MAX` means "finish now" (no clock could be
+    /// made, see [`Content::animating`]).
     Frame {
         now: i64,
     },
@@ -360,6 +361,10 @@ pub trait Content {
     }
     /// The content moves (an open or close motion): the host holds a frame clock and sends [`Event::Frame`] on every tick
     /// until this turns `false`, which is asked after every event. Nothing runs at rest. `false` by default.
+    ///
+    /// When the host cannot make a frame clock it sends one [`Event::Frame`] with `now == i64::MAX` instead: "finish
+    /// now", the content jumps to the end state of its motion (so it must not do arithmetic on `now` that can overflow,
+    /// and must stop animating).
     fn animating(&self) -> bool {
         false
     }
@@ -437,6 +442,8 @@ struct Host {
     veiled: bool,
     /// The frame clock and its pacing, made when the content first animates (`host::motion`).
     pacer: Option<frame::Pacer<FrameClock>>,
+    /// The frame clock could not be made (logged once): a content that animates is told to finish at once instead.
+    no_clock: bool,
     /// Where the caret and the IME windows were put last (`host::motion`).
     caret: text::CaretTracker,
 }

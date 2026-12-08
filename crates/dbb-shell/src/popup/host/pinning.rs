@@ -16,6 +16,8 @@ impl Host {
     /// The active popup becomes pinned: the mouse and the foreground go back, nothing is held.
     pub(in crate::popup) fn pin(&mut self) {
         stop_alt_keys(self.windows[0].input_hwnd());
+        // A pinned popup no longer follows the text field (`follow_content`): nothing of it is left behind.
+        self.end_text();
         self.release();
         self.windows[0].set_activatable(false);
         // SAFETY: a plain call.

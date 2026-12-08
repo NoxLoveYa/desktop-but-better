@@ -65,13 +65,13 @@ impl IconKey {
 
     /// The key of the file type `ext` at `px`: `type:.docx`, with the extension lower case and one leading dot (`docx`,
     /// `.DOCX` and ` .Docx ` are all `.docx`). Pure: nothing is looked up, no file is touched. `None` for what is not an
-    /// extension: empty, longer than 32 characters, a second dot, a path separator, a drive colon, a wildcard or any
-    /// other character but letters, digits and `_-+#` (the name only goes to the shell as a name, but it must never be
+    /// extension: empty, longer than 32 bytes, a second dot, a path separator, a drive colon, a wildcard or any other
+    /// character but ASCII letters, digits and `_-+#` (the name only goes to the shell as a name, but it must never be
     /// able to point at anything).
     pub fn for_type(ext: &str, px: u32) -> Option<Self> {
         let ext = ext.trim();
         let bare = ext.strip_prefix('.').unwrap_or(ext);
-        let fine = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '+' | '#');
+        let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '#');
         if bare.is_empty() || bare.len() > 32 || !bare.chars().all(fine) {
             return None;
         }

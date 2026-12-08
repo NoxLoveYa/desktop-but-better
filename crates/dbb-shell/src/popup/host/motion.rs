@@ -14,23 +14,41 @@ use crate::popup::{
 impl Host {
     /// After an event, and at open: the frame clock and the text input follow what the content says now.
     pub(in crate::popup) fn follow_content(&mut self) {
-        self.follow_frames();
+        // A redraw the run still owed when it ended (or the jump of a content with no clock) is drawn now; the popup has
+        // no way to close from here, so a content with no window left is left to its next event.
+        if self.follow_frames() {
+            let plans = self.content.plan();
+            if !plans.is_empty() {
+                self.sync(plans);
+            }
+        }
         if !self.mode.is_pinned() {
             // The message loop asks `popup::wants_text` for the window that has the keyboard: the active popup's first.
             text::set_wanting(self.windows[0].input_hwnd(), self.content.wants_text());
         }
     }
 
-    /// The clock is held while the content animates (made when it first does) and given back when it stops.
-    fn follow_frames(&mut self) {
+    /// The clock is held while the content animates (made when it first does) and given back when it stops. `true`: a
+    /// frame is owed to the screen (the last redraw of the motion was skipped by the limit, or the content jumped to its
+    /// end because there is no clock).
+    fn follow_frames(&mut self) -> bool {
         let animating = self.content.animating();
-        if self.pacer.is_none() && animating {
+        if self.pacer.is_none() && animating && !self.no_clock {
             let input = hwnd(self.windows[0].input_hwnd());
             match FrameClock::new(input, WM_FRAME, FrameClockOptions::default()) {
                 Ok(clock) => self.pacer = Some(Pacer::new(clock)),
-                // The content keeps what it shows; the next event asks again.
-                Err(e) => log::warn!("popup: no frame clock ({e}); the motion does not run"),
+                Err(e) => {
+                    self.no_clock = true;
+                    log::warn!("popup: no frame clock ({e}); the motion jumps to its end");
+                }
             }
+        }
+        if frame::finishes_now(animating, self.pacer.is_some()) {
+            let reply = self.content.event(Event::Frame {
+                now: frame::FINISH_NOW,
+            });
+            self.apply_timer(reply.timer);
+            return reply.redraw;
         }
         let starting = animating && self.pacer.as_ref().is_some_and(|p| !p.is_held());
         let rate = if starting {
@@ -38,9 +56,9 @@ impl Host {
         } else {
             (1.0, 0)
         };
-        if let Some(pacer) = self.pacer.as_mut() {
-            pacer.follow(animating, || rate);
-        }
+        self.pacer
+            .as_mut()
+            .is_some_and(|pacer| pacer.follow(animating, || rate))
     }
 
     /// The frame limit of the monitor the popup is on: `motion.fps_ratio` on its refresh rate (0 Hz, no limit, while the
@@ -90,15 +108,21 @@ impl Host {
         text::apply_caret(self.windows[0].input_hwnd(), step);
     }
 
+    /// No more text for the message loop (and no half surrogate left of this popup's), no caret: the popup is closing or
+    /// pinned (a pinned popup never takes the keyboard on its own).
+    pub(in crate::popup) fn end_text(&mut self) {
+        let input = self.windows[0].input_hwnd();
+        text::set_wanting(input, false);
+        if self.caret.is_placed() {
+            self.caret.step(None);
+            text::apply_caret(input, CaretStep::Remove);
+        }
+    }
+
     /// The popup is closing: no more text for the message loop, no caret, no clock (its thread is joined before the
     /// windows go).
     pub(in crate::popup) fn end_motion_and_text(&mut self) {
-        let input = self.windows[0].input_hwnd();
-        text::set_wanting(input, false);
-        text::forget_pending();
-        if self.caret.is_placed() {
-            text::apply_caret(input, CaretStep::Remove);
-        }
+        self.end_text();
         self.pacer = None;
     }
 }

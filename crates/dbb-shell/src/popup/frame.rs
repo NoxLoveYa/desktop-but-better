@@ -25,6 +25,16 @@ thread_local! {
     pub(super) static RATIO: RefCell<FpsRatio> = RefCell::new(FpsRatio::default());
 }
 
+/// The `now` of an `Event::Frame` the host sends when it cannot make a frame clock: "finish now", the content jumps to the
+/// end of its motion (`Content::animating`).
+pub(super) const FINISH_NOW: i64 = i64::MAX;
+
+/// A content that animates (`animating`) while the popup has no clock (`has_clock`) would stay on its first frame, so the
+/// host sends it [`FINISH_NOW`].
+pub(super) fn finishes_now(animating: bool, has_clock: bool) -> bool {
+    animating && !has_clock
+}
+
 /// [`rate_of`] for the ratio the app set.
 pub(super) fn current_rate(device: Option<&str>, hz: u32) -> (f32, u32) {
     RATIO.with_borrow(|r| rate_of(r, device, hz))
@@ -60,8 +70,12 @@ impl<C: ClockControl> Pacer<C> {
     /// The content says whether it animates (`Content::animating`): the clock is taken when a run starts, given back
     /// when it ends (also when the content stopped without a tick of its own, a key that ends the motion), and left
     /// alone otherwise. `rate` is asked only when a run starts: the limit of the monitor, from [`rate_of`], and the
-    /// pacing starts over from it.
-    pub(super) fn follow(&mut self, animating: bool, rate: impl FnOnce() -> (f32, u32)) {
+    /// pacing starts over from it. The rate is read once per run on purpose (the dock reads it on every tick): a popup
+    /// motion is short, and a run that changes pace halfway would stutter more than it saves.
+    ///
+    /// Returns `true` when the run ended with a redraw still owed (the content asked for one on a tick that did not draw
+    /// and no tick came after it): the caller draws it now.
+    pub(super) fn follow(&mut self, animating: bool, rate: impl FnOnce() -> (f32, u32)) -> bool {
         match (animating, self.held) {
             (true, false) => {
                 let (ratio, hz) = rate();
@@ -70,13 +84,15 @@ impl<C: ClockControl> Pacer<C> {
                 self.owed = false;
                 self.held = true;
                 self.clock.acquire();
+                false
             }
             (false, true) => {
                 self.held = false;
-                self.owed = false;
+                let owed = std::mem::take(&mut self.owed);
                 self.clock.release();
+                owed
             }
-            _ => {}
+            _ => false,
         }
     }
 
@@ -94,6 +110,7 @@ impl<C: ClockControl> Pacer<C> {
         let want = wants || self.owed;
         self.owed = want && !due;
         if !running {
+            // The last tick drew (`should_draw`), so nothing is owed here.
             self.follow(false, || (1.0, 0));
         }
         due && want

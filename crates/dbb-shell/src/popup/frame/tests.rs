@@ -116,6 +116,31 @@ fn a_redraw_asked_for_on_a_skipped_tick_is_drawn_on_the_next_one_that_draws() {
 }
 
 #[test]
+fn a_redraw_still_owed_when_the_run_ends_without_a_tick_is_given_back_once() {
+    let (mut pacer, clock) = started(0.5, 240);
+    // Tick 1 draws; tick 2 asks for a redraw and is skipped by the limit: it is owed.
+    assert!(pacer.settle(PERIOD, PERIOD, true, true));
+    assert!(!pacer.settle(2 * PERIOD, PERIOD, true, true));
+    // A key ends the motion before tick 3: the host is told to draw what was owed.
+    assert!(pacer.follow(false, || panic!("not asked")));
+    assert_eq!(clock.0.released.get(), 1);
+    // Once: nothing is owed after that, and a run that owes nothing says no.
+    assert!(!pacer.follow(false, || panic!("not asked")));
+    let (mut pacer, _) = started(1.0, 240);
+    assert!(pacer.settle(PERIOD, PERIOD, true, true));
+    assert!(!pacer.follow(false, || panic!("not asked")));
+}
+
+#[test]
+fn a_content_that_animates_without_a_clock_is_told_to_finish() {
+    assert!(finishes_now(true, false));
+    assert!(!finishes_now(true, true));
+    assert!(!finishes_now(false, false));
+    assert!(!finishes_now(false, true));
+    assert_eq!(FINISH_NOW, i64::MAX);
+}
+
+#[test]
 fn a_stale_frame_is_the_clocks_to_skip() {
     let clock = Fake::default();
     let pacer = Pacer::new(clock.clone());

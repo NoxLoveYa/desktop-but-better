@@ -77,6 +77,22 @@ fn only_the_window_that_asked_is_looked_up_as_wanting_text() {
 }
 
 #[test]
+fn a_popup_that_ends_drops_the_half_pair_only_when_it_had_the_text() {
+    forget_pending();
+    set_wanting(10, true);
+    assert_eq!(typed_char(usize::from(HIGH_GRIN)), None);
+    // Another popup (window 11) ends: the half pair of window 10 stays, and so does its text.
+    set_wanting(11, false);
+    assert!(wants_text(10));
+    assert_eq!(typed_char(usize::from(LOW_GRIN)), Some('😀'));
+    // The one that had it ends: no text, and the half pair it left is gone.
+    assert_eq!(typed_char(usize::from(HIGH_GRIN)), None);
+    set_wanting(10, false);
+    assert!(!wants_text(10));
+    assert_eq!(typed_char(usize::from(LOW_GRIN)), None);
+}
+
+#[test]
 fn the_caret_is_made_once_moved_when_it_moves_and_made_again_when_its_size_changes() {
     let mut t = CaretTracker::default();
     assert_eq!(

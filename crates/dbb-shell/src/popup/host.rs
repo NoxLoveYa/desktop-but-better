@@ -76,6 +76,7 @@ impl Host {
             tracking: false,
             veiled: false,
             pacer: None,
+            no_clock: false,
             caret: CaretTracker::default(),
         };
         host.hidden =
@@ -92,6 +93,7 @@ impl Host {
             // Opened under a fullscreen app: nothing is on screen, so nothing runs for it.
             let timer = host.content.visibility(false);
             host.apply_timer(timer);
+            host.follow_content();
         }
         if active {
             host.capture();
@@ -224,6 +226,7 @@ impl Host {
             let plans = std::mem::take(&mut self.plans);
             self.sync(plans);
         }
+        self.follow_content();
     }
 
     /// Puts the windows where `plans` says, paints them and shows the ones that are new. Hides the ones past the end.

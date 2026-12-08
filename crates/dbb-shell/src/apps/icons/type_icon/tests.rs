@@ -14,7 +14,8 @@ fn the_type_key_is_the_normalised_extension_and_the_size() {
     let ext = |e: &str| key(e).and_then(|k| k.type_ext().map(str::to_string));
     assert_eq!(ext("c++").as_deref(), Some(".c++"));
     assert_eq!(ext("7z").as_deref(), Some(".7z"));
-    assert_eq!(ext("Ünï").as_deref(), Some(".ünï"));
+    // ASCII only: the registry's extensions are, and a letter outside it never names a type.
+    assert_eq!(ext("Ünï"), None);
 }
 
 #[test]
@@ -94,6 +95,53 @@ fn the_mask_gives_the_alpha_of_an_icon_that_has_none() {
     assert_eq!(bgra, [10, 20, 30, 255, 0, 0, 0, 0]);
 }
 
+/// A `w` by `h` image of BGRA pixels, transparent but for the pixels in `lit` (x, y).
+fn image_with(w: u32, h: u32, lit: &[(u32, u32)]) -> Vec<u8> {
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    for &(x, y) in lit {
+        pixels[((y * w + x) * 4 + 3) as usize] = 255;
+    }
+    pixels
+}
+
+#[test]
+fn the_box_is_the_pixels_that_are_not_transparent() {
+    assert_eq!(opaque_box(&image_with(8, 8, &[]), 8, 8), None);
+    assert_eq!(opaque_box(&[], 0, 0), None);
+    assert_eq!(
+        opaque_box(&image_with(8, 8, &[(3, 2)]), 8, 8),
+        Some((3, 2, 4, 3))
+    );
+    let two = image_with(8, 8, &[(1, 5), (6, 2)]);
+    assert_eq!(opaque_box(&two, 8, 8), Some((1, 2, 7, 6)));
+    // Colour without alpha is no picture.
+    let mut ghost = image_with(4, 4, &[]);
+    ghost[0] = 200;
+    assert_eq!(opaque_box(&ghost, 4, 4), None);
+}
+
+#[test]
+fn a_small_picture_in_the_corner_of_a_jumbo_image_is_told_apart() {
+    // The picture of a 32 px type in the corner of a 256 px image.
+    let corner = image_with(256, 256, &[(0, 0), (31, 31), (47, 47)]);
+    assert!(in_corner(&corner, 256, 256));
+    // One pixel past the corner on either side, or a picture in the middle: a real jumbo picture.
+    assert!(!in_corner(
+        &image_with(256, 256, &[(0, 0), (48, 10)]),
+        256,
+        256
+    ));
+    assert!(!in_corner(
+        &image_with(256, 256, &[(0, 0), (10, 48)]),
+        256,
+        256
+    ));
+    assert!(!in_corner(&image_with(256, 256, &[(100, 100)]), 256, 256));
+    // An empty image is not read again; an image that is no larger than the corner has no corner.
+    assert!(!in_corner(&image_with(256, 256, &[]), 256, 256));
+    assert!(!in_corner(&image_with(48, 48, &[(1, 1)]), 48, 48));
+}
+
 /// Reads the shell's icons for a few extensions: no window, no file, nothing launched. Run with
 /// `-- --ignored the_shell_has_icons_for_common_extensions`.
 #[test]
@@ -112,6 +160,9 @@ fn the_shell_has_icons_for_common_extensions() {
         (".docx", 32),
         (".png", 48),
         (".zip", 96),
+        (".txt", 96),
+        (".docx", 96),
+        (".png", 256),
         (".zzzzq", 32),
     ] {
         let started = std::time::Instant::now();
@@ -126,8 +177,9 @@ fn the_shell_has_icons_for_common_extensions() {
                     .iter()
                     .filter(|p| p[3] == 255)
                     .count();
+                let bounds = opaque_box(&i.rgba, i.w, i.h);
                 println!(
-                    "{ext} at {px}: {}x{}, {opaque} opaque px, {ms:.1} ms",
+                    "{ext} at {px}: {}x{}, {opaque} opaque px, box {bounds:?}, {ms:.1} ms",
                     i.w, i.h
                 );
             }
