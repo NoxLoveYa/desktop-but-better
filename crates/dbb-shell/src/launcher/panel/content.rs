@@ -78,7 +78,11 @@ pub(super) struct Panel {
     pub(super) pressed: Option<Press>,
     /// Wheel units not yet a whole notch.
     pub(super) wheel: i32,
-    first_paint: bool,
+    pub(super) first_paint: bool,
+    /// The work area and scale of the monitor the panel is moving to (`follow`).
+    pub(super) dest: Option<(RectI, u32)>,
+    /// The panel's clock when its window last moved to another monitor (`follow::SETTLE_MS`).
+    pub(super) moved_at: Option<u64>,
     /// A pick left the foreground to what it opened.
     pub(super) gives_fg: bool,
     /// The clock the session last got: its timer counts from it.
@@ -125,6 +129,8 @@ impl Panel {
             pressed: None,
             wheel: 0,
             first_paint: true,
+            dest: None,
+            moved_at: None,
             gives_fg: false,
             last_clock: 0,
             ports: p.ports,
@@ -198,7 +204,8 @@ impl Panel {
         let places = self
             .drag
             .places(self.session.view().tiles.len(), &|i| self.geo.tile_rect(i));
-        let caret = (self.caret_on && !self.motion.closing()).then(|| self.caret_rect());
+        let caret = (self.caret_on && !self.motion.closing() && !self.motion.in_transit())
+            .then(|| self.caret_rect());
         let cx = Cx {
             view: self.session.view(),
             geo: &self.geo,
@@ -296,6 +303,10 @@ impl Content for Panel {
 
     fn gives_foreground(&self) -> bool {
         self.gives_fg
+    }
+
+    fn expects_system_change(&mut self) -> bool {
+        self.moved_just_now()
     }
 
     fn opened(&mut self) -> TimerRequest {

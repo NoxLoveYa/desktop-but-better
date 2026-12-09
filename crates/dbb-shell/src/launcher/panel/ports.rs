@@ -15,6 +15,8 @@ use windows::Win32::UI::{
     },
 };
 
+use dbb_win::backdrop::Rect;
+
 use crate::launcher::WM_APP_LAUNCHER_DATA;
 
 /// The caret blink time Windows reports for "never blink" (`INFINITE`).
@@ -101,6 +103,9 @@ pub(super) struct Ports {
     pub paste: fn(PasteSlot),
     /// A mouse button is down over one of our own windows: the click that dismissed the panel landed on a bar.
     pub press_on_ours: fn() -> bool,
+    /// The work area and DPI of the monitor at a screen point (`popup::screen::work_area_at`): where the panel goes
+    /// when the cursor crosses to another monitor.
+    pub work_area_at: fn(i32, i32) -> Option<(Rect, u32)>,
 }
 
 impl Ports {
@@ -132,6 +137,7 @@ impl Ports {
             client_animations,
             paste: read_clipboard,
             press_on_ours,
+            work_area_at: crate::popup::screen::work_area_at,
         }
     }
 }

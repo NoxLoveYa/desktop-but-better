@@ -44,7 +44,7 @@ impl Host {
 
     /// The messages that end the popup (or are ignored by a pinned one) without the content hearing of them. `None`:
     /// not one of them.
-    fn closing(&self, raw: Raw) -> Option<Outcome> {
+    fn closing(&mut self, raw: Raw) -> Option<Outcome> {
         match raw {
             Raw::Dismiss => Some(Outcome::Close(CloseReason::Dismissed)),
             // The app's key goes to the active popup only.
@@ -54,11 +54,13 @@ impl Host {
             } else {
                 Outcome::Close(CloseReason::Dismissed)
             }),
-            Raw::System => Some(if self.mode.system_change_closes() {
-                Outcome::Close(CloseReason::Dismissed)
-            } else {
-                Outcome::Stay
-            }),
+            Raw::System => Some(
+                if self.mode.system_change_closes() && !self.content.expects_system_change() {
+                    Outcome::Close(CloseReason::Dismissed)
+                } else {
+                    Outcome::Stay
+                },
+            ),
             _ => None,
         }
     }

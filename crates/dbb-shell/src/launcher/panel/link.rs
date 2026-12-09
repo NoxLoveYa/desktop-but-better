@@ -107,6 +107,8 @@ struct Link {
     /// The data the panel was last given (at open, or by `publish`).
     given: Option<Data>,
     paste: PasteSlot,
+    /// Where the cursor is when the app saw it on another monitor than the panel's: the panel follows it.
+    follow: Option<(i32, i32)>,
 }
 
 thread_local! {
@@ -126,8 +128,19 @@ pub(super) fn set_open(open: bool) {
             l.inbox = None;
             l.given = None;
             l.paste = PasteSlot::default();
+            l.follow = None;
         }
     });
+}
+
+/// The cursor is at `at` (the app found it on another monitor than the panel's, or does not know): the panel follows it
+/// at its next [`take_follow`].
+pub(super) fn request_follow(at: (i32, i32)) {
+    with(|l| l.follow = Some(at));
+}
+
+pub(super) fn take_follow() -> Option<(i32, i32)> {
+    with(|l| l.follow.take())
 }
 
 pub(super) fn is_open() -> bool {

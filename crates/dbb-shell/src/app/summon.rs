@@ -51,6 +51,10 @@ impl App {
             })
             .flatten();
         mouse::sync(aim);
+        // The panel follows the cursor to another monitor (it only moves when the monitor differs from its own).
+        if let Some(at) = dbb_win::input::cursor_pos().filter(|_| wanted) {
+            self.launcher.follow_cursor(at);
+        }
         let held = start
             .and_then(|h| self.monitors.iter().find(|m| m.handle == h))
             .or(summoned)

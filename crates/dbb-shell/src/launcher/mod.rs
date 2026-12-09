@@ -509,6 +509,12 @@ impl Launcher {
         panel::is_open()
     }
 
+    /// The cursor is at `at` (screen pixels): an open panel that is on another monitor follows it, with its close and
+    /// open motions, keeping its session. Cheap when the cursor is on the panel's monitor.
+    pub(crate) fn follow_cursor(&self, at: (i32, i32)) {
+        panel::follow_cursor(at);
+    }
+
     /// The app's turn after `WM_APP_LAUNCHER_DATA`, once [`Launcher::on_data`] ran: runs what the panel left for the
     /// launcher (a pick's intents, a forced power action, "closed") and hands an open panel the newest data. The requests
     /// that gave back wait in [`Launcher::take_requests`].

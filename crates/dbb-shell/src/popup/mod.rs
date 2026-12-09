@@ -280,6 +280,12 @@ pub trait Content {
     fn gives_foreground(&self) -> bool {
         false
     }
+    /// A display, DPI or work-area change just reached the popup, and it is the content's own doing (the launcher's panel
+    /// moved its window to a monitor with another scale): the host keeps the popup open. Asked at every such change, which
+    /// otherwise closes it. `false` by default.
+    fn expects_system_change(&mut self) -> bool {
+        false
+    }
     /// The popup is on screen: the timer it wants from the start (the calendar's midnight). No timer by default.
     fn opened(&mut self) -> TimerRequest {
         TimerRequest::Keep
