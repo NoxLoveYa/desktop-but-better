@@ -207,6 +207,9 @@ struct App {
     launcher_monitor: Option<crate::bar::Rect>,
     /// The monitor the open panel was last told the cursor is on (`summon`): it is told again only when that changes.
     follow_sent: Option<crate::bar::Rect>,
+    /// What the last judging with the panel open found, as it was logged (`summon::note_panel_judging`): the next line is
+    /// written only when it changes. Empty while the panel is closed.
+    summon_note: String,
     /// `quit` ran: the UI is ending, so a launcher message still in the queue opens nothing (`launch`).
     quitting: bool,
 }

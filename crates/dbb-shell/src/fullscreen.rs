@@ -387,6 +387,27 @@ impl Reading {
         self.focus == Focus::Keep
     }
 
+    /// What was read for the monitor `index` (of the list read), for the log: the focus and the front window.
+    pub fn describe(&self, index: usize) -> String {
+        let window = |c: &Candidate| {
+            format!(
+                "{},{},{},{} style {:#x} ex {:#x}",
+                c.frame.left, c.frame.top, c.frame.right, c.frame.bottom, c.style, c.ex_style
+            )
+        };
+        let focus = match self.focus {
+            Focus::Keep => "focus ours".to_string(),
+            Focus::Clear => "focus none".to_string(),
+            Focus::Shell(h) => format!("focus shell surface on {h:#x}"),
+            Focus::App(c) => format!("focus app ({})", window(&c)),
+        };
+        let front = match self.fronts.get(index).copied().flatten() {
+            Some(c) => format!("front ({})", window(&c)),
+            None => "front none".to_string(),
+        };
+        format!("{focus}, {front}")
+    }
+
     /// For each of `monitors` (the ones read), whether a fullscreen app runs on it.
     pub fn judge(&self, monitors: &[MonitorDesc]) -> Vec<bool> {
         self.judge_by(monitors)
@@ -457,5 +478,7 @@ impl Watchers {
     }
 }
 
+#[cfg(test)]
+mod panel_tests;
 #[cfg(test)]
 mod tests;

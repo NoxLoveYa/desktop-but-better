@@ -118,6 +118,15 @@ impl FullscreenState {
         self.summon != Summon::Off
     }
 
+    /// How the summon stands, for the log.
+    pub fn describe_summon(&self) -> &'static str {
+        match self.summon {
+            Summon::Off => "off",
+            Summon::Panel => "panel",
+            Summon::Bars { .. } => "bars stay",
+        }
+    }
+
     /// [`FullscreenState::observe_start`] with the launcher's panel and the cursor (see the module).
     pub fn observe_panel(&mut self, i: Input) -> Step {
         let fullscreen = i.reach != Reach::Clear;
