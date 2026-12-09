@@ -314,3 +314,133 @@ fn reach_tells_the_game_from_what_has_the_focus() {
     assert_eq!(Reach::of(Some(Source::Front), true), Reach::Ours);
     assert_eq!(Reach::of(Some(Source::Front), false), Reach::Behind);
 }
+
+// --- the bars follow the mouse while the game is not the foreground window --------------------------------------
+
+/// A game that has the focus: its bars are down.
+fn focused_game() -> FullscreenState {
+    game_monitor()
+}
+
+fn hovering(reach: Reach, here: bool) -> Input {
+    input(reach, Panel::Absent, here)
+}
+
+#[test]
+fn a_game_behind_another_app_brings_its_bars_in_when_the_cursor_enters_and_out_when_it_leaves() {
+    let mut s = game_monitor();
+    // Another app has the focus; the cursor is on the other monitor: nothing changes.
+    assert_eq!(s.observe_panel(hovering(Reach::Behind, false)), Step::None);
+    assert!(s.hidden() && !s.summoned());
+    // The cursor enters the game's monitor: the bars come up at once.
+    assert_eq!(
+        s.observe_panel(hovering(Reach::Behind, true)),
+        Step::Restore
+    );
+    assert!(!s.hidden() && s.summoned() && s.hovering());
+    assert!(s.restore_deadline().is_none(), "no restore delay");
+    assert_eq!(s.observe_panel(hovering(Reach::Behind, true)), Step::None);
+    // It leaves: they go down, and the rule is over.
+    assert_eq!(s.observe_panel(hovering(Reach::Behind, false)), Step::Hide);
+    assert!(s.hidden() && !s.summoned());
+    // And again.
+    assert_eq!(
+        s.observe_panel(hovering(Reach::Behind, true)),
+        Step::Restore
+    );
+}
+
+#[test]
+fn the_game_taking_the_foreground_hides_the_bars_and_the_mouse_does_not_bring_them_back() {
+    let mut s = game_monitor();
+    s.observe_panel(hovering(Reach::Behind, true));
+    assert!(s.summoned());
+    assert_eq!(s.observe_panel(hovering(Reach::Game, true)), Step::Hide);
+    assert!(s.hidden() && !s.summoned());
+    for here in [false, true, true, false, true] {
+        assert_eq!(
+            s.observe_panel(hovering(Reach::Game, here)),
+            Step::None,
+            "here {here}"
+        );
+        assert!(s.hidden() && !s.summoned());
+    }
+}
+
+#[test]
+fn the_focus_leaving_the_game_again_with_the_cursor_on_its_monitor_brings_the_bars_back() {
+    let mut s = focused_game();
+    assert_eq!(s.observe_panel(hovering(Reach::Game, true)), Step::None);
+    // Alt+Tab to another app, the cursor still on the game's monitor.
+    assert_eq!(
+        s.observe_panel(hovering(Reach::Behind, true)),
+        Step::Restore
+    );
+    assert!(s.hovering() && !s.hidden());
+}
+
+#[test]
+fn an_app_of_ours_with_the_focus_counts_like_another_app_for_the_cursor() {
+    let mut s = game_monitor();
+    assert_eq!(s.observe_panel(hovering(Reach::Ours, true)), Step::Restore);
+    // The bars are in use: a menu of theirs has the focus, and the cursor stays: nothing hides.
+    assert_eq!(s.observe_panel(hovering(Reach::Ours, true)), Step::None);
+    assert_eq!(s.observe_panel(hovering(Reach::Behind, true)), Step::None);
+}
+
+#[test]
+fn the_game_closing_ends_the_hover_without_hiding_and_a_monitor_without_a_game_is_left_alone() {
+    let mut s = game_monitor();
+    s.observe_panel(hovering(Reach::Behind, true));
+    assert_eq!(s.observe_panel(hovering(Reach::Clear, true)), Step::None);
+    assert!(!s.hidden() && !s.summoned());
+    let mut free = FullscreenState::default();
+    for here in [true, false, true] {
+        assert_eq!(free.observe_panel(hovering(Reach::Clear, here)), Step::None);
+        assert!(!free.summoned());
+    }
+}
+
+#[test]
+fn a_game_that_never_hid_its_bars_is_still_held_up_by_the_cursor() {
+    // The game started behind another app: the bars were never down, but the dock must be held revealed.
+    let mut s = FullscreenState::default();
+    assert_eq!(s.observe_panel(hovering(Reach::Behind, true)), Step::None);
+    assert!(s.summoned() && !s.hidden());
+    assert_eq!(s.observe_panel(hovering(Reach::Behind, false)), Step::Hide);
+}
+
+#[test]
+fn the_panel_takes_the_hover_over_and_gives_it_back_when_it_closes_without_keeping_the_bars() {
+    let mut s = game_monitor();
+    s.observe_panel(hovering(Reach::Behind, true));
+    // The panel opens on the monitor: the same bars, no new run.
+    assert_eq!(open_here(&mut s), Step::None);
+    assert!(s.summoned() && !s.hovering() && !s.hidden());
+    // Esc with another app in front: the summon ends at once (the panel rule), the cursor rule starts again on the
+    // next reading.
+    let esc = input(Reach::Behind, Panel::Closed { keep: false }, true);
+    assert_eq!(s.observe_panel(esc), Step::Hide);
+    assert_eq!(
+        s.observe_panel(hovering(Reach::Behind, true)),
+        Step::Restore
+    );
+}
+
+#[test]
+fn the_cursor_leaving_while_the_panel_is_open_over_a_hover_follows_the_panel_rule() {
+    let mut s = game_monitor();
+    s.observe_panel(hovering(Reach::Behind, true));
+    assert_eq!(
+        s.observe_panel(input(Reach::Behind, Panel::Open, false)),
+        Step::Hide
+    );
+}
+
+#[test]
+fn the_panel_summons_still_end_as_decided_when_the_game_is_not_in_front() {
+    // Bars that stay after a click on a bar: the game coming back after another app had the focus ends them (Alt+Tab).
+    let mut s = held_after_bar_click();
+    assert_eq!(s.observe_panel(hovering(Reach::Behind, true)), Step::None);
+    assert_eq!(s.observe_panel(hovering(Reach::Game, true)), Step::Hide);
+}

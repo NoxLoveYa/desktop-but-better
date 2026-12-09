@@ -884,7 +884,11 @@ call is `DockUi::start_on`, as for Start), and it stays up while the cursor is o
 the panel (that click is also the bar's: it launches the app or opens the menu, 8.1); the panel itself follows the cursor to
 the other monitors (8.1). `Content::announces_close()` keeps its default `true`, so a menu hold the dock took for a click
 on its Start item ends when the panel closes, as for any menu. When the dock's Start item opened the panel, the dock was
-already revealed by the pointer and hides by its own rule when the pointer leaves.
+already revealed by the pointer and hides by its own rule when the pointer leaves. **Also without the panel (owner,
+2026-12-09: "if the mouse is not in the fullscreen game monitor the top bar and dock should hide on this screen and come back
+if the mouse comes back as long as we're not focused in the game"):** while the fullscreen app of a monitor is not the
+foreground window, the bars and the revealed dock of that monitor follow the cursor in and out of it (`Summon::Hover`,
+`shell-design.md` 4.4), and the panel's own summon rules above are unchanged.
 
 ---
 

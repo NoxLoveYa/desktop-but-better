@@ -62,10 +62,12 @@ thread_local! {
     static FAILED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Is the hook needed? While the panel is open (it follows the cursor, and so do the bars) or a summon is active (the
-/// cursor leaving or a click into the game ends it).
-pub fn wanted(panel_open: bool, summoned: bool) -> bool {
-    panel_open || summoned
+/// Is the hook needed? While the panel is open (it follows the cursor, and so do the bars), a summon is active (the
+/// cursor leaving or a click into the game ends it), or a monitor runs a fullscreen app that is not the foreground window
+/// (`watching`: the cursor entering or leaving its monitor brings its bars or takes them away). Not while the game has
+/// the focus and the panel is closed: gaming does not pay for a hook.
+pub fn wanted(panel_open: bool, summoned: bool, watching: bool) -> bool {
+    panel_open || summoned || watching
 }
 
 /// Is the point `(x, y)` in `r`?

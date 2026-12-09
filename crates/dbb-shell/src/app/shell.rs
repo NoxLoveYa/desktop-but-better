@@ -12,7 +12,7 @@ use crate::bar::render;
 use crate::bar::window::Kind;
 use crate::dock::dodge;
 use crate::dock::wm as dock_wm;
-use crate::fullscreen::{self, Move, Step};
+use crate::fullscreen::{self, Step};
 use crate::monitors;
 use crate::msgs::{self, *};
 use crate::settings_watch;
@@ -101,73 +101,9 @@ impl App {
         fullscreen::Reading::read(&self.monitors, self.apps.as_ref().map(Tracker::model))
     }
 
-    /// [`App::judge_fullscreen`] on a reading made by the caller.
-    fn judge_fullscreen_with(&mut self, reading: &fullscreen::Reading) -> bool {
-        let by = reading.judge_by(&self.monitors);
-        let now: Vec<bool> = by.iter().map(Option::is_some).collect();
-        // The Alt+Tab hook is off while a fullscreen app is in front (unless `switcher.in_fullscreen`).
-        self.feed_switcher(&now);
-        // The admin helper's automatic update waits while a fullscreen app is in front (its UAC prompt would pull it out).
-        crate::apps::admin::fullscreen_changed(now.contains(&true));
-        let (mut start_timer, mut hide) = (false, false);
-        let at = Instant::now();
-        let facts = self.summon_facts();
-        // The bars that come or go with a summon move (`bars_anim`); every other change is instant.
-        let mut moves = Vec::new();
-        for (m, by) in self.monitors.iter().zip(by) {
-            let state = self.fullscreen.entry(m.device.clone()).or_default();
-            let reach = fullscreen::Reach::of(by.map(|(_, s)| s), reading.focus_kept());
-            let start_here = reading.start() == Some(m.handle);
-            let was_summoned = state.summoned();
-            // Start or our launcher open on this monitor, the cursor on it: its bars come back over the game at once, no
-            // restore delay (`fullscreen::summon`).
-            match state.observe_panel(facts.input(reach, m.rect, start_here)) {
-                Step::Hide => {
-                    log::info!(
-                        "fullscreen app on {}: bars drop out of topmost{}",
-                        m.device,
-                        fullscreen::describe_verdict(by)
-                    );
-                    if was_summoned {
-                        moves.push((m.device.clone(), Move::Out));
-                    }
-                    hide = true;
-                }
-                Step::Restore => {
-                    log::info!(
-                        "{} opened on {}: bars topmost at once",
-                        if state.summoned() {
-                            "the launcher"
-                        } else {
-                            "Start"
-                        },
-                        m.device
-                    );
-                    if state.summoned() {
-                        moves.push((m.device.clone(), Move::In));
-                    }
-                    hide = true;
-                }
-                Step::StartRestore => {
-                    // This monitor's delay runs from now, whatever the others' timers were doing.
-                    state.arm(at);
-                    start_timer = true;
-                }
-                _ => {}
-            }
-        }
-        self.note_bar_moves(moves);
-        if start_timer {
-            self.arm_restore_timer(at);
-        }
-        // The mouse hook and the auto-hiding docks follow Start and the summon.
-        self.sync_summon(reading.start(), facts.cursor);
-        hide
-    }
-
     /// Arms the one restore timer for the earliest delay of any monitor (a timer that is set again restarts, so it is
     /// never set for a later one than the earliest still waiting).
-    fn arm_restore_timer(&self, now: Instant) {
+    pub(super) fn arm_restore_timer(&self, now: Instant) {
         let deadlines = self
             .fullscreen
             .values()
