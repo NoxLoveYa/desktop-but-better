@@ -12,7 +12,7 @@ use crate::bar::render;
 use crate::bar::window::Kind;
 use crate::dock::dodge;
 use crate::dock::wm as dock_wm;
-use crate::fullscreen::{self, Step};
+use crate::fullscreen::{self, Move, Step};
 use crate::monitors;
 use crate::msgs::{self, *};
 use crate::settings_watch;
@@ -112,10 +112,13 @@ impl App {
         let (mut start_timer, mut hide) = (false, false);
         let at = Instant::now();
         let facts = self.summon_facts();
+        // The bars that come or go with a summon move (`bars_anim`); every other change is instant.
+        let mut moves = Vec::new();
         for (m, by) in self.monitors.iter().zip(by) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
             let reach = fullscreen::Reach::of(by.map(|(_, s)| s), reading.ours_focused());
             let start_here = reading.start() == Some(m.handle);
+            let was_summoned = state.summoned();
             // Start or our launcher open on this monitor, the cursor on it: its bars come back over the game at once, no
             // restore delay (`fullscreen::summon`).
             match state.observe_panel(facts.input(reach, m.rect, start_here)) {
@@ -125,6 +128,9 @@ impl App {
                         m.device,
                         fullscreen::describe_verdict(by)
                     );
+                    if was_summoned {
+                        moves.push((m.device.clone(), Move::Out));
+                    }
                     hide = true;
                 }
                 Step::Restore => {
@@ -137,6 +143,9 @@ impl App {
                         },
                         m.device
                     );
+                    if state.summoned() {
+                        moves.push((m.device.clone(), Move::In));
+                    }
                     hide = true;
                 }
                 Step::StartRestore => {
@@ -147,6 +156,7 @@ impl App {
                 _ => {}
             }
         }
+        self.note_bar_moves(moves);
         if start_timer {
             self.arm_restore_timer(at);
         }

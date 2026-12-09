@@ -12,6 +12,7 @@
 //! procedure again, and the message then waits and runs when the handler returns, in order. It is never dropped.
 
 mod admin;
+mod bars_anim;
 mod boot;
 mod cursor;
 mod launch;
@@ -171,6 +172,8 @@ struct App {
     /// The docks' content: items and icons (shared), and per dock the animations and input.
     dock_ui: DockUi,
     fullscreen: HashMap<String, FullscreenState>,
+    /// The bars' motion when a summon brings them over a fullscreen app or ends (`bars_anim`).
+    bars_anim: bars_anim::BarsAnim,
     watchers: Watchers,
     /// The dock follows the cursor to another monitor (W13).
     follow: Follow,

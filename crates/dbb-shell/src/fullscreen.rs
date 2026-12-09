@@ -7,7 +7,8 @@
 //! While a monitor runs a fullscreen app its bars drop out of topmost; leaving waits [`RESTORE_DELAY_MS`] before they
 //! come back (LB4's note: a game that re-creates its window would flicker the bars otherwise). Start opening on the
 //! monitor is the exception ([`FullscreenState::observe_start`]): its bars are topmost at once. So is the launcher's
-//! panel ([`summon`], [`FullscreenState::observe_panel`]).
+//! panel ([`summon`], [`FullscreenState::observe_panel`]); the bars of a summon come and go with a slide and a fade
+//! ([`presence`]).
 
 use std::time::{Duration, Instant};
 
@@ -29,8 +30,10 @@ use crate::monitors::MonitorDesc;
 use crate::msgs;
 
 pub mod mouse;
+pub mod presence;
 mod summon;
 
+pub use presence::{Move, Presence};
 pub use summon::{Facts, Reach};
 
 /// A launcher or splash screen that re-creates its fullscreen window leaves gaps of 150 ms and more (the log of a game

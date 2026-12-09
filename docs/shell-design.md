@@ -481,12 +481,42 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
   cursor leaves it (once; the UI aims it at the monitor the cursor reached), and records where a button went down and
   posts the same message. It never blocks, moves the cursor or sends input, and passes every event on. If the hook cannot be
   installed, a close never keeps the bars (nothing could end them).
-- **Not done yet:** the show and hide *animation* of the bars over a game. The auto-hiding dock slides in as it always does
-  (the reveal), the panel plays its own close and open runs; the top bar and a dock that is not auto-hiding come and go at
-  once (topmost on and off). A slide from the top plus a fade needs a window-level opacity, which the glass pipeline does not
-  have (the sprites have `look.opacity`, the overlay visual has none: `IDCompositionVisual3::SetOpacity` in
-  `dbb_win::comp::OverlayTarget`), a frame source for it (the top bars' `WM_APP_TRAY_FRAME` clock fits), and a topmost that
-  waits for the slide out; none of it can be checked without the desktop.
+- **The bars' motion** (owner, 2026-12-09: "animate in and out instead of popping"; `fullscreen/presence.rs` is the pure
+  rule, `app/bars_anim.rs` the app's side; unit-tested, not yet seen on the desktop). Only what a summon does is animated; a
+  game that starts, Start over a game and the 500 ms restore stay instant, as before.
+  - **In** (`Step::Restore` of a summon): the bar goes topmost **out of sight** (value 0) and runs to 1. The top bar slides
+    down from just above its monitor's top edge, the dock up from just below the bottom edge, both with opacity 0 to 1 on
+    the glass and on the overlay (text, icons). An auto-hiding dock keeps its own reveal (`DockUi::autohides`, `start_on`).
+    Timing and easing are the dock's reveal: `Anim::slide`, 200 ms, ease-out, scaled by `motion.speed`.
+  - **Out** (`Step::Hide` of a summon: the cursor left, a click into the game, another monitor): the reverse run plays first
+    **while the bar is still topmost** and the topmost drops when it ends (`Outcome::Arrived(Move::Out)`), also when the game
+    already has the foreground. An auto-hiding dock goes out with the same run (its own hide would drop it at once).
+  - **Turned round**: an `In` during an `Out` (or the other way) starts a run from the value the bar has, with no jump; its
+    length is the share of the way left, at least a fifth of 200 ms.
+  - **Instant**: motion off (`motion.animations`, Windows' animation setting, no frame clock), a bar that was not on top, a
+    fullscreen app that is not a summon's doing, the summon-in of a dock with its own reveal.
+  - **Opacity and shift, one mechanism.** The window never moves and nothing is drawn again: `GlassWindow::set_presence`
+    sets an offset and an opacity on the **root of each of the two trees**: the glass sprites' root container (Windows.UI
+    .Composition: `Visual::SetOffset`, `SetOpacity`, `dbb_win::comp::GlassTarget::set_presence`) and the overlay's root visual
+    (DirectComposition: `SetOffsetY2` and `IDCompositionVisual3::SetOpacity2`, `OverlayTarget::set_presence`; the visual is
+    asked for that interface once, and without it the overlay only slides). In refraction the glass is drawn in the overlay,
+    so one opacity covers both modes. The window clips what leaves it, so a top bar shifted up by its height is gone and a
+    dock shifted down by its height is under its monitor's edge, with no clip of ours and no `SetWindowPos` (no app-bar
+    notification, the input window stays). Cost per frame: four property sets and two commits, no GPU frame. Not chosen:
+    moving the windows (what the dock's reveal does; it needs the clip and the input region at every step), and a fade in the
+    scene (it would draw every frame on the GPU).
+  - **Frames.** The top bars' clock (`TopBars::frame_clock`, `WM_APP_TRAY_FRAME`) is shared: each bar's `Presence` has an
+    `Animator` that holds it exactly while its run is on, `on_bars_frame` runs after the top bars' own handler for the same
+    message, and `motion.fps_ratio` (`FrameLimit`, per monitor) decides which ticks draw; the tick that ends a run always
+    draws. At rest nothing holds the clock: no timer, no thread wake.
+  - **Where it hooks.** `judge_fullscreen_with` notes a move when `observe_panel` returns `Hide` for a monitor that was
+    summoned, or `Restore` for one that is; `apply_z_order` settles each bar with it (`BarsAnim::settle`: value, then
+    topmost). While a bar goes out, `sync_refraction` does not pause its refraction. A bar that is out is at value 1 behind
+    the game again (reset after the drop), so a plain restore needs nothing.
+  - **Hand check** (nothing here was run on the desktop): the in and out of both bars over a game on the primary and on a
+    second monitor, in glass and in refraction mode; that the opacity interface exists on the target Windows (the log is
+    silent, an overlay without it slides without a fade); no flash at the start of an in; the dock (not auto-hiding) with
+    hover and magnification mid-run; a turn-round with the cursor going in and out; `motion` off.
 
 ---
 
