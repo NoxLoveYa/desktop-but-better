@@ -31,7 +31,8 @@ pub(super) const DPI: u32 = 96;
 /// What the fake ports were asked, per test thread.
 #[derive(Default)]
 pub(super) struct Calls {
-    pub flush: Vec<u32>,
+    /// `(open number, the panel took the foreground)` of each flush.
+    pub flush: Vec<(u32, bool)>,
     pub panel_open: Vec<bool>,
     pub double_click: usize,
     pub paste: usize,
@@ -65,7 +66,7 @@ pub(super) fn ports(clock: &Rc<Cell<u64>>, blink: Option<u32>) -> Ports {
         ctrl_down: || calls(|c| c.ctrl),
         shift_down: || calls(|c| c.shift),
         panel_open: |open| calls(|c| c.panel_open.push(open)),
-        flush_typeahead: |seq| calls(|c| c.flush.push(seq)),
+        flush_typeahead: |seq, to_panel| calls(|c| c.flush.push((seq, to_panel))),
         allow_foreground: || calls(|c| c.allowed += 1),
         decompose: |c| c.to_string(),
         // Ten pixels a character.

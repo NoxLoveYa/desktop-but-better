@@ -57,26 +57,35 @@ impl WinState {
         }
     }
 
-    /// The machine must see the next event: the launcher is active, or it still holds something from when it was.
+    /// The machine must see the next event: the launcher is active, or it still holds something from when it was (a
+    /// Win+Space whose Space is still down: its repeats and up must not pass alone).
     pub(super) fn runs(&self, active: bool) -> bool {
-        active || self.engaged
+        active || self.engaged || self.machine.swallows_space()
     }
 
     /// Runs one event; a swallowed event the verdict says to hold or flush goes into the buffer. A down of the key this
     /// thread swallowed last, within [`REPEAT_WINDOW_MS`] of that key's previous down, is a repeat, whatever the caller
     /// read from the system.
     pub(super) fn key(&mut self, mut k: KeyIn, f: Facts) -> Stepped {
-        self.engaged = true;
+        // Only a launcher that is active puts the machine in charge: a run that exists for a swallowed Space alone (after
+        // a give-back) must not keep the machine running on every key until the next sync.
+        self.engaged |= f.active;
         let repeats = !k.up
             && self.last.is_some_and(|(vk, tick)| {
                 vk == k.vk && k.time.wrapping_sub(tick) <= REPEAT_WINDOW_MS
             });
         k.repeat |= repeats;
         let verdict = self.machine.key(k, f);
-        // Windows repeats only the key pressed last: any other key, or this key's up, ends the repeat.
-        if k.up || !(repeats || verdict.swallow) {
-            self.last = None;
+        // Windows repeats only the key pressed last: this key's up, or a fresh down of another key that passes, ends the
+        // repeat. The up of any other key (the Win key, a modifier) does not: the held key goes on repeating.
+        let ends = if k.up {
+            self.last.is_some_and(|(vk, _)| vk == k.vk)
         } else {
+            !(repeats || verdict.swallow)
+        };
+        if ends {
+            self.last = None;
+        } else if !k.up {
             self.last = Some((k.vk, k.time));
         }
         self.note_mouse(verdict.mouse);
@@ -141,11 +150,15 @@ impl WinState {
 
     /// The launcher gives the keyboard back (it went inactive, or the hook goes): the held keys come out to be replayed
     /// (the caller drops and counts them when a fullscreen app is in front, `docs/start-launcher.md` 2.7), the machine
-    /// starts over, numbering from `last_seq`; so does the last swallowed key. The caller removes the timer (its flag is
-    /// off now) and the mouse hook.
+    /// starts over, numbering from `last_seq`; so does the last swallowed key, except a Win+Space Space that is still
+    /// down: its repeats and up stay swallowed. The caller removes the timer (its flag is off now) and the mouse hook.
     pub(super) fn give_back(&mut self, last_seq: u32) -> Held {
         let held = apply(&mut self.buffer, Ahead::Flush, None);
+        let space = self.machine.swallows_space();
+        let last = self.last.filter(|_| space);
         *self = Self::new(last_seq);
+        self.machine = Machine::with_seq(last_seq).keeping_space(space);
+        self.last = last;
         held
     }
 

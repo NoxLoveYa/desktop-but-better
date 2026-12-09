@@ -146,51 +146,36 @@ fn a_thread_that_could_not_be_started_leaves_the_state_stopped() {
 
 // --- the launcher's gate (`docs/start-launcher.md` 2.4) --------------------------------------------------------------
 
-fn launcher(on: bool, fullscreen: bool, sticky: bool) -> LauncherGate {
-    launcher_in(on, fullscreen, sticky, false)
-}
-
-/// As [`launcher`] with `launcher.in_fullscreen` as given.
-fn launcher_in(on: bool, fullscreen: bool, sticky: bool, in_fullscreen: bool) -> LauncherGate {
-    LauncherGate {
-        on,
-        fullscreen,
-        in_fullscreen,
-        sticky,
-    }
+fn launcher(on: bool, sticky: bool) -> LauncherGate {
+    LauncherGate { on, sticky }
 }
 
 #[test]
-fn the_launcher_is_active_only_when_on_without_a_fullscreen_front_and_without_sticky_keys() {
-    for bits in 0..8u32 {
-        let (on, fullscreen, sticky) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+fn the_launcher_is_active_only_when_on_and_without_sticky_keys() {
+    for bits in 0..4u32 {
+        let (on, sticky) = (bits & 1 != 0, bits & 2 != 0);
         assert_eq!(
-            launcher(on, fullscreen, sticky).active(),
-            on && !fullscreen && !sticky,
-            "on {on}, fullscreen {fullscreen}, sticky {sticky}"
+            launcher(on, sticky).active(),
+            on && !sticky,
+            "on {on}, sticky {sticky}"
         );
     }
 }
 
 #[test]
-fn launcher_in_fullscreen_lets_the_launcher_stay_active_over_a_fullscreen_app_and_nothing_else() {
+fn the_launcher_stays_active_over_a_fullscreen_app_whatever_the_switcher_says() {
     for bits in 0..16u32 {
         let (on, fullscreen, sticky, in_fullscreen) =
             (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
-        let l = launcher_in(on, fullscreen, sticky, in_fullscreen);
-        assert_eq!(
-            l.active(),
-            on && (in_fullscreen || !fullscreen) && !sticky,
-            "on {on}, fullscreen {fullscreen}, sticky {sticky}, in_fullscreen {in_fullscreen}"
-        );
+        let l = launcher(on, sticky);
         // The flags the procedure reads, and the hook, follow it; the switcher (off here) is not moved.
-        let none = gate(false, fullscreen, false);
-        assert_eq!(active_flags(&none, &l).launcher, l.active());
-        assert_eq!(hook_wanted(&none, &l), l.active());
+        let none = gate(false, fullscreen, in_fullscreen);
+        assert_eq!(active_flags(&none, &l).launcher, on && !sticky);
+        assert_eq!(hook_wanted(&none, &l), on && !sticky);
         assert_eq!(thread_wanted(&none, &l), on);
     }
-    // Over a game with the setting on, the Win machine and the hook stay, whether the switcher is on or off.
-    let l = launcher_in(true, true, false, true);
+    // Over a game the Win machine and the hook stay, whether the switcher is on or off.
+    let l = launcher(true, false);
     assert!(l.active() && hook_wanted(&gate(false, true, false), &l));
     assert_eq!(
         active_flags(&gate(false, true, false), &l),
@@ -213,10 +198,10 @@ fn the_thread_and_the_hook_follow_the_switcher_or_the_launcher() {
             bits & 16 != 0,
         );
         let s = gate(wanted, fullscreen, in_fullscreen);
-        let l = launcher(on, fullscreen, sticky);
+        let l = launcher(on, sticky);
         assert_eq!(thread_wanted(&s, &l), wanted || on, "{bits:#b}");
         let switcher_hook = wanted && (in_fullscreen || !fullscreen);
-        let launcher_active = on && !fullscreen && !sticky;
+        let launcher_active = on && !sticky;
         assert_eq!(
             hook_wanted(&s, &l),
             switcher_hook || launcher_active,
@@ -238,7 +223,7 @@ fn the_flags_the_procedure_reads_follow_the_gates_and_make_the_hook_wanted_exact
             bits & 16 != 0,
         );
         let s = gate(wanted, fullscreen, in_fullscreen);
-        let l = launcher(on, fullscreen, sticky);
+        let l = launcher(on, sticky);
         let flags = active_flags(&s, &l);
         let why = format!("{bits:#b}");
         assert_eq!(
@@ -246,48 +231,45 @@ fn the_flags_the_procedure_reads_follow_the_gates_and_make_the_hook_wanted_exact
             wanted && (in_fullscreen || !fullscreen),
             "{why}"
         );
-        assert_eq!(flags.launcher, on && !fullscreen && !sticky, "{why}");
+        assert_eq!(flags.launcher, on && !sticky, "{why}");
         assert_eq!(
             flags.switcher || flags.launcher,
             hook_wanted(&s, &l),
             "{why}"
         );
     }
-    // Over a game with `in_fullscreen`: the switcher's machine runs, the launcher's does not.
-    let flags = active_flags(&gate(true, true, true), &launcher(true, true, false));
+    // Over a game with `in_fullscreen`: both machines run.
+    let flags = active_flags(&gate(true, true, true), &launcher(true, false));
     assert_eq!(
         flags,
         Active {
             switcher: true,
-            launcher: false
+            launcher: true
         }
     );
 }
 
 #[test]
-fn in_fullscreen_keeps_the_hook_for_the_switcher_never_the_launcher() {
-    // A game in front, `switcher.in_fullscreen` on, both features on: the hook stays, the Win machine is inactive.
-    let s = gate(true, true, true);
-    let l = launcher(true, true, false);
+fn in_fullscreen_keeps_the_hook_for_the_switcher_alone() {
+    // A game in front, `switcher.in_fullscreen` off, both features on: the switcher's hook goes, the launcher's stays.
+    let l = launcher(true, false);
+    let s = gate(true, true, false);
     assert!(hook_wanted(&s, &l));
-    assert!(s.hook() && !l.active());
-    // The same with the switcher off: nothing holds the hook.
-    let s = gate(false, true, true);
-    assert!(!hook_wanted(&s, &l));
-    assert!(
-        thread_wanted(&s, &l),
-        "the thread stays parked, ready for the game to end"
-    );
+    assert!(!s.hook() && l.active());
+    // `switcher.in_fullscreen` on: both stay.
+    let s = gate(true, true, true);
+    assert!(s.hook() && l.active() && hook_wanted(&s, &l));
 }
 
 #[test]
-fn the_launcher_alone_holds_the_hook_and_gives_it_up_over_a_game() {
+fn the_launcher_alone_holds_the_hook_over_a_game_and_gives_it_up_for_sticky_keys() {
     let none = gate(false, false, false);
-    assert!(hook_wanted(&none, &launcher(true, false, false)));
-    assert!(!hook_wanted(&none, &launcher(true, true, false)));
+    let game = gate(false, true, false);
+    assert!(hook_wanted(&none, &launcher(true, false)));
+    assert!(hook_wanted(&game, &launcher(true, false)));
     assert!(
-        !hook_wanted(&none, &launcher(true, false, true)),
+        !hook_wanted(&none, &launcher(true, true)),
         "sticky keys: Windows' Start"
     );
-    assert!(!hook_wanted(&none, &launcher(false, false, false)));
+    assert!(!hook_wanted(&none, &launcher(false, false)));
 }

@@ -151,27 +151,27 @@ fn the_log_words_name_the_launcher_too() {
         fullscreen,
         in_fullscreen,
     };
-    let l = |on, fullscreen| LauncherGate {
-        on,
-        fullscreen,
-        in_fullscreen: false,
-        sticky: false,
-    };
+    let l = |on| LauncherGate { on, sticky: false };
     assert_eq!(
-        describe_hook(&g(false, false, false), &l(true, false)),
+        describe_hook(&g(false, false, false), &l(true)),
         "installed (launcher only)"
     );
     assert_eq!(
-        describe_hook(&g(true, false, false), &l(true, false)),
+        describe_hook(&g(true, false, false), &l(true)),
         "installed (switcher and launcher)"
+    );
+    // The launcher stays in the hook over a fullscreen app, the switcher does not.
+    assert_eq!(
+        describe_hook(&g(true, true, false), &l(true)),
+        "installed (launcher only)"
     );
     // Without the launcher in it, the switcher's words.
     assert_eq!(
-        describe_hook(&g(true, true, false), &l(true, true)),
+        describe_hook(&g(true, true, false), &l(false)),
         "uninstalled (fullscreen front)"
     );
     assert_eq!(
-        describe_hook(&g(true, false, false), &l(false, false)),
+        describe_hook(&g(true, false, false), &l(false)),
         "installed"
     );
 }

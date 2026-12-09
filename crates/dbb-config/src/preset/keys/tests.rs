@@ -101,7 +101,6 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         // docs/start-launcher.md 9: a preset never installs the launcher's keyboard hook or carries someone's pins.
         "launcher.enabled",
         "launcher.win_key",
-        "launcher.in_fullscreen",
         "launcher.file_search",
         "launcher.recent_files",
         "launcher.history",
@@ -132,7 +131,7 @@ fn every_launcher_key_is_local_and_no_preset_key_is_a_launcher_key() {
         .into_iter()
         .filter(|k| k.starts_with("launcher."))
         .collect();
-    assert_eq!(launcher.len(), 7, "{launcher:?}");
+    assert_eq!(launcher.len(), 6, "{launcher:?}");
     for key in &launcher {
         assert!(is_local_key(key) && !is_preset_key(key), "{key}");
     }

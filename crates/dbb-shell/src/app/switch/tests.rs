@@ -145,30 +145,15 @@ fn unlock_and_reconnects_install_the_hook_again_lock_does_not() {
 }
 
 #[test]
-fn the_log_names_a_launcher_that_stands_down_over_a_fullscreen_app_and_comes_back() {
-    let inactive = fullscreen_note(false, true, false).unwrap();
-    assert!(inactive.contains("launcher inactive (fullscreen"));
-    assert!(fullscreen_note(true, false, false)
-        .unwrap()
-        .contains("launcher active again"));
-    assert_eq!(fullscreen_note(false, false, false), None);
+fn the_log_says_once_that_the_launcher_stays_active_over_a_fullscreen_app() {
     assert_eq!(
-        fullscreen_note(true, true, false),
-        None,
-        "said once, not at every judgement"
+        fullscreen_note(false, true),
+        Some("launcher stays active over the fullscreen app")
     );
-}
-
-#[test]
-fn the_log_says_the_launcher_stays_active_over_a_fullscreen_app_with_the_setting_on() {
-    assert_eq!(
-        fullscreen_note(false, true, true),
-        Some("launcher stays active over the fullscreen app (launcher.in_fullscreen)")
-    );
-    // It never stood down, so there is nothing to say when the game leaves.
-    assert_eq!(fullscreen_note(true, false, true), None);
-    assert_eq!(fullscreen_note(true, true, true), None);
-    assert_eq!(fullscreen_note(false, false, true), None);
+    // It never stood down, so there is nothing to say when the game leaves or at every judgement.
+    assert_eq!(fullscreen_note(true, false), None);
+    assert_eq!(fullscreen_note(true, true), None);
+    assert_eq!(fullscreen_note(false, false), None);
 }
 
 #[test]
@@ -249,33 +234,30 @@ fn the_launcher_is_wanted_with_the_setting_on_and_the_session_not_locked() {
 }
 
 /// The gate truth table: switcher setting x launcher setting x locked x fullscreen front x `switcher.in_fullscreen` x
-/// Sticky Keys x `launcher.in_fullscreen`.
+/// Sticky Keys. The launcher never looks at the fullscreen fact.
 #[test]
 fn the_gate_truth_table() {
     let monitors = [monitor("A", 1, 0, 1920)];
-    for bits in 0..128u32 {
-        let (enabled, launcher, locked, fullscreen, in_fullscreen, sticky, launcher_fs) = (
+    for bits in 0..64u32 {
+        let (enabled, launcher, locked, fullscreen, in_fullscreen, sticky) = (
             bits & 1 != 0,
             bits & 2 != 0,
             bits & 4 != 0,
             bits & 8 != 0,
             bits & 16 != 0,
             bits & 32 != 0,
-            bits & 64 != 0,
         );
         let mut s = state_with(if sticky { sticky_on } else { sticky_off });
         s.set_settings(enabled, in_fullscreen);
-        s.set_launcher_in_fullscreen(launcher_fs);
         s.set_launcher(launcher);
         s.set_locked(locked);
         s.on_judged(&monitors, &[fullscreen], Some(1));
         let why = format!(
-            "switcher {enabled}, launcher {launcher}, locked {locked}, fullscreen {fullscreen}, in_fullscreen {in_fullscreen}, sticky {sticky}, launcher.in_fullscreen {launcher_fs}"
+            "switcher {enabled}, launcher {launcher}, locked {locked}, fullscreen {fullscreen}, in_fullscreen {in_fullscreen}, sticky {sticky}"
         );
         let switcher_hook = enabled && !locked && (in_fullscreen || !fullscreen);
         let on = launcher && !locked;
-        // `launcher.in_fullscreen` counts only with the launcher and its Win key on (`launcher`).
-        let active = on && (launcher_fs || !fullscreen) && !sticky;
+        let active = on && !sticky;
         assert_eq!(s.hook.launcher_gate().on, on, "{why}");
         assert_eq!(s.hook.launcher_gate().active(), active, "{why}");
         assert_eq!(gate(&s).hook(), switcher_hook, "{why}");
@@ -290,31 +272,12 @@ fn the_gate_truth_table() {
 }
 
 #[test]
-fn a_fullscreen_app_in_front_takes_the_hook_from_the_launcher_even_with_in_fullscreen_on() {
+fn the_launcher_keeps_the_win_machine_and_the_hook_over_a_fullscreen_app_with_the_switcher_off() {
     let monitors = [monitor("A", 1, 0, 1920)];
     let mut s = state_with(sticky_off);
-    s.set_settings(true, true);
-    s.set_launcher(true);
-    assert!(s.hook.launcher_gate().active());
-    s.on_judged(&monitors, &[true], Some(1));
-    assert!(gate(&s).hook(), "the switcher keeps the hook over the game");
-    assert!(!s.hook.launcher_gate().active(), "the Win machine does not");
-    s.on_judged(&monitors, &[false], Some(1));
-    assert!(s.hook.launcher_gate().active());
-    s.stop();
-}
-
-#[test]
-fn launcher_in_fullscreen_keeps_the_win_machine_and_the_hook_over_a_fullscreen_app() {
-    let monitors = [monitor("A", 1, 0, 1920)];
-    let mut s = state_with(sticky_off);
-    // Off (the default): a game in front takes the machine and the hook, with the switcher off too.
     s.set_settings(false, false);
     s.set_launcher(true);
     s.on_judged(&monitors, &[true], Some(1));
-    assert!(!s.hook.launcher_gate().active() && !s.hook.hook_is_wanted());
-    // Turned on while the game is in front: the machine and the hook come back there.
-    s.set_launcher_in_fullscreen(true);
     assert!(s.hook.launcher_gate().active() && s.hook.hook_is_wanted());
     assert!(!gate(&s).hook(), "the switcher's own rule is not touched");
     // Leaving the game and coming back: it stays active throughout.
@@ -322,27 +285,11 @@ fn launcher_in_fullscreen_keeps_the_win_machine_and_the_hook_over_a_fullscreen_a
     assert!(s.hook.launcher_gate().active());
     s.on_judged(&monitors, &[true], Some(1));
     assert!(s.hook.launcher_gate().active());
-    // Turned off again with the game in front: it stands down.
-    s.set_launcher_in_fullscreen(false);
+    // Only the settings, a lock and Sticky Keys take it away.
+    s.set_launcher(false);
     assert!(!s.hook.launcher_gate().active() && !s.hook.hook_is_wanted());
     s.stop();
-}
-
-#[test]
-fn launcher_in_fullscreen_counts_only_with_the_launcher_and_its_win_key_on() {
-    let monitors = [monitor("A", 1, 0, 1920)];
-    let mut s = state_with(sticky_off);
-    s.set_launcher_in_fullscreen(true);
-    s.on_judged(&monitors, &[true], Some(1));
-    assert!(!s.hook.launcher_gate().in_fullscreen, "the launcher is off");
-    assert!(!s.hook.launcher_gate().active() && !s.hook.thread_is_wanted());
-    s.set_launcher(true);
-    assert!(s.hook.launcher_gate().in_fullscreen && s.hook.launcher_gate().active());
-    s.set_launcher(false);
-    assert!(!s.hook.launcher_gate().in_fullscreen && !s.hook.launcher_gate().active());
-    // Sticky Keys and a lock still keep it out over a game.
     let mut s = state_with(sticky_on);
-    s.set_launcher_in_fullscreen(true);
     s.set_launcher(true);
     s.on_judged(&monitors, &[true], Some(1));
     assert!(!s.hook.launcher_gate().active(), "Sticky Keys");

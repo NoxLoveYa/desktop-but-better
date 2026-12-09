@@ -117,12 +117,13 @@ impl App {
                 log::info!(
                     "launcher: open {seq} while the launcher is off or the UI is quitting: the keys go back"
                 );
-                hook::flush_typeahead(seq);
+                hook::flush_typeahead(seq, false);
             }
             Step::Toggle { seq, flush } => {
                 self.show_launcher(None, Some(seq), true, Some(now_tick().wrapping_sub(tick)));
                 if flush {
-                    hook::flush_typeahead(seq);
+                    // No panel of this open has the foreground: the keys must not reach a fullscreen app.
+                    hook::flush_typeahead(seq, false);
                 }
             }
             Step::Close => {
@@ -218,9 +219,9 @@ impl App {
     /// machine and the Start click are switched, a panel that is open while the launcher is off closes, and one that stays
     /// open is handed the new data.
     pub(super) fn sync_launcher(&mut self) {
-        let (enabled, win_key, in_fullscreen) = {
+        let (enabled, win_key) = {
             let l = &self.settings.launcher;
-            (l.enabled, l.win_key, l.in_fullscreen)
+            (l.enabled, l.win_key)
         };
         self.launcher.apply_settings(&self.settings);
         let open = self.launcher.is_open();
@@ -228,8 +229,6 @@ impl App {
             // Before the hook's gate goes off: the close gives back the keys the hook still holds for this panel.
             self.launcher.close();
         }
-        // The setting first: the gate reads it when the launcher is switched on.
-        self.switch.set_launcher_in_fullscreen(in_fullscreen);
         self.switch.set_launcher(enabled && win_key);
         crate::top_bar::set_launcher_start(enabled);
         if enabled && open {

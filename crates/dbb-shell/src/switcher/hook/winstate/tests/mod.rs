@@ -411,3 +411,5 @@ fn the_win_key_itself_is_never_swallowed() {
         assert!(!s.key(e, facts(0)).verdict.swallow);
     }
 }
+
+mod space;

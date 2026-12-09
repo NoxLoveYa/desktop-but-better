@@ -89,14 +89,14 @@ fn the_type_ahead_is_flushed_once_with_the_number_of_this_open() {
         ..Spec::default()
     });
     f.panel.foreground_result(true);
-    assert_eq!(calls(|c| c.flush.clone()), vec![41]);
-    // Taken or not, the keys held back go somewhere.
+    assert_eq!(calls(|c| c.flush.clone()), vec![(41, true)]);
+    // Taken or not, the keys held back go somewhere; only a taken foreground says they go to the panel.
     let mut g = Fixture::new(Spec {
         seq: Some(42),
         ..Spec::default()
     });
     g.panel.foreground_result(false);
-    assert_eq!(calls(|c| c.flush.clone()), vec![41, 42]);
+    assert_eq!(calls(|c| c.flush.clone()), vec![(41, true), (42, false)]);
 }
 
 #[test]

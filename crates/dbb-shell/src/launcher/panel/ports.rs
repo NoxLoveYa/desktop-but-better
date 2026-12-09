@@ -85,8 +85,8 @@ pub(super) struct Ports {
     pub shift_down: fn() -> bool,
     /// `switcher::hook::set_launcher_panel_open`.
     pub panel_open: fn(bool),
-    /// `switcher::hook::flush_typeahead`.
-    pub flush_typeahead: fn(u32),
+    /// `switcher::hook::flush_typeahead`: the open number, and whether the panel took the foreground.
+    pub flush_typeahead: fn(u32, bool),
     /// `apps::launch::allow_foreground`: what a pick starts may take the foreground the panel is about to give up.
     pub allow_foreground: fn(),
     /// `nls::decompose` of one character.

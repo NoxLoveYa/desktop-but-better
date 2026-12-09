@@ -316,7 +316,7 @@ impl Content for Panel {
             "foreground refused"
         });
         if let Some(seq) = self.seq {
-            (self.ports.flush_typeahead)(seq);
+            (self.ports.flush_typeahead)(seq, taken);
         }
     }
 

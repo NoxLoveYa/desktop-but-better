@@ -7,11 +7,19 @@ use serde_json::Value;
 use super::{to_value, Obj};
 use crate::{Settings, LEAF_OBJECTS};
 
+/// Keys `(section, key)` an earlier version wrote and no version reads any more: the next write takes them out of the
+/// file. Retired: the launcher's `in_fullscreen` (the launcher works over full-screen apps always).
+const RETIRED_KEYS: [(&str, &str); 1] = [("launcher", "in_fullscreen")];
+
 /// Writes the keys that differ between `old` and `new` into `root` (a dotted key such as `dock.icon_px` makes its
 /// section when it is missing). Every other key of `root` stays as it is: keys the settings have at their default
-/// are not added, and keys this version does not know (or a newer one wrote) are kept. The dotted keys in `forced` are
-/// written even when `old` and `new` agree: the file may hold a bad or clamped value that reads as the same setting.
+/// are not added, and keys this version does not know (or a newer one wrote) are kept, except [`RETIRED_KEYS`]. The
+/// dotted keys in `forced` are written even when `old` and `new` agree: the file may hold a bad or clamped value that
+/// reads as the same setting.
 pub(crate) fn apply_changes(root: &mut Obj, old: &Settings, new: &Settings, forced: &[&str]) {
+    for (section, key) in RETIRED_KEYS {
+        remove_key(root, &format!("{section}.{key}"));
+    }
     let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
     flatten("", &to_value(old), &mut a);
     flatten("", &to_value(new), &mut b);

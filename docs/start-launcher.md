@@ -21,8 +21,8 @@ document and Microsoft's documentation, never from Seelen UI's source.
 |---|---|---|
 | 1 | What it is | A glass panel with a search field. Empty query: pinned apps, recent files, a footer with the user, a "Windows Start" button and power. Typing: ranked results (top hit, apps, settings and Control Panel items, actions, a calculator row, files). |
 | 2 | Glass | **Follows `glass.mode`** like the bars, the dock and the menus (decision 6): option B in `dwm`, liquid glass in `refraction`. In refraction the panel opens in option B and turns liquid at its source's first frame; the backdrop region, the blur and the scheme are fixed for the panel's life, so nothing in the glass changes while the user types (§8.2). |
-| 3 | Win key | Dbb-shell's **one** low-level keyboard hook (today the Alt+Tab switcher's) gets a second, pure machine. On the first press of a Win key it lets the press through. On the release, if nothing else was pressed, clicked or wheeled in between, it posts "open" to the UI, and the real up of that clean tap is replaced by an injected tagged unassigned key (`VK 0xE8`) and an injected Win up (§2.1), so Windows never sees "Win alone" and never opens its Start. The machine never swallows a Win event, so every Win shortcut works; a real up that cannot be replaced passes. |
-| 4 | When Windows keeps its Start | Feature off, `launcher.win_key` off, hook not installed (dbb not running, crashed, removed by Windows after a timeout), a **fullscreen app in front** (unless `launcher.in_fullscreen`, off by default), an **elevated window in front** (UIPI: our hook is not called; decision 3), the lock screen and the secure desktop, and a UI that did not answer the previous open within 300 ms. The panel's footer button "Windows Start" is the one way to open it on purpose (decision 8). Explorer is never touched. |
+| 3 | Win key | Dbb-shell's **one** low-level keyboard hook (today the Alt+Tab switcher's) gets a second, pure machine. On the first press of a Win key it lets the press through. On the release, if nothing else was pressed, clicked or wheeled in between, it posts "open" to the UI, and the real up of that clean tap is replaced by an injected tagged unassigned key (`VK 0xE8`) and an injected Win up (§2.1), so Windows never sees "Win alone" and never opens its Start. The machine never swallows a Win event, so every Win shortcut works; a real up that cannot be replaced passes. One exception, by decision: **Win+Space** opens ours (its Space is swallowed, §2.2). |
+| 4 | When Windows keeps its Start | Feature off, `launcher.win_key` off, hook not installed (dbb not running, crashed, removed by Windows after a timeout), Sticky Keys on, an **elevated window in front** (UIPI: our hook is not called; decision 3), the lock screen and the secure desktop, and a UI that did not answer the previous open within 300 ms. The panel's footer button "Windows Start" is the one way to open it on purpose (decision 8). Explorer is never touched. |
 | 5 | Ctrl+Esc | The hook swallows Esc (down and up) while Ctrl is held without Alt, Shift or Win, and opens ours. Ctrl+Shift+Esc passes. |
 | 6 | Type-ahead | Keys typed between the Win release and the panel taking the foreground are held by the hook (at most 32 events, at most 600 ms) and replayed into the panel, tagged. Nothing typed is lost to the app behind. |
 | 7 | Apps | `FOLDERID_AppsFolder` enumerated on a worker (Win32 and packaged apps, the parsing name is the AUMID), launched as `shell:AppsFolder\<AUMID>` by the dock's existing launch code. Kept current by change handles on the two Start Menu program folders and the package catalog's events; no polling. |
@@ -44,8 +44,8 @@ document and Microsoft's documentation, never from Seelen UI's source.
 | Owner (brief) | Search-first glass panel; Win alone, Ctrl+Esc and a click on the top bar's Windows logo open it; every Win combination works as in Windows; feature off, dbb exiting or crashing gives Windows' Start back at once; explorer never patched or injected. Contents: pinned apps, app search (always), files (Windows Search index), Settings pages, recent files, sleep / restart / shut down / sign out / lock, calculator and quick answers. |
 | Owner (decisions 2026-12-08, §12) | On by default for new installs only; pins copied once from the dock; Windows' Start over admin windows (no elevated hook); Win + click / wheel is a shortcut; the auto-hiding dock stays hidden; the glass follows `glass.mode` and stays stable while typing; Control Panel items and "Update and shut down / restart" in v1; the footer's "Windows Start" button is the only deliberate way to Windows' Start. |
 | `AGENTS.md` | Event-driven, no polling, near-zero idle CPU, small memory; nothing activates unless the user opened it; taskbar always restorable; measure before and after; file ≤ 500 non-blank lines, function ≤ 80 (tests ≤ 120), tests in sibling files; clean room; credits. |
-| `window-switching.md` §3.3 | The hook procedure does no allocation, no lock, no log, no window or COM call; target under 50 µs; `LowLevelHooksTimeout` is at most 1000 ms and a slow hook is removed silently [V]. Own injected keys carry a tag in `dwExtraInfo` and the machines skip exactly those (`switcher::rules::is_own_key`: `MASK_TAG` "DBMK", `dbb_activate::LADDER_TAG` "DBLD"). The hook is uninstalled while locked and, unless `switcher.in_fullscreen`, while a fullscreen app is in front. |
-| `shell-design.md` §4.4 | "Fullscreen" is the per-monitor judgement of `fullscreen::judge`; the hook already reads it through `switcher::set_front_fullscreen`. Windows' Start over a fullscreen game restores that monitor's bars (owner, 2026-12-06): unchanged, because over a game the Win key stays Windows'. |
+| `window-switching.md` §3.3 | The hook procedure does no allocation, no lock, no log, no window or COM call; target under 50 µs; `LowLevelHooksTimeout` is at most 1000 ms and a slow hook is removed silently [V]. Own injected keys carry a tag in `dwExtraInfo` and the machines skip exactly those (`switcher::rules::is_own_key`: `MASK_TAG` "DBMK", `dbb_activate::LADDER_TAG` "DBLD"). The hook is uninstalled while locked and, unless `switcher.in_fullscreen`, while a fullscreen app is in front; the launcher's Win machine keeps the hook there (§2.4). |
+| `shell-design.md` §4.4 | "Fullscreen" is the per-monitor judgement of `fullscreen::judge`; the hook already reads it through `switcher::set_front_fullscreen`. Windows' Start over a fullscreen game restores that monitor's bars (owner, 2026-12-06): unchanged (Windows' Start still opens there for the footer button and over an elevated window). |
 | `shell-design.md` §5.3, §5.4 | A popup is a `GlassWindow` in popup mode with the bars' mode machine: in refraction it opens in option B and swaps to liquid glass at its source's first frame; its source skips every window of our process; closed popups park their windows (and capture sessions) in a pool of at most six for one minute; window sizes come in 128 px buckets. Every capture session start leaks about 0.56 MB of system memory inside Windows [M: `qa/m2-results.md` finding 1]. |
 | `gpu-pass.md`, `visual-design.md` §1 | A present costs about 60 to 65 µs of fixed engine time plus 6 to 10 µs for the present and 10 to 25 µs for the passes [M]; what scales is the number of frames. Animation frames are limited per monitor by `motion.fps_ratio` (default half the refresh rate, floor 60 fps, `anim::FrameLimit`); backdrop frames by the 60 fps cap and the gate. |
 | `shell-design.md` §6.4 and the code | Top bar logo, **left click**: `top_bar::bars::platform::open_start` → `system::open_start_on` posts `WM_SYSCOMMAND SC_TASKLIST` to the monitor's `Shell_SecondaryTrayWnd` or the primary taskbar, then after 450 ms (`TIMER_START`) taps an **untagged** Win key if Start did not come. **Right click**: the dbb menu (About, Windows Settings, Task Manager, Appearance, Settings…, Show Windows taskbar, Restart, Quit). The dock's optional Start item calls the same `open_start` (left) and `open_power_menu` (right: an untagged Win+X through `SendInput`). |
@@ -88,8 +88,8 @@ machine goes `WinHeld`, with no panel and no mouse hook, §2.2), so their clean 
 
 What keeps a Win key from being lost or left down: the injected events carry `MASK_TAG`, so both machines skip
 them (the injected up is never swallowed or handled again, no loop); the real up is swallowed only when `SendInput` took
-all three events, and passes when it took fewer or none; at the up the hook checks that the launcher is still active and
-that no fullscreen app is in front (unless `launcher.in_fullscreen`), and otherwise lets the real up pass; and when the
+all three events, and passes when it took fewer or none; at the up the hook checks that the launcher is still active (a fullscreen app in front
+does not matter), and otherwise lets the real up pass; and when the
 system takes only the first event of a batch, a key down, the hook sends that key's up in a second call. This is not
 airtight. Races that remain: (1) UIPI: the Win down was
 seen over a normal window, the foreground moved to an elevated window and `SendInput` is refused (silently) or the up is
@@ -112,8 +112,11 @@ Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
   lost up costs nothing: the next press has `repeat == false` and is a fresh press in every state. A swallowed down
   never reaches `GetAsyncKeyState`, so the hook overrides `repeat` for the key it swallowed last (Windows auto-repeats
   only the key pressed last): a down of that key within 1100 ms (the longest keyboard delay and a margin) of its
-  previous down is a repeat, and each repeat refreshes the tick. The key's up, any other key's down and the end of the
-  launcher's turn (`give_back`) clear the rule, so a lost up costs the next press nothing once 1100 ms have passed.
+  previous down is a repeat, and each repeat refreshes the tick. The key's own up, a down of another key that is not
+  swallowed and the end of the launcher's turn (`give_back`, except a Win+Space Space still down) clear the rule. Another
+  key's up (the Win key's, a modifier's) does not: the held key goes on repeating, so a lost up costs the next press
+  nothing once 1100 ms have passed. A key whose own up was lost (the secure desktop, an elevated foreground) can have its
+  next press within 1100 ms read as a repeat; at worst that is one dead press.
 - `own`: injected with one of our tags. `time`: the event tick.
 - `wins_down: u8`: which Win keys were **physically down before this event**, read like `repeat`:
   `GetAsyncKeyState(VK_LWIN)` is bit 0 (value 1), `GetAsyncKeyState(VK_RWIN)` is bit 1 (value 2), each `& 0x8000`. The
@@ -122,7 +125,7 @@ Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
 - `alt` (`LLKHF_ALTDOWN`), `ctrl`, `shift` (`GetAsyncKeyState` of `VK_CONTROL` / `VK_SHIFT`, before the event): the
   caller fills all three for **every down** (an up's are not read). Use by state: `Idle`: a Win down with `alt` goes to
   Windows, with `ctrl` or `shift` it is masked but opens nothing; Esc is Ctrl+Esc only with `ctrl`, without `alt` and
-  `shift`. `WinHeld`, `EscHeld`: unused (any other key spoils the hold). `Opening`: a down with `alt` or `ctrl` ends the
+  `shift`. `WinHeld`, `EscHeld`: unused (any other key down spoils the hold). `Opening`: a down with `alt` or `ctrl` ends the
   wait (a shortcut) unless AltGr is held (§8.4); `shift` is unused.
 
 The facts the UI keeps in atomics: `active` (§2.4), `panel_open`, `acked` (last open number the UI took). Mouse input per
@@ -133,7 +136,27 @@ another key down ends with `No`, its real up passes; §2.1), `mouse` (`Arm` / `D
 (`Open { seq, trigger }` or `Close { seq }`), `ahead` (`Hold` / `Flush` / `Drop`).
 
 States: `Idle`, `WinHeld { vk, clean, chord, since, armed }` (`chord`: another key went down during the hold), `EscHeld { opened }`, `Opening { since, seq }`. A fresh (not
-repeat) Win down is judged by `wins_down`, the physical state, so a lost Win up never costs a press.
+repeat) Win down is judged by `wins_down`, the physical state, so a lost Win up never costs a press. One more flag
+outside the states, `space`: a Space down was swallowed for Win+Space (below) and its up has not come yet.
+
+**Win+Space (owner decision D2, 2026-12-09): it opens our launcher and nothing else.** While the launcher is `active`,
+a Space down (not repeat) in a `WinHeld` that is `clean` and has no `chord`, with no Ctrl, Shift or Alt down (the flags of
+the event), and with the machine not `stale`, is **swallowed**: Windows never sees the Space, so there is no keyboard
+layout switch and no layout flyout. The hold stays a clean tap: the Win up posts `Open` (or `Close` with the panel open,
+as Win alone does) and its real up is replaced by the mask and a Win up (§2.1), so Windows saw a bare Win tap and its
+Start stays shut. Opening happens at the Win up, not at the Space, so keys typed meanwhile are never a Win shortcut.
+`space` is set by the swallowed down. While it is set, every Space event is swallowed in any state, the repeats and the
+up included, also after the Win up (the Space may outlive the Win key; the repeats are not typed into the panel's
+buffer); the Space up clears it, so a swallowed down never leaves its up passing alone. A Space down that is not a repeat
+while `space` is set means the up was lost: it clears `space` and is handled as any key. The hook thread keeps running
+the machine while `space` is set, even after `active` went false, and `give_back` keeps the flag and the last swallowed
+key (`WinState::runs`, `WinState::give_back`), so a launcher that stands down mid-hold still swallows the rest. Only
+plain Win+Space: Win+Ctrl+Space, Win+Shift+Space and Win+Alt+Space pass to Windows, as does a Space after another
+non-modifier key in the hold (Win+E, then Space), and every Win+Space while the launcher is off, inactive (also
+Sticky Keys) or `stale`. A give-back in the middle of a Win+Space hold (the gate drops, or the hook is reinstalled)
+lets the Win up pass, so Windows' Start opens. A Space up can still reach the app when the hook is removed with the Space
+held, or when the foreground moves to an elevated window (§2.5); it is an orphan up and harmless. The machine runs on for a swallowed Space
+alone only while `active` is false: that run does not mark it engaged, so it does not keep running on every key.
 
 | State | Event | Condition | Result |
 |---|---|---|---|
@@ -145,7 +168,9 @@ repeat) Win down is judged by `wins_down`, the physical state, so a lost Win up 
 | WinHeld | the same Win down, not repeat | — | its up was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
 | WinHeld | a fresh down of the other Win key while the held one is physically up (`wins_down` lacks its bit) | - | the up of the held key was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
 | WinHeld | a fresh down of any other key (not repeat) while the held Win key is physically up (`wins_down` lacks its bit) | — | the up of the held key was lost, in an armed hold too: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again (a plain Win tap whose up was lost, then Ctrl+Esc, opens ours) |
-| WinHeld | any other key event (the other Win key with the held one down, a modifier, a letter, its up) | — | pass, `clean = false`; a fresh down (not repeat, not an up) of a key that is none of Win, Ctrl, Alt, Shift also sets `chord`. A modifier alone is no shortcut: a bare Win+Shift, Win+Ctrl or Win+Alt tap keeps `tap: Up` (Windows has no action to run for it) |
+| WinHeld | any other key down, repeat or not (the other Win key with the held one down, a modifier, a letter) | — | pass, `clean = false`; a fresh down (not repeat) of a key that is none of Win, Ctrl, Alt, Shift also sets `chord`. The **up** of another key (one held from before Win, W in a game) passes and changes nothing: it does not count against `clean` or `chord`. A modifier alone is no shortcut: a bare Win+Shift, Win+Ctrl or Win+Alt tap keeps `tap: Up` (Windows has no action to run for it) |
+| WinHeld | Space down, not repeat | `active`, not `stale`, `clean`, no `chord`, no Ctrl, Shift or Alt | **swallow**, set `space`; the hold stays clean (Win+Space, above) |
+| any | Space down (repeat) or up | `space` set | **swallow**; an up clears `space` |
 | WinHeld | mouse `Button` or `Wheel` | — | `clean = false` (decision 4) |
 | WinHeld | the same Win up | `clean`, `active`, `panel_open` | pass, `Disarm`, post `Close`, go `Idle` |
 | WinHeld | the same Win up | `clean`, `active`, panel closed | pass, `Disarm`, post `Open { seq + 1, WinKey }`; post ok: go `Opening`; failed: `Idle` (forget the open, next Win down goes to Windows) |
@@ -195,14 +220,14 @@ Windows itself opens Start after Win + click is [U] (D3; it only tells us what u
 
 ### 2.4 When the machine is active
 
-`active = launcher.enabled && launcher.win_key && !locked && (launcher.in_fullscreen || !front_fullscreen) &&
-!sticky_keys`, written by the UI as an
-atomic on every settings apply, `on_foreground` / `on_fullscreen` (the `front_fullscreen` judgement the switcher already
-writes, `switcher::hook::set_front_fullscreen`), WTS lock/unlock and a Sticky Keys change. The hook is **installed**
-while the switcher wants it (`Gate::hook()`, unchanged) **or** `active` is true; one hook serves both (§2.8).
-`switcher.in_fullscreen` keeps the hook over a game for the switcher only: it never keeps the Win machine active there.
-`launcher.in_fullscreen` (off by default, local) is the launcher's own switch for it (`LauncherGate::in_fullscreen`, set
-through `Switcher::set_launcher_in_fullscreen`, and it counts only while `launcher.enabled && launcher.win_key`).
+`active = launcher.enabled && launcher.win_key && !locked && !sticky_keys`, written by the UI as an
+atomic on every settings apply, WTS lock/unlock and a Sticky Keys change. A fullscreen app in front does not count: the
+Win machine and its hook work over a game always (owner decision, 2026-12-09; the former `in_fullscreen` setting of the
+launcher is gone, §9). The hook is **installed**
+while the switcher wants it (`Gate::hook()`, unchanged) **or** `active` is true; one hook serves both (§2.8), so the
+keyboard hook stays installed over a game whenever the launcher's Win key is active, whatever `switcher.in_fullscreen`
+says. `switcher.in_fullscreen` controls only the switcher's Alt+Tab (its hook, its mask key). The UI still writes the
+`front_fullscreen` judgement (`switcher::hook::set_front_fullscreen`); the hook reads it for the replay rule below.
 
 **Sticky Keys (owner decision): while it is on, the launcher is inactive** and Windows' Start stays. A Win tap that
 Sticky Keys latches would open the panel and break the sticky Win shortcuts, so the launcher stays out. `sticky_keys` is `SPI_GETSTICKYKEYS` with `SKF_STICKYKEYSON`,
@@ -210,34 +235,24 @@ read where the gate is recomputed (a setting, a fullscreen change, a lock), neve
 none of those, the app calls `Switcher::refresh_sticky()` from its `WM_SETTINGCHANGE` handler for `SPI_SETSTICKYKEYS`
 (L12); the gate then moves at once and the hook thread gives back whatever it holds.
 
-When the launcher goes inactive because a fullscreen app came to the front, the keys the machine held for the panel are
-**dropped**, not replayed (§2.7: nothing is injected into a game); they are counted and logged at most once a minute.
-This holds with `launcher.in_fullscreen` too: a launcher that stands down (a setting switched off, Sticky Keys, the hook
-going) over a game gives its keys back to nobody. Only a launcher that **stays active** over a game replays: the keys it
-held go out when the panel took the foreground (`FLUSH`), and they are not dropped there, because they are the user's
-own and belong to our panel. Any other replay over a game, the 600 ms timer and a full buffer included, **drops** the keys
-(counted and logged like the others): without the `FLUSH` the panel may not have the foreground yet, and the keys would
-land in the game (`hook::launch::replay_drops`).
-
-**Fullscreen: Windows keeps its Start, by default.** Reasons: (1) anti-cheat (§2.7): over a game dbb then injects
-nothing on a Win press; (2) a game that binds or blocks the Win key keeps its behaviour; (3) an exclusive-fullscreen
-game minimises when anything takes the foreground, and Windows' own Start over a game is already handled (§4.4 of
-`shell-design.md`: the bars come back over it). Detection is the existing rule, no new code.
-
-**`launcher.in_fullscreen` (owner decision, 2026-12-08; off by default, in the code and the release defaults, local):**
-the owner can take the Win key over a fullscreen app too. With it on, and with `launcher.enabled` and `launcher.win_key`:
+**Over a fullscreen app (owner decision, 2026-12-09; replaces the 2026-12-08 opt-in setting):** the launcher works over
+a game always. The games the owner plays allow it, so there is no setting and no anti-cheat warning.
 
 - `LauncherGate::active` ignores the fullscreen fact, so the machine runs over a game and the hook stays installed there.
-- The Win machine's mask key (`0xE8` down/up after a Win press) and the replacement of the real Win up (§2.1) are sent
-  over the game too: with the setting on, a fullscreen app in front does not stop the replacement at the up. With the
-  setting off the machine is never fed a key over a game, and a game that came to the front between a Win down and its
-  up makes the hook let the real up pass untouched (nothing is injected into it, §2.7).
+- The Win machine's mask key (`0xE8` down/up after a Win press), the replacement of the real Win up (§2.1) and the
+  Win+Space swallow are done over the game too.
 - The panel opens and takes the foreground as it does over any window (§2.9), which takes the focus from the game; an
   exclusive-fullscreen game may minimise (DXGI's default).
-- The log says `launcher stays active over the fullscreen app (launcher.in_fullscreen)` when a fullscreen app comes in
-  front (instead of `launcher inactive (fullscreen app in front): the Win key is Windows'`), and nothing when it leaves.
-- The type-ahead replay is as described above. Turning the setting off while a game is in front makes the launcher
-  inactive again at once (keys held then are dropped).
+- The log says `launcher stays active over the fullscreen app` when a fullscreen app comes in front, and nothing when it
+  leaves.
+- **Type-ahead replay over a game.** Only the `FLUSH` of a panel that took the foreground replays: the `FLUSH` message
+  carries that fact (bit 32 of `wParam`, `flush_typeahead(seq, to_panel)`), and only `Content::foreground_result(true)`
+  sets it. The keys are the user's own and belong to our panel. Every other replay over a game **drops** the keys
+  (counted and logged at most once a minute), because they would land in the game: the 600 ms timer, a full buffer, the
+  launcher giving the keyboard back (a setting switched off, Sticky Keys, the hook going), and a `FLUSH` that is not to a
+  panel with the foreground (the foreground refused, a failed `popup::open`, a toggle that closed the panel or an open
+  the UI turned down). Over a window that is not a fullscreen app nothing changes: every replay goes out
+  (`hook::launch::replay_drops`).
 
 ### 2.5 Elevated windows in front (UIPI)
 
@@ -270,16 +285,13 @@ call of 1 event that releases a key down the system took alone. No allocation: t
 
 ### 2.7 Anti-cheat, plainly
 
-A global low-level keyboard hook is also what keyloggers use, and injected input is what macro tools use. With the
-defaults, **during a fullscreen game dbb's Win machine is inactive and injects nothing** (the hook itself may still be
-installed when `switcher.in_fullscreen` is on, as today). With the owner's opt-in `launcher.in_fullscreen` (§2.4) it is
-active over a fullscreen game too, and what follows holds there as well. In a **windowed or borderless game that does
-not cover its monitor** the Win machine is active: the hook is there and each Win press injects one `0xE8` down/up with
-`LLKHF_INJECTED` into the game's input stream (at the release of a clean tap, with an
-injected Win up after it; the hook injects nothing at the up when a fullscreen app has come in front since the down);
-a clean Win release also moves the foreground to our panel. Tools such as
+A global low-level keyboard hook is also what keyloggers use, and injected input is what macro tools use. The Win
+machine is active over every game, a fullscreen one included (§2.4): the hook is there and each Win press injects one
+`0xE8` down/up with `LLKHF_INJECTED` into the game's input stream (at the release of a clean tap, with an
+injected Win up after it); a clean Win release also moves the foreground to our panel. Tools such as
 Discord, OBS and AutoHotkey use the same mechanisms and we know of no anti-cheat that bans them, but we cannot promise
-what a kernel anti-cheat flags. The settings text says so; the user's way out is `launcher.win_key` off. When dbb quits
+what a kernel anti-cheat flags. The owner accepted this on 2026-12-09 (the owner's games allow it), so the settings text
+carries no anti-cheat warning; the user's way out is `launcher.win_key` off. When dbb quits
 while the hook holds type-ahead keys (the Win key is up, the panel is not yet foreground), those keys are dropped, never
 stuck: the hook's flags go off at once with `SwitchState::stop`, and an open that is still queued for the UI only gives
 its keys back (`flush_typeahead`) without opening the panel.
@@ -303,8 +315,8 @@ opens the panel on the monitor under the cursor (`GetCursorPos` + `MonitorFromPo
 Start click opens it on that bar's monitor. The popup host takes the foreground with the ladder of
 `window-switching.md` §2.5 (`Entitlement::Switch { commit: Some(win_up_tick) }` for the key, `Click` for a click), so the
 Alt+0xE8 tap of step 3 is the worst case, never a stolen focus: the user asked. When the host reports the foreground
-(`Content::foreground_result`), the UI posts `FLUSH` with the number of that open to the hook thread (taken or not); a
-late `FLUSH` of an earlier open is ignored.
+(`Content::foreground_result`), the UI posts `FLUSH` with the number of that open to the hook thread (taken or not), and with whether the panel took the
+foreground (§2.4: only then does it replay over a fullscreen app); a late `FLUSH` of an earlier open is ignored.
 
 ### 2.10 Windows' own Start while the launcher is on
 
@@ -849,8 +861,7 @@ already revealed by the pointer and hides by its own rule when the pointer leave
 | Key | Code default | Release default | Meaning | Settings window (page "Launcher") |
 |---|---|---|---|---|
 | `launcher.enabled` | false | **true** (decision 1) | The logo, the dock's Start item and (with the next key) the keyboard open the dbb launcher | "Use the dbb launcher instead of Start". Description: "A glass search panel for apps, files, settings and power. Windows' Start stays one click away in its footer." |
-| `launcher.win_key` | true | true | Win alone and Ctrl+Esc open it (uses the keyboard hook). Counts only with `enabled` | "Open it with the Windows key". Description: "Windows key shortcuts such as Win+E keep working. Windows' own Start still opens over full-screen games (unless you turn that on below), administrator windows and the lock screen. This uses a keyboard hook and, on each Windows key press, sends one unassigned key (0xE8); anti-cheat software in a windowed game can see both." |
-| `launcher.in_fullscreen` | false | false | The Win machine and its keys also work over a fullscreen app (a game): §2.4. Counts only with `enabled` and `win_key` | "Also over full-screen games" (shown on the Start card, shut while `launcher.win_key` is off). Description: "Off is the default and recommended: in a full-screen game the Windows key is Windows' own. On, the launcher also opens over a full-screen game and takes the focus from it. A keyboard hook keeps running over the game. dbb replaces the release of the Windows key with its own key events (an unassigned key, 0xE8, and a Windows key up), and opening the launcher may send a short Alt tap. The game's anti-cheat software can see all of this." (The row has one gate in the settings table, `launcher.win_key`; the `launcher.enabled` condition is not chained.) |
+| `launcher.win_key` | true | true | Win alone and Ctrl+Esc open it (uses the keyboard hook). Counts only with `enabled` | "Open it with the Windows key". Description: "Windows key shortcuts such as Win+E keep working. Win+Space opens the launcher too, so it no longer switches the keyboard layout. It also works over full-screen games. Windows' own Start still opens over administrator windows and the lock screen. This uses a keyboard hook and, on each Windows key press, sends one unassigned key (0xE8)." No anti-cheat text: the owner's games allow it (§2.7). |
 | `launcher.file_search` | true | true | Files from the Windows Search index | "Search files". Description: "Uses the Windows Search index on this PC; nothing leaves it." |
 | `launcher.recent_files` | true | true | The Recent section | "Show recent files". Description: "Also hidden when Windows does not keep recent items." |
 | `launcher.history` | true | true | Learn from picks (§4.1) | "Learn from what I open". Description: "Kept on this PC. Switching it off deletes what was learned." |
@@ -867,8 +878,10 @@ already revealed by the pointer and hides by its own rule when the pointer leave
 - `preset::keys`: every `launcher.*` key in `LOCAL_KEYS` (a pasted preset must never install a keyboard hook or carry
   someone's pins).
 - The settings window gets `Page::Launcher` (sidebar after Dock, `--page launcher`); the second row is shut while the
-  first is off (`when("launcher.enabled", "true", …)`), as the switcher's. The third (`launcher.in_fullscreen`) is shut
-  while the second is off (`when("launcher.win_key", "true", …)`).
+  first is off (`when("launcher.enabled", "true", …)`), as the switcher's.
+- The launcher's former `in_fullscreen` setting is gone (owner, 2026-12-09: the launcher always works over full-screen
+  games, §2.4): no field, default, row or preset-list entry. A `settings.json` that still has the key loads with no error
+  and no warning, and the next write takes the key out of the file (`RETIRED_KEYS` in `dbb-config` `json/diff.rs`).
 - The shell applies a change at once (`settings_watch`): `active` (§2.4), the apps and Control Panel threads started or
   stopped, the files thread stopped, the history deleted.
 
@@ -1365,7 +1378,7 @@ pub struct View {
   pub fn switcher::hook::set_launcher_active(on: bool);
   pub fn switcher::hook::set_launcher_panel_open(open: bool);
   pub fn switcher::hook::ack_launcher(seq: u32);
-  pub fn switcher::hook::flush_typeahead(seq: u32);               // posts FLUSH(seq) to the hook thread (L1 `flush(seq)`)
+  pub fn switcher::hook::flush_typeahead(seq: u32, to_panel: bool); // posts FLUSH(seq) to the hook thread (L1 `flush(seq)`)
   pub fn switcher::hook::decode_launcher(wparam: usize, lparam: isize) -> (dbb_launcher::winkey::Cmd, u32 /* tick */);
   pub fn Switcher::refresh_sticky(&mut self);                     // Sticky Keys changed: read it again (§2.4); SwitchState::refresh_sticky wraps it
   ```
@@ -1374,7 +1387,7 @@ pub struct View {
   opens the panel once. The procedure reads the switcher's flag on every event, so a machine that did not run while the
   flag was off is reset when it turns on. A replay (`send_held`) over a fullscreen app is dropped and counted as lost.
 - **Check:** every existing switcher test passes unchanged; new: the gate truth table (switcher × launcher × fullscreen
-  × `in_fullscreen` × locked); `is_own_key` covers the four tags; a lifecycle test with `hook: false` (start, flush
+  × `switcher.in_fullscreen` × locked × Sticky Keys; the launcher ignores the fullscreen fact); `is_own_key` covers the four tags; a lifecycle test with `hook: false` (start, flush
   message, stop: one `EV_ENDED`); the procedure's order through the pure `decide` layer; `top_bar::system` builds tagged
   inputs (pure test of the `INPUT` list); the flags the procedure reads (`life::active_flags`) against the gate truth
   table; a repeat of a swallowed key; `refresh_sticky`. Dead code allowed until L15/L12: the four functions above that
@@ -1648,17 +1661,17 @@ pub struct View {
 | # | Check |
 |---|---|
 | D1 | Win alone opens ours on the cursor's monitor; again closes it; Windows' Start never flashes |
-| D2 | Win+E, R, X, D, L, V, Tab, Shift+S, arrows, 1..9, Win+., Copilot key, Win+Space: exactly Windows' behaviour, and our panel never opens after them. Run it again with the mask at the up (D2 was first run with the mask at the down); Win+Space (input language) and Win+L (lock) first, since a shortcut keeps its real up untouched there. Also Win then Shift / Ctrl / Alt, release: no Start (ours does not open, Windows' does not either) |
+| D2 | Win+E, R, X, D, L, V, Tab, Shift+S, arrows, 1..9, Win+., Copilot key: exactly Windows' behaviour, and our panel never opens after them. Run it again with the mask at the up (D2 was first run with the mask at the down); Win+L (lock) first, since a shortcut keeps its real up untouched there. Also Win then Shift / Ctrl / Alt, release: no Start (ours does not open, Windows' does not either). **Win+Space opens ours, with no layout switch and no Start** (no flyout, the input language does not change; held, it opens once and the repeats are not typed); Win+Ctrl+Space, Win+Shift+Space and Win+Alt+Space are Windows' (layout switch as before); Win+E then Space is Windows'; with the launcher off, Win+Space switches the layout as before |
 | D3 | Win + click, Win + wheel, Win + drag: no panel; note what Windows itself does with the feature off |
 | D4 | Ctrl+Esc opens and closes ours; Ctrl+Shift+Esc opens Task Manager |
 | D5 | Type-ahead: Win then "notepad" + Enter at full speed, ten times: every letter lands in the field |
 | D6 | IME: Japanese and Chinese (Microsoft IMEs): composition and candidate windows next to the caret; Win+. emoji lands in the field |
-| D7 | Fullscreen game in front: Win opens Windows' Start (log: launcher inactive (fullscreen)); after the game, ours. Admin terminal in front: Windows' Start |
+| D7 | Fullscreen game in front: Win (and Win+Space) opens ours over the game (log: launcher stays active over the fullscreen app), type-ahead lands in the panel, whatever `switcher.in_fullscreen` says; after the game, ours as before. Admin terminal in front: Windows' Start |
 | D8 | Kill dbb-shell during a held Win: release opens Windows' Start; feature off in settings: next Win is Windows' |
 | D9 | Power rows and menu: lock, sleep (and on a Modern Standby laptop if one is at hand), sign out with Notepad unsaved (Windows' blocker screen appears), restart cancel path |
 | D10 | Search: apps (packaged and Win32), settings in the display language, files from the index, calculator, units; install and uninstall a Store app: the list follows within seconds |
 | D11 | Timings from the trace: Win up → foreground ≤ 50 ms, → glass ≤ 100 ms; keystroke → draw ≤ 1 frame + 5 ms |
-| D12 | A windowed game with anti-cheat: note whether anything was flagged |
+| D12 | A game with anti-cheat, windowed and full screen: note whether anything was flagged |
 | D13 | `glass.mode = refraction`: a cold open (no popup for two minutes) and a warm open (within a minute): open → liquid ms from the trace; type 20 characters over a bright and a dark window: no scheme flip, no blur jump, no capture session started after the open (trace); dbb-shell 3D engine % while typing (`Get-Counter`, 30 s) against §8.2.3. With `glass.mode = dwm`: option B only, no source |
 | D14 | Control Panel: "device manager", "mouse", "power options", "programs and features" in the display language; open each; a policy-hidden item (if the PC has one) does not show |
 | D15 | Updates: when Windows' Start shows "Update and shut down", ours shows both update rows (and the dot); when it does not, ours shows none. Note the trace's `reboot_required` answers. The owner alone decides whether to run one |

@@ -89,7 +89,6 @@ fn any_other_key_makes_the_hold_unclean_and_passes() {
         with_wins(dn(LEFT, 10), 1),
         with_wins(dn(SHIFT, 10), 1),
         with_wins(dn(VK_RWIN, 10), 1),
-        up(A, 10),
         with_wins(dn(TAB, 10), 1),
     ];
     for other in others {
@@ -102,6 +101,28 @@ fn any_other_key_makes_the_hold_unclean_and_passes() {
         assert_eq!(v.mouse, MouseHook::Disarm);
         assert!(!v.swallow);
     }
+}
+
+#[test]
+fn the_up_of_a_key_held_from_before_win_does_not_spoil_the_hold() {
+    // W is held before Win (a game): its up in the hold passes and the Win tap still opens, with the real up replaced.
+    let mut m = Machine::new();
+    m.key(dn(A, 0), IDLE);
+    assert!(m.key(dn(VK_LWIN, 10), IDLE).mask);
+    assert_eq!(m.key(with_wins(up(A, 40), 1), IDLE), Verdict::PASS);
+    let v = m.key(up(VK_LWIN, 80), IDLE);
+    assert_eq!(v.post, open_cmd(1, Trigger::WinKey));
+    assert_eq!(v.tap, Tap::Up);
+}
+
+#[test]
+fn a_chord_stays_a_chord_when_its_key_up_comes_in_the_hold() {
+    let mut m = Machine::new();
+    m.key(dn(VK_LWIN, 0), IDLE);
+    m.key(with_wins(dn(E, 10), 1), IDLE);
+    assert_eq!(m.key(with_wins(up(E, 20), 1), IDLE), Verdict::PASS);
+    let v = m.key(up(VK_LWIN, 30), IDLE);
+    assert_eq!((v.post, v.tap), (None, Tap::No), "the real up passes");
 }
 
 #[test]

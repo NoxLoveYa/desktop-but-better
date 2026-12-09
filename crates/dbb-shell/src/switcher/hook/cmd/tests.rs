@@ -51,3 +51,21 @@ fn a_code_this_build_does_not_know_never_opens() {
         assert_eq!((cmd, tick), (Cmd::Close { seq: 12 }, 40), "code {code}");
     }
 }
+
+#[test]
+fn a_flush_carries_its_number_and_whether_the_panel_has_the_foreground() {
+    for seq in [0, 1, 41, u32::MAX] {
+        for to_panel in [false, true] {
+            assert_eq!(
+                decode_flush(encode_flush(seq, to_panel)),
+                (seq, to_panel),
+                "seq {seq}, to_panel {to_panel}"
+            );
+        }
+    }
+    assert_eq!(
+        encode_flush(5, false),
+        5,
+        "a bare number is a flush to nobody"
+    );
+}

@@ -84,7 +84,7 @@ pub(super) fn open(
     let opened = open_now(l, settings, at, seq, env);
     // No panel took the keys the hook held back for it: they go to the window they were meant for.
     if let (Err(_), Some(seq)) = (&opened, seq) {
-        crate::switcher::hook::flush_typeahead(seq);
+        crate::switcher::hook::flush_typeahead(seq, false);
     }
     opened
 }
