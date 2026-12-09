@@ -20,6 +20,7 @@
 
 use crate::typeahead::{KeySet, CAP};
 
+mod space;
 mod types;
 
 pub use types::{Ahead, Cmd, Facts, KeyIn, Mouse, MouseHook, Tap, Trigger, Verdict};
@@ -102,6 +103,8 @@ pub struct Machine {
     /// Keys whose down the buffer holds, and how many events it holds (a mirror of the caller's buffer).
     held: KeySet,
     count: u8,
+    /// A Space down was swallowed for Win+Space and its up has not come yet (`space.rs`).
+    space: bool,
 }
 
 const fn is_win_vk(vk: u32) -> bool {
@@ -146,6 +149,7 @@ impl Machine {
             open_wait: None,
             held: KeySet::new(),
             count: 0,
+            space: false,
         }
     }
 
@@ -161,6 +165,9 @@ impl Machine {
             return Verdict::PASS;
         }
         self.refresh(k.time, f.acked);
+        if let Some(v) = self.swallowed_space(&k) {
+            return v;
+        }
         match self.state {
             State::Idle => self.idle(k, f),
             State::WinHeld { .. } => self.in_win_held(k, f),
@@ -343,6 +350,12 @@ impl Machine {
                 armed = false;
                 v.mouse = MouseHook::Disarm;
             }
+        }
+        if self.takes_space(&k, f, clean, chord) {
+            // Win+Space: Windows never sees the Space; the hold stays a clean tap and opens at the Win up.
+            self.space = true;
+            v.swallow = true;
+            return v;
         }
         if k.vk != vk {
             clean = false;

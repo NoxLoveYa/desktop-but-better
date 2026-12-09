@@ -53,7 +53,7 @@ pub use keyio::sticky_keys_on;
 pub(super) use ui::set_switcher_active;
 pub use ui::{
     ack, end, fullscreen_mask_in, keys_in_fullscreen, set_front_fullscreen, set_keys_in_fullscreen,
-    set_launcher_active, set_launcher_in_fullscreen,
+    set_launcher_active,
 };
 use ui::{
     front_fullscreen, note_fullscreen_mask, switcher_active, ui_state, COUNTERS, HOOK_TID,

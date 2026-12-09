@@ -144,7 +144,6 @@ fn launcher_value(s: &Settings) -> Value {
     let mut m = Obj::new();
     m.insert("enabled".into(), Value::Bool(l.enabled));
     m.insert("win_key".into(), Value::Bool(l.win_key));
-    m.insert("in_fullscreen".into(), Value::Bool(l.in_fullscreen));
     m.insert("file_search".into(), Value::Bool(l.file_search));
     m.insert("recent_files".into(), Value::Bool(l.recent_files));
     m.insert("history".into(), Value::Bool(l.history));

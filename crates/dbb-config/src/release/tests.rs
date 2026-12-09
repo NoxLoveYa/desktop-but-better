@@ -155,9 +155,6 @@ fn the_launcher_is_off_in_the_code_defaults_and_on_in_the_release_defaults() {
     assert!(!code.launcher.enabled && release.launcher.enabled);
     assert!(release.launcher.win_key && release.launcher.file_search);
     assert!(release.launcher.recent_files && release.launcher.history);
-    // Over a full-screen game the Win key stays Windows' (anti-cheat sees the key dbb sends there): off in both.
-    assert!(!code.launcher.in_fullscreen && !release.launcher.in_fullscreen);
-    assert!(RELEASE_DEFAULTS_JSON.contains("\"in_fullscreen\": false"));
     // A file written before the launcher has no section and keeps Windows' Start.
     assert!(!parse("{}").unwrap().settings.launcher.enabled);
     assert!(

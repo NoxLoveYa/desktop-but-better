@@ -83,5 +83,6 @@ mod esc;
 mod opening;
 mod property;
 mod recovery;
+mod space;
 mod stale;
 mod win;

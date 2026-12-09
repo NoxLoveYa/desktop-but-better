@@ -99,8 +99,7 @@ pub(super) fn replace_up(batch: &[INPUT], send: impl FnOnce(&[INPUT]) -> u32) ->
 /// What the hook sends for this Win event. A masked verdict that starts no hold (a Win that is already part of a
 /// shortcut) gets the mask key at once; a Win down that starts a hold (`Tap::Down`, Ctrl+Win and Shift+Win too) waits
 /// for its up, where the real up is replaced by [`up_inputs`]. `may_replace` is asked only at an up that would be
-/// replaced (the launcher must still be active, and no fullscreen app in front unless `launcher.in_fullscreen`): when it
-/// says no, the real up passes. `send` takes a batch and returns how many events the system took (it makes any lone
+/// replaced (the launcher must still be active, over a fullscreen app too): when it says no, the real up passes. `send` takes a batch and returns how many events the system took (it makes any lone
 /// down whole itself, [`send_balanced`]). `true`: the real up was replaced and the caller swallows it.
 pub(super) fn send_win_mask(
     key: WinKey,

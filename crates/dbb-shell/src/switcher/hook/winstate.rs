@@ -57,9 +57,10 @@ impl WinState {
         }
     }
 
-    /// The machine must see the next event: the launcher is active, or it still holds something from when it was.
+    /// The machine must see the next event: the launcher is active, or it still holds something from when it was (a
+    /// Win+Space whose Space is still down: its repeats and up must not pass alone).
     pub(super) fn runs(&self, active: bool) -> bool {
-        active || self.engaged
+        active || self.engaged || self.machine.swallows_space()
     }
 
     /// Runs one event; a swallowed event the verdict says to hold or flush goes into the buffer. A down of the key this
@@ -141,11 +142,15 @@ impl WinState {
 
     /// The launcher gives the keyboard back (it went inactive, or the hook goes): the held keys come out to be replayed
     /// (the caller drops and counts them when a fullscreen app is in front, `docs/start-launcher.md` 2.7), the machine
-    /// starts over, numbering from `last_seq`; so does the last swallowed key. The caller removes the timer (its flag is
-    /// off now) and the mouse hook.
+    /// starts over, numbering from `last_seq`; so does the last swallowed key, except a Win+Space Space that is still
+    /// down: its repeats and up stay swallowed. The caller removes the timer (its flag is off now) and the mouse hook.
     pub(super) fn give_back(&mut self, last_seq: u32) -> Held {
         let held = apply(&mut self.buffer, Ahead::Flush, None);
+        let space = self.machine.swallows_space();
+        let last = self.last.filter(|_| space);
         *self = Self::new(last_seq);
+        self.machine = Machine::with_seq(last_seq).keeping_space(space);
+        self.last = last;
         held
     }
 

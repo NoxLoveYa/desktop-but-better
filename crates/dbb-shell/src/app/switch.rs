@@ -74,20 +74,10 @@ pub(super) fn front_fullscreen(
         .is_some_and(|(_, fullscreen)| *fullscreen)
 }
 
-/// What the log says when the fullscreen fact of the foreground monitor changed (`docs/start-launcher.md` 11.6 D7): the
-/// launcher's Win key machine stands down over a fullscreen app, so Windows' Start answers the Win key there, unless
-/// `in_fullscreen` (`launcher.in_fullscreen`, with the launcher and its Win key on): it then stays active and says so.
-pub(super) fn fullscreen_note(was: bool, now: bool, in_fullscreen: bool) -> Option<&'static str> {
-    match (was, now, in_fullscreen) {
-        (false, true, true) => {
-            Some("launcher stays active over the fullscreen app (launcher.in_fullscreen)")
-        }
-        (false, true, false) => {
-            Some("launcher inactive (fullscreen app in front): the Win key is Windows'")
-        }
-        (true, false, false) => Some("launcher active again (no fullscreen app in front)"),
-        _ => None,
-    }
+/// What the log says when a fullscreen app comes in front (`docs/start-launcher.md` 11.6 D7): the launcher's Win key
+/// machine stays active over it, with the launcher and its Win key on.
+pub(super) fn fullscreen_note(was: bool, now: bool) -> Option<&'static str> {
+    (!was && now).then_some("launcher stays active over the fullscreen app")
 }
 
 /// The switcher's state in the app.
@@ -99,8 +89,6 @@ pub(super) struct SwitchState {
     locked: bool,
     /// `launcher.enabled && launcher.win_key`.
     launcher: bool,
-    /// `launcher.in_fullscreen` as the setting says (it counts only while `launcher` is on).
-    launcher_in_fullscreen: bool,
     /// A fullscreen app is in front (the last judgement), for the log line of a change.
     fullscreen: bool,
 }
@@ -116,33 +104,16 @@ impl SwitchState {
             enabled: false,
             locked: false,
             launcher: false,
-            launcher_in_fullscreen: false,
             fullscreen: false,
         }
     }
 
     /// The settings `launcher.enabled && launcher.win_key`: the one keyboard hook also serves the launcher's Win key
-    /// machine, which is not active over a fullscreen app (unless [`set_launcher_in_fullscreen`](Self::set_launcher_in_fullscreen)),
-    /// with the session locked or with Sticky Keys on.
+    /// machine, which is active over a fullscreen app too, but not with the session locked or with Sticky Keys on.
     pub(super) fn set_launcher(&mut self, setting: bool) {
         self.launcher = setting;
         self.hook
-            .set_launcher_in_fullscreen(self.launcher_over_fullscreen());
-        self.hook
             .set_launcher(launcher_wanted(setting, self.locked));
-    }
-
-    /// The setting `launcher.in_fullscreen`: the Win machine also takes the key over a fullscreen app. It counts only
-    /// while the launcher and its Win key are on.
-    pub(super) fn set_launcher_in_fullscreen(&mut self, setting: bool) {
-        self.launcher_in_fullscreen = setting;
-        self.hook
-            .set_launcher_in_fullscreen(self.launcher_over_fullscreen());
-    }
-
-    /// The Win machine is asked to stay active over a fullscreen app.
-    fn launcher_over_fullscreen(&self) -> bool {
-        self.launcher && self.launcher_in_fullscreen
     }
 
     /// The settings: `switcher.enabled` and `switcher.in_fullscreen` (which counts only with the switcher on).
@@ -181,7 +152,7 @@ impl SwitchState {
     ) {
         let fullscreen = front_fullscreen(monitors, judged, front);
         let was = std::mem::replace(&mut self.fullscreen, fullscreen);
-        let note = fullscreen_note(was, fullscreen, self.launcher_over_fullscreen());
+        let note = fullscreen_note(was, fullscreen);
         if let Some(note) = note.filter(|_| self.launcher) {
             log::info!("{note}");
         }

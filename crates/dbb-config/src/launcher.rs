@@ -11,9 +11,6 @@ pub struct Launcher {
     pub enabled: bool,
     /// Win alone and Ctrl+Esc open it (the keyboard hook). Counts only while `enabled`.
     pub win_key: bool,
-    /// Win and Ctrl+Esc open it over a fullscreen app (a game) too. Counts only while `enabled` and `win_key`. Off: the
-    /// Win key is Windows' there. On: dbb sends a key into the game on each Win press, which anti-cheat can see.
-    pub in_fullscreen: bool,
     /// Files from the Windows Search index.
     pub file_search: bool,
     /// The Recent section.
@@ -30,7 +27,6 @@ impl Default for Launcher {
         Self {
             enabled: false,
             win_key: true,
-            in_fullscreen: false,
             file_search: true,
             recent_files: true,
             history: true,
