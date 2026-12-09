@@ -112,8 +112,10 @@ Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
   lost up costs nothing: the next press has `repeat == false` and is a fresh press in every state. A swallowed down
   never reaches `GetAsyncKeyState`, so the hook overrides `repeat` for the key it swallowed last (Windows auto-repeats
   only the key pressed last): a down of that key within 1100 ms (the longest keyboard delay and a margin) of its
-  previous down is a repeat, and each repeat refreshes the tick. The key's up, any other key's down and the end of the
-  launcher's turn (`give_back`) clear the rule, so a lost up costs the next press nothing once 1100 ms have passed.
+  previous down is a repeat, and each repeat refreshes the tick. The key's own up, a down of another key that is not
+  swallowed and the end of the launcher's turn (`give_back`, except a Win+Space Space still down) clear the rule. Another
+  key's up (the Win key's, a modifier's) does not: the held key goes on repeating, so a lost up costs the next press
+  nothing once 1100 ms have passed.
 - `own`: injected with one of our tags. `time`: the event tick.
 - `wins_down: u8`: which Win keys were **physically down before this event**, read like `repeat`:
   `GetAsyncKeyState(VK_LWIN)` is bit 0 (value 1), `GetAsyncKeyState(VK_RWIN)` is bit 1 (value 2), each `& 0x8000`. The
@@ -150,7 +152,10 @@ the machine while `space` is set, even after `active` went false, and `give_back
 key (`WinState::runs`, `WinState::give_back`), so a launcher that stands down mid-hold still swallows the rest. Only
 plain Win+Space: Win+Ctrl+Space, Win+Shift+Space and Win+Alt+Space pass to Windows, as does a Space after another
 non-modifier key in the hold (Win+E, then Space), and every Win+Space while the launcher is off, inactive (also
-Sticky Keys) or `stale`.
+Sticky Keys) or `stale`. A give-back in the middle of a Win+Space hold (the gate drops, or the hook is reinstalled)
+lets the Win up pass, so Windows' Start opens. A Space up can still reach the app when the hook is removed with the Space
+held, or when the foreground moves to an elevated window (§2.5); it is an orphan up and harmless. The machine runs on for a swallowed Space
+alone only while `active` is false: that run does not mark it engaged, so it does not keep running on every key.
 
 | State | Event | Condition | Result |
 |---|---|---|---|
@@ -239,11 +244,14 @@ a game always. The games the owner plays allow it, so there is no setting and no
   exclusive-fullscreen game may minimise (DXGI's default).
 - The log says `launcher stays active over the fullscreen app` when a fullscreen app comes in front, and nothing when it
   leaves.
-- **Type-ahead replay over a game.** The replay that the UI's `FLUSH` asks for goes out: the panel took the foreground
-  first, the keys are the user's own and belong to our panel. Any other replay over a game, the 600 ms timer, a full
-  buffer and the launcher giving the keyboard back (a setting switched off, Sticky Keys, the hook going), **drops** the
-  keys (counted and logged at most once a minute): the panel may not have the foreground, and the keys would land in the
-  game (`hook::launch::replay_drops`).
+- **Type-ahead replay over a game.** Only the `FLUSH` of a panel that took the foreground replays: the `FLUSH` message
+  carries that fact (bit 32 of `wParam`, `flush_typeahead(seq, to_panel)`), and only `Content::foreground_result(true)`
+  sets it. The keys are the user's own and belong to our panel. Every other replay over a game **drops** the keys
+  (counted and logged at most once a minute), because they would land in the game: the 600 ms timer, a full buffer, the
+  launcher giving the keyboard back (a setting switched off, Sticky Keys, the hook going), and a `FLUSH` that is not to a
+  panel with the foreground (the foreground refused, a failed `popup::open`, a toggle that closed the panel or an open
+  the UI turned down). Over a window that is not a fullscreen app nothing changes: every replay goes out
+  (`hook::launch::replay_drops`).
 
 ### 2.5 Elevated windows in front (UIPI)
 
@@ -306,8 +314,8 @@ opens the panel on the monitor under the cursor (`GetCursorPos` + `MonitorFromPo
 Start click opens it on that bar's monitor. The popup host takes the foreground with the ladder of
 `window-switching.md` §2.5 (`Entitlement::Switch { commit: Some(win_up_tick) }` for the key, `Click` for a click), so the
 Alt+0xE8 tap of step 3 is the worst case, never a stolen focus: the user asked. When the host reports the foreground
-(`Content::foreground_result`), the UI posts `FLUSH` with the number of that open to the hook thread (taken or not); a
-late `FLUSH` of an earlier open is ignored.
+(`Content::foreground_result`), the UI posts `FLUSH` with the number of that open to the hook thread (taken or not), and with whether the panel took the
+foreground (§2.4: only then does it replay over a fullscreen app); a late `FLUSH` of an earlier open is ignored.
 
 ### 2.10 Windows' own Start while the launcher is on
 
@@ -1369,7 +1377,7 @@ pub struct View {
   pub fn switcher::hook::set_launcher_active(on: bool);
   pub fn switcher::hook::set_launcher_panel_open(open: bool);
   pub fn switcher::hook::ack_launcher(seq: u32);
-  pub fn switcher::hook::flush_typeahead(seq: u32);               // posts FLUSH(seq) to the hook thread (L1 `flush(seq)`)
+  pub fn switcher::hook::flush_typeahead(seq: u32, to_panel: bool); // posts FLUSH(seq) to the hook thread (L1 `flush(seq)`)
   pub fn switcher::hook::decode_launcher(wparam: usize, lparam: isize) -> (dbb_launcher::winkey::Cmd, u32 /* tick */);
   pub fn Switcher::refresh_sticky(&mut self);                     // Sticky Keys changed: read it again (§2.4); SwitchState::refresh_sticky wraps it
   ```

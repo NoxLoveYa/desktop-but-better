@@ -44,5 +44,18 @@ pub(super) fn decode(wparam: usize, lparam: isize) -> (Cmd, u32) {
     (cmd, lparam as u32)
 }
 
+/// Set in the `wParam` of a `FLUSH` that comes from a panel which took the foreground.
+const FLUSH_TO_PANEL: usize = 1 << 32;
+
+/// The `wParam` of a `FLUSH` of open number `seq`: the number, and whether the panel really has the foreground.
+pub(super) fn encode_flush(seq: u32, to_panel: bool) -> usize {
+    seq as usize | if to_panel { FLUSH_TO_PANEL } else { 0 }
+}
+
+/// The open number and the foreground bit of a `FLUSH`'s `wParam`.
+pub(super) fn decode_flush(wparam: usize) -> (u32, bool) {
+    (wparam as u32, wparam & FLUSH_TO_PANEL != 0)
+}
+
 #[cfg(test)]
 mod tests;

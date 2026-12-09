@@ -181,7 +181,6 @@ impl Switcher {
     }
 
     /// The launcher's facts as they are now.
-    #[cfg(test)]
     pub fn launcher_gate(&self) -> LauncherGate {
         self.launcher
     }

@@ -158,48 +158,34 @@ fn a_replay_with_no_fullscreen_app_in_front_is_sent_whole() {
 }
 
 #[test]
-fn over_a_fullscreen_app_only_the_flush_replays() {
-    // (fullscreen, after_flush) -> dropped
-    for (fullscreen, after_flush, want) in [
-        (false, false, false),
-        (false, true, false),
-        // The FLUSH comes after the panel took the foreground, so the keys reach it. The timer, a full buffer and a
-        // give-back may reach the game, so they are dropped.
-        (true, true, false),
-        (true, false, true),
+fn over_a_fullscreen_app_only_a_flush_to_a_panel_with_the_foreground_replays() {
+    // (what the replay is, fullscreen, to_panel) -> dropped
+    for (what, fullscreen, to_panel, want) in [
+        ("any replay, no fullscreen app", false, false, false),
+        ("flush, no fullscreen app", false, true, false),
+        // The panel took the foreground, so the keys reach it.
+        ("flush, panel has the foreground", true, true, false),
+        // The timer, a full buffer and a give-back may reach the game.
+        ("timer, full buffer or give-back", true, false, true),
+        // A FLUSH is sent for these too, but no panel has the foreground: the keys would land in the game.
+        ("flush, foreground refused", true, false, true),
+        ("flush after a failed open", true, false, true),
+        ("toggle flush", true, false, true),
     ] {
         assert_eq!(
-            replay_drops(fullscreen, after_flush),
+            replay_drops(fullscreen, to_panel),
             want,
-            "fullscreen {fullscreen}, after_flush {after_flush}"
+            "{what}: fullscreen {fullscreen}, to_panel {to_panel}"
         );
     }
 }
 
-/// `key_part` runs the Win machine, and so sends its mask key and the replacement of a Win up (`send_win_mask`), only
-/// while `WinState::runs(active)`, with `active` the flag `active_flags` writes from the gate. A fullscreen app in
-/// front changes nothing.
 #[test]
-fn the_win_mask_goes_over_a_fullscreen_app_whatever_the_switcher_says() {
-    use crate::switcher::life::active_flags;
-    use crate::switcher::{Gate, LauncherGate};
-    for (fullscreen, in_fullscreen) in [(false, false), (false, true), (true, false), (true, true)]
-    {
-        let switcher = Gate {
-            wanted: true,
-            fullscreen,
-            in_fullscreen,
-        };
-        let gate = LauncherGate {
-            on: true,
-            sticky: false,
-        };
-        let active = active_flags(&switcher, &gate).launcher;
-        assert!(
-            WinState::new(0).runs(active),
-            "fullscreen {fullscreen}, switcher.in_fullscreen {in_fullscreen}"
-        );
-    }
+fn a_flush_that_is_not_to_the_panel_is_dropped_over_a_fullscreen_app_and_counted_lost() {
+    let drop = replay_drops(true, false);
+    let (replay, lost) = plan_replay(held_keys(2, 0), drop);
+    assert!(replay.is_none());
+    assert_eq!(lost, 2);
 }
 
 #[test]

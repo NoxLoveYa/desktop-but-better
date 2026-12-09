@@ -142,11 +142,12 @@ pub(super) fn post_self(msg: u32, wparam: usize) {
 }
 
 /// Whether a replay is dropped (`docs/start-launcher.md` 2.4, 2.7). `fullscreen`: a fullscreen app is in front.
-/// `after_flush`: the UI's `FLUSH` asked for it, which it sends once its panel took the foreground, so the keys go to
-/// the panel. Every other replay (the type-ahead timer, a full buffer, the launcher giving the keyboard back) may reach
-/// whoever is in front, so over a fullscreen app it is dropped; only a `FLUSH` replays.
-fn replay_drops(fullscreen: bool, after_flush: bool) -> bool {
-    fullscreen && !after_flush
+/// `to_panel`: the replay is the UI's `FLUSH` that says its panel took the foreground, so the keys go to the panel.
+/// Every other replay (the type-ahead timer, a full buffer, the launcher giving the keyboard back, and a `FLUSH` of a
+/// panel that was refused the foreground, did not open, or was a toggle that closed it) may reach whoever is in front,
+/// so over a fullscreen app it is dropped.
+fn replay_drops(fullscreen: bool, to_panel: bool) -> bool {
+    fullscreen && !to_panel
 }
 
 /// What a replay is when it is `drop`ped or not: the batch to send, and the events lost already. A dropped batch's
@@ -159,9 +160,9 @@ fn plan_replay(held: Held, drop: bool) -> (Option<Batch>, usize) {
 }
 
 /// Replays the held keys with one `SendInput` (unless [`replay_drops`]) and counts what was lost (the loop logs it).
-/// `after_flush`: see [`replay_drops`].
-fn send_held(held: Held, after_flush: bool) {
-    let drop = replay_drops(front_fullscreen(), after_flush);
+/// `to_panel`: see [`replay_drops`].
+fn send_held(held: Held, to_panel: bool) {
+    let drop = replay_drops(front_fullscreen(), to_panel);
     let (replay, mut lost) = plan_replay(held, drop);
     if let Some(batch) = replay {
         let sent = send_inputs(batch.inputs()) as usize;
@@ -211,12 +212,12 @@ pub(super) fn on_timer(id: usize) {
     send_held(held, false);
 }
 
-/// The UI's `FLUSH` for open number `seq`: its panel has the foreground.
-pub(super) fn on_flush(seq: u32) {
+/// The UI's `FLUSH` for open number `seq`. `to_panel`: its panel has the foreground (see [`replay_drops`]).
+pub(super) fn on_flush(seq: u32, to_panel: bool) {
     COUNTERS.flushes.fetch_add(1, Ordering::Relaxed);
     let held = with_state(|s| s.on_flush(seq)).unwrap_or_default();
     sync_timer();
-    send_held(held, true);
+    send_held(held, to_panel);
 }
 
 /// The launcher's `active` changed: one that went inactive gives back what it holds.
@@ -228,7 +229,7 @@ pub(super) fn on_sync() {
 
 /// The launcher gives the keyboard back (inactive, or the hook goes): the held keys are replayed, the timer and the
 /// scoped mouse hook go, the machine starts over. Over a fullscreen app [`send_held`] drops the held keys: nothing
-/// is injected into a game by a launcher that stands down, and no replay but the `FLUSH`'s reaches one
+/// is injected into a game by a launcher that stands down, and no replay but the `FLUSH` of a panel with the foreground reaches one
 /// (`docs/start-launcher.md` 2.4, 2.7).
 pub(super) fn give_back() {
     let held = with_state(|s| s.give_back(LAST_OPEN.load(Ordering::Acquire))).unwrap_or_default();

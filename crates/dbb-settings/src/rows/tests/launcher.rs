@@ -57,7 +57,7 @@ fn the_rows_say_what_the_spec_says() {
     let win = hint("launcher.win_key");
     for needle in [
         "Win+E keep working",
-        "Win+Space opens the launcher too, so it no longer switches the keyboard layout",
+        "Win+Space opens the launcher too, so it no longer switches the keyboard layout (except over administrator windows or with Sticky Keys on)",
         "It also works over full-screen games",
         "administrator windows and the lock screen",
         "keyboard hook",

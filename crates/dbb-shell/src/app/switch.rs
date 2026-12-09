@@ -75,7 +75,7 @@ pub(super) fn front_fullscreen(
 }
 
 /// What the log says when a fullscreen app comes in front (`docs/start-launcher.md` 11.6 D7): the launcher's Win key
-/// machine stays active over it, with the launcher and its Win key on.
+/// machine stays active over it (the caller logs it only while the launcher is active).
 pub(super) fn fullscreen_note(was: bool, now: bool) -> Option<&'static str> {
     (!was && now).then_some("launcher stays active over the fullscreen app")
 }
@@ -153,7 +153,8 @@ impl SwitchState {
         let fullscreen = front_fullscreen(monitors, judged, front);
         let was = std::mem::replace(&mut self.fullscreen, fullscreen);
         let note = fullscreen_note(was, fullscreen);
-        if let Some(note) = note.filter(|_| self.launcher) {
+        // Only a launcher that is active (not off, locked or out of the way for Sticky Keys) stays over the game.
+        if let Some(note) = note.filter(|_| self.hook.launcher_gate().active()) {
             log::info!("{note}");
         }
         self.hook.set_fullscreen(fullscreen);

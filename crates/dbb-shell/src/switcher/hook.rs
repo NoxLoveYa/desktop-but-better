@@ -72,10 +72,17 @@ pub fn ack_launcher(seq: u32) {
     LAUNCHER_ACKED.store(seq, Ordering::Release);
 }
 
-/// The panel of open number `seq` took the foreground (or failed to): posts `FLUSH` to the hook thread, which replays the
-/// keys it held, in its own loop. A flush of an earlier open is ignored by the machine.
-pub fn flush_typeahead(seq: u32) {
-    post_thread(HOOK_TID.load(Ordering::Acquire), MSG_FLUSH, seq as usize);
+/// Open number `seq` is over for the keys the hook held: posts `FLUSH` to the hook thread, which replays them in its own
+/// loop. `to_panel`: the panel took the foreground, so the keys reach it; only then are they replayed over a fullscreen
+/// app. Any other reason (the foreground was refused, the panel did not open, the open was turned down or was a toggle
+/// that closed it) passes `false`: the keys may reach whoever is in front, so over a fullscreen app they are dropped.
+/// A flush of an earlier open is ignored by the machine.
+pub fn flush_typeahead(seq: u32, to_panel: bool) {
+    post_thread(
+        HOOK_TID.load(Ordering::Acquire),
+        MSG_FLUSH,
+        cmd::encode_flush(seq, to_panel),
+    );
 }
 
 /// The command and the tick of a [`crate::switcher::WM_APP_LAUNCHER`] message (`wParam`, `lParam`).
@@ -90,8 +97,8 @@ pub const EV_READY: u32 = 1;
 pub const EV_ENDED: u32 = 2;
 
 /// Thread messages: read the wanted state again; install the hook again; replay the held keys of the open numbered
-/// `wParam` (`FLUSH`); install and remove the scoped mouse hook (`ARM_MOUSE`, `DISARM_MOUSE`); log `wParam` keys that
-/// could not be replayed.
+/// `wParam` (`FLUSH`; its bit 32 says the panel has the foreground); install and remove the scoped mouse hook
+/// (`ARM_MOUSE`, `DISARM_MOUSE`); log `wParam` keys that could not be replayed.
 const MSG_SYNC: u32 = WM_APP + 1;
 const MSG_REINSTALL: u32 = WM_APP + 2;
 const MSG_FLUSH: u32 = WM_APP + 3;
@@ -179,7 +186,7 @@ impl Handle {
         post_thread(
             self.shared.tid.load(Ordering::SeqCst),
             MSG_FLUSH,
-            seq as usize,
+            cmd::encode_flush(seq, false),
         );
     }
 }
@@ -307,7 +314,10 @@ fn message_loop(shared: &Shared) {
                 launch::on_sync();
             }
             MSG_REINSTALL => apply(shared, true),
-            MSG_FLUSH => launch::on_flush(msg.wParam.0 as u32),
+            MSG_FLUSH => {
+                let (seq, to_panel) = cmd::decode_flush(msg.wParam.0);
+                launch::on_flush(seq, to_panel);
+            }
             MSG_ARM_MOUSE => mouse::arm(),
             MSG_DISARM_MOUSE => mouse::remove(),
             MSG_LOST => launch::on_lost(msg.wParam.0),

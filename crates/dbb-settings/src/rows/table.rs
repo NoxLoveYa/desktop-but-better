@@ -348,7 +348,7 @@ pub const ROWS: &[Row] = &[
             "Start",
             "launcher.win_key",
             "Open it with the Windows key",
-            "Windows key shortcuts such as Win+E keep working. Win+Space opens the launcher too, so it no longer switches the keyboard layout. It also works over full-screen games. Windows' own Start still opens over administrator windows and the lock screen. This uses a keyboard hook and, on each Windows key press, sends one unassigned key (0xE8).",
+            "Windows key shortcuts such as Win+E keep working. Win+Space opens the launcher too, so it no longer switches the keyboard layout (except over administrator windows or with Sticky Keys on). It also works over full-screen games. Windows' own Start still opens over administrator windows and the lock screen. This uses a keyboard hook and, on each Windows key press, sends one unassigned key (0xE8).",
             Control::Toggle,
         ),
     ),

@@ -55,7 +55,9 @@ fn a_space_still_down_after_the_win_up_keeps_being_swallowed_until_its_up() {
     m.key(up(VK_LWIN, 50), IDLE);
     m.posted(true);
     assert!(m.is_opening() && m.swallows_space());
-    // The repeats are neither passed nor held for the panel; the up never passes alone.
+    // The repeats are neither passed nor held for the panel; the up never passes alone. The hook's `WinState` keeps the
+    // key it swallowed last across the Win up, so these arrive marked as repeats there too (`winstate` tests run the
+    // whole sequence with `repeat: false` as the system reports it).
     for t in [100, 130, 160] {
         assert_eq!(m.key(rep(SPACE, t), IDLE), swallowed());
     }

@@ -67,17 +67,25 @@ impl WinState {
     /// thread swallowed last, within [`REPEAT_WINDOW_MS`] of that key's previous down, is a repeat, whatever the caller
     /// read from the system.
     pub(super) fn key(&mut self, mut k: KeyIn, f: Facts) -> Stepped {
-        self.engaged = true;
+        // Only a launcher that is active puts the machine in charge: a run that exists for a swallowed Space alone (after
+        // a give-back) must not keep the machine running on every key until the next sync.
+        self.engaged |= f.active;
         let repeats = !k.up
             && self.last.is_some_and(|(vk, tick)| {
                 vk == k.vk && k.time.wrapping_sub(tick) <= REPEAT_WINDOW_MS
             });
         k.repeat |= repeats;
         let verdict = self.machine.key(k, f);
-        // Windows repeats only the key pressed last: any other key, or this key's up, ends the repeat.
-        if k.up || !(repeats || verdict.swallow) {
-            self.last = None;
+        // Windows repeats only the key pressed last: this key's up, or a fresh down of another key that passes, ends the
+        // repeat. The up of any other key (the Win key, a modifier) does not: the held key goes on repeating.
+        let ends = if k.up {
+            self.last.is_some_and(|(vk, _)| vk == k.vk)
         } else {
+            !(repeats || verdict.swallow)
+        };
+        if ends {
+            self.last = None;
+        } else if !k.up {
             self.last = Some((k.vk, k.time));
         }
         self.note_mouse(verdict.mouse);

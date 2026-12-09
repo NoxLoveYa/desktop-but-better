@@ -412,27 +412,4 @@ fn the_win_key_itself_is_never_swallowed() {
     }
 }
 
-#[test]
-fn win_space_swallows_the_space_down_its_repeats_and_its_up_even_after_a_give_back() {
-    const SPACE: u32 = 0x20;
-    let mut s = WinState::new(0);
-    s.key(down(LWIN, 100), facts(0));
-    let first = KeyIn {
-        wins_down: 1,
-        ..down(SPACE, 110)
-    };
-    assert!(s.key(first, facts(0)).verdict.swallow);
-    // The caller reads a swallowed Space as a first press; the state knows it is a repeat.
-    let again = KeyIn {
-        wins_down: 1,
-        ..down(SPACE, 150)
-    };
-    assert!(s.key(again, facts(0)).verdict.swallow);
-    // The launcher goes inactive and gives back while the Space is still down.
-    s.give_back(0);
-    assert!(s.runs(false), "the Space up must not pass alone");
-    assert!(s.key(down(SPACE, 200), facts(0)).verdict.swallow);
-    assert!(s.key(up(SPACE, 250), facts(0)).verdict.swallow);
-    s.give_back(0);
-    assert!(!s.runs(false), "nothing is left to swallow");
-}
+mod space;

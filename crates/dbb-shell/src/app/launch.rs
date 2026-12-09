@@ -117,12 +117,13 @@ impl App {
                 log::info!(
                     "launcher: open {seq} while the launcher is off or the UI is quitting: the keys go back"
                 );
-                hook::flush_typeahead(seq);
+                hook::flush_typeahead(seq, false);
             }
             Step::Toggle { seq, flush } => {
                 self.show_launcher(None, Some(seq), true, Some(now_tick().wrapping_sub(tick)));
                 if flush {
-                    hook::flush_typeahead(seq);
+                    // No panel of this open has the foreground: the keys must not reach a fullscreen app.
+                    hook::flush_typeahead(seq, false);
                 }
             }
             Step::Close => {
