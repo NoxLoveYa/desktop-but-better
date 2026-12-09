@@ -515,14 +515,10 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
   only** (`Source::FrontNear`), may be up to `SLACK_PX` = 2 px short per edge (`fullscreen/judge.rs`). Any other window, and
   the foreground test, keep the exact cover, so a borderless window that leaves a pixel on purpose is never taken for a game.
   The memory is forgotten when no verdict is made and the monitor's front window is another one or none (the game closed or
-  went behind another window); a shell surface over the game does not forget it. It is also forgotten when that window has
-  the foreground on this monitor and is short (no verdict, `FullscreenState::remember`): a focused window that is short was
-  resized, it did not give a pixel back (that happens only without the focus). The owner's game, which reads 1440 focused and
-  1439 behind our panel, is remembered again each time it regrows at a judging while focused. **Open point:** the fullscreen
-  watcher hears no `EVENT_OBJECT_LOCATIONCHANGE` (owner decision 2026-12-05, `win_events` `FOREGROUND_RANGES`), so a game that
-  takes the foreground while still short and regrows afterwards is re-remembered only at the next judging (a foreground or
-  show/hide event, the end of a move or resize, `ABN_FULLSCREENAPP`, the window model's changes, the panel or the mouse hook);
-  until then a summon over it waits for that. The restore timer uses the memory too (`App::known_games`).
+  went behind another window); a shell surface over the game does not forget it. The memory is kept while the same window is the front window, even
+  when it is focused and short (the game regrows to 1440 only after it took the focus, and `EVENT_OBJECT_LOCATIONCHANGE` is not
+  watched); its known cost: a borderless app that was once exactly full-screen and is now 1 to 2 px short still counts as
+  full-screen when it is behind. The restore timer uses the memory too (`App::known_games`).
 - **A transient focus starts nothing** (`Focus::Ours` against `Focus::Keep`). `Focus::Ours` is a real, visible window of ours
   (a bar, a menu, a popover, the panel): it counts like another app for the cursor (`Reach::Ours`). `Focus::Keep` is a
   transient reading: no foreground window for a moment, the Alt+Tab or Task View host, `ForegroundStaging`, a window of ours

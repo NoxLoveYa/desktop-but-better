@@ -179,37 +179,30 @@ fn the_owners_game_is_summoned_each_time_it_shrinks_behind_the_panel_and_regrows
 }
 
 #[test]
-fn a_focused_borderless_window_one_pixel_short_loses_the_memory_of_the_game() {
-    let mut s = game_on_a();
+fn a_game_focused_but_still_short_keeps_its_memory_for_the_next_panel() {
+    // The game regrows to 1440 only after it took the focus: a judging in between reads it focused and 1439.
+    let mut s = FullscreenState::default();
+    let focused = reading(
+        Focus::App(owner_game_focused()),
+        Some(owner_game_focused()),
+        None,
+    );
+    assert_eq!(step(&mut s, &focused, 0, false, (100, 100)), Step::Hide);
     assert_eq!(s.game(), Some(GAME));
-    // The remembered window has the focus on A and is short: it was resized, it did not give a pixel back.
-    let resized = reading(
+    let not_yet_regrown = reading(
         Focus::App(owner_game_unfocused()),
         Some(owner_game_unfocused()),
         None,
     );
-    let j = judged(&mut s, &resized, 0, false, (100, 100));
+    let j = judged(&mut s, &not_yet_regrown, 0, false, (100, 100));
     assert_eq!(j.by, None);
-    assert_eq!(s.game(), None);
-    // So the panel over it no longer gets the slack.
-    let panel = reading(Focus::Ours, Some(owner_game_unfocused()), None);
-    assert_eq!(
-        judged(&mut s, &panel, 0, true, (100, 100)).reach,
-        Reach::Clear
-    );
-}
-
-#[test]
-fn a_remembered_window_with_the_focus_on_another_monitor_is_not_forgotten_for_this_one() {
-    let mut s = game_on_a();
-    // The same window, focused, but centred on B: the verdict of A is left to its front window.
-    let moved = Candidate {
-        frame: r(2800, 100, 4000, 1000),
-        ..game(A)
-    };
-    let elsewhere = reading(Focus::App(moved), Some(game(A)), None);
-    judged(&mut s, &elsewhere, 0, false, (100, 100));
     assert_eq!(s.game(), Some(GAME));
+    // The panel takes the foreground and the game reads 1439: still summoned.
+    let panel = reading(Focus::Ours, Some(owner_game_unfocused()), None);
+    let j = judged(&mut s, &panel, 0, true, (100, 100));
+    assert_eq!(j.by.map(|(_, source)| source), Some(Source::FrontNear));
+    assert_eq!(j.step, Step::Restore);
+    assert!(s.summoned() && !s.hidden());
 }
 
 #[test]

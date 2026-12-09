@@ -25,7 +25,7 @@ pub enum Source {
 
 /// Does the window whose frame is `frame` sit on `monitor`? By its centre, so a fullscreen window whose frame is a pixel
 /// larger than its monitor is not taken for a window of the next one.
-pub(super) fn is_on(frame: Rect, monitor: Rect) -> bool {
+fn is_on(frame: Rect, monitor: Rect) -> bool {
     let (x, y) = (
         (frame.left + frame.right) / 2,
         (frame.top + frame.bottom) / 2,
