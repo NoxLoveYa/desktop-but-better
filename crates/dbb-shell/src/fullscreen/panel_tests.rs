@@ -157,6 +157,55 @@ fn the_game_of_the_owners_log_is_summoned_although_it_reads_one_pixel_short() {
 }
 
 #[test]
+fn the_owners_game_is_summoned_each_time_it_shrinks_behind_the_panel_and_regrows_with_the_focus() {
+    let mut s = FullscreenState::default();
+    let focused = reading(
+        Focus::App(owner_game_focused()),
+        Some(owner_game_focused()),
+        None,
+    );
+    let panel = reading(Focus::Ours, Some(owner_game_unfocused()), None);
+    // Focused at 1440, then the panel (the game reads 1439), then the game again, then the panel again.
+    assert_eq!(step(&mut s, &focused, 0, false, (100, 100)), Step::Hide);
+    for _ in 0..3 {
+        let j = judged(&mut s, &panel, 0, true, (100, 100));
+        assert_eq!(j.by.map(|(_, source)| source), Some(Source::FrontNear));
+        assert_eq!(j.step, Step::Restore);
+        assert!(s.summoned() && !s.hidden());
+        // The panel closes and the game gets the foreground back at its full size: down again, remembered again.
+        assert_eq!(step(&mut s, &focused, 0, false, (100, 100)), Step::Hide);
+        assert_eq!(s.game(), Some(GAME));
+    }
+}
+
+#[test]
+fn a_game_focused_but_still_short_keeps_its_memory_for_the_next_panel() {
+    // The game regrows to 1440 only after it took the focus: a judging in between reads it focused and 1439.
+    let mut s = FullscreenState::default();
+    let focused = reading(
+        Focus::App(owner_game_focused()),
+        Some(owner_game_focused()),
+        None,
+    );
+    assert_eq!(step(&mut s, &focused, 0, false, (100, 100)), Step::Hide);
+    assert_eq!(s.game(), Some(GAME));
+    let not_yet_regrown = reading(
+        Focus::App(owner_game_unfocused()),
+        Some(owner_game_unfocused()),
+        None,
+    );
+    let j = judged(&mut s, &not_yet_regrown, 0, false, (100, 100));
+    assert_eq!(j.by, None);
+    assert_eq!(s.game(), Some(GAME));
+    // The panel takes the foreground and the game reads 1439: still summoned.
+    let panel = reading(Focus::Ours, Some(owner_game_unfocused()), None);
+    let j = judged(&mut s, &panel, 0, true, (100, 100));
+    assert_eq!(j.by.map(|(_, source)| source), Some(Source::FrontNear));
+    assert_eq!(j.step, Step::Restore);
+    assert!(s.summoned() && !s.hidden());
+}
+
+#[test]
 fn an_unknown_window_one_pixel_short_is_not_fullscreen_and_summons_nothing() {
     // Nothing remembered it as a game: a borderless window that leaves a pixel on purpose.
     let mut s = FullscreenState::default();

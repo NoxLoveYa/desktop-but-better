@@ -156,23 +156,35 @@ fn a_failed_hook_is_passed_on_to_the_rule() {
 #[test]
 fn a_fresh_crossing_beats_a_cursor_read_that_has_not_caught_up() {
     // The hook saw the cursor leave A for B; GetCursorPos still says A.
+    let ms = monitors();
     let read = Some((2500, 100));
     let crossed = Some(((2561, 100), 3));
-    assert_eq!(pick_cursor(read, crossed), Some((2561, 100)));
-    assert_eq!(pick_cursor(None, crossed), Some((2561, 100)));
+    assert_eq!(pick_cursor(&ms, read, crossed), Some((2561, 100)));
+    assert_eq!(pick_cursor(&ms, None, crossed), Some((2561, 100)));
     // The edge of the freshness.
     assert_eq!(
-        pick_cursor(read, Some(((2561, 100), CROSSING_FRESH_MS))),
+        pick_cursor(&ms, read, Some(((2561, 100), CROSSING_FRESH_MS))),
         Some((2561, 100))
     );
     // An old crossing: the UI's own read is the newer one.
     assert_eq!(
-        pick_cursor(read, Some(((2561, 100), CROSSING_FRESH_MS + 1))),
+        pick_cursor(&ms, read, Some(((2561, 100), CROSSING_FRESH_MS + 1))),
         read
     );
     // No crossing at all.
-    assert_eq!(pick_cursor(read, None), read);
-    assert_eq!(pick_cursor(None, None), None);
+    assert_eq!(pick_cursor(&ms, read, None), read);
+    assert_eq!(pick_cursor(&ms, None, None), None);
+}
+
+#[test]
+fn a_crossing_point_off_every_monitor_is_not_taken_for_the_cursor() {
+    // The hook's point before Windows clamps the cursor: pushed into the top edge, `(100, -1)` is on no monitor.
+    let ms = monitors();
+    let read = Some((100, 0));
+    assert_eq!(pick_cursor(&ms, read, Some(((100, -1), 3))), read);
+    assert_eq!(pick_cursor(&ms, None, Some(((100, -1), 3))), None);
+    // A point on a monitor the list does not hold is no better (`--only-monitor`, a stale list).
+    assert_eq!(pick_cursor(&ms, read, Some(((5200, 0), 3))), read);
 }
 
 #[test]

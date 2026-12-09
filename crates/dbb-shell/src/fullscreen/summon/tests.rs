@@ -375,6 +375,28 @@ fn no_hover_starts_when_the_mouse_hook_could_not_be_installed() {
 }
 
 #[test]
+fn a_running_hover_ends_once_the_hook_is_known_to_have_failed() {
+    // The failure is read before the judging installs the hook, so the first hover starts with `hook_failed` false.
+    for reach in [Reach::Behind, Reach::Ours, Reach::Unsure] {
+        let mut s = game_monitor();
+        assert_eq!(
+            s.observe_panel(hovering(Reach::Behind, true)),
+            Step::Restore
+        );
+        assert!(s.hovering());
+        let failed = Input {
+            hook_failed: true,
+            ..hovering(reach, true)
+        };
+        assert_eq!(s.observe_panel(failed), Step::Hide, "{reach:?}");
+        assert!(s.hidden() && !s.summoned(), "{reach:?}");
+        // And it does not start again.
+        assert_eq!(s.observe_panel(failed), Step::None);
+        assert!(s.hidden() && !s.summoned());
+    }
+}
+
+#[test]
 fn the_dock_is_told_why_the_summon_holds_it() {
     let mut s = game_monitor();
     open_here(&mut s);
