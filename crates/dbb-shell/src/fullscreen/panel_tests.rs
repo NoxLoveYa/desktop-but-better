@@ -154,3 +154,35 @@ fn another_app_in_front_of_the_game_on_its_monitor_ends_things_as_before() {
         Step::StartRestore
     );
 }
+
+#[test]
+fn an_app_on_the_other_monitor_with_the_focus_makes_the_cursor_on_the_game_monitor_summon_its_bars()
+{
+    let mut s = game_on_a();
+    let elsewhere = reading(
+        Focus::App(window(Rect {
+            left: 2800,
+            top: 100,
+            right: 4000,
+            bottom: 1000,
+        })),
+        Some(game(A)),
+        None,
+    );
+    // The cursor is on B: nothing. It enters A: the bars come, and the game has not taken the foreground.
+    assert_eq!(
+        judged(&mut s, &elsewhere, 0, false, (3000, 100)),
+        Step::None
+    );
+    assert_eq!(
+        judged(&mut s, &elsewhere, 0, false, (100, 100)),
+        Step::Restore
+    );
+    assert!(s.hovering());
+    // The game takes the foreground: down, and the mouse does not matter.
+    let focused = reading(Focus::App(game(A)), Some(game(A)), None);
+    assert_eq!(judged(&mut s, &focused, 0, false, (100, 100)), Step::Hide);
+    assert_eq!(judged(&mut s, &focused, 0, false, (3000, 100)), Step::None);
+    assert_eq!(judged(&mut s, &focused, 0, false, (100, 100)), Step::None);
+    assert!(s.hidden());
+}

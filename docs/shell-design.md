@@ -490,6 +490,26 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
   thread and the UI settle a wait that runs out through one state (`PENDING` / `RUNNING` / `ABANDONED`), so a hook is never
   left installed with nobody to end it. The summon follows the cursor monitor read once per judging (`App::sync_summon` is
   given the cursor of the judging); the panel is told about a monitor only when it changes.
+- **A game that is not in front: the bars follow the mouse** (owner, 2026-12-09: "if the mouse is not in the fullscreen game
+  monitor the top bar and dock should hide on this screen and come back if the mouse comes back as long as we're not focused
+  in the game"; `Summon::Hover` in the same state machine). While a monitor's front window is a fullscreen app that is **not
+  the foreground window** (`Reach::Behind`: another app has the focus; `Reach::Ours`: one of our windows has it) and the panel
+  is not open:
+  - **the cursor enters the monitor**: the top bar and dock come up at once with the summon-in run (`Step::Restore`,
+    `Move::In`) and an auto-hiding dock is revealed (`start_on`, as for the panel); `summoned()` is true even when the bars
+    were never down (`Step::None`), so the dock is held;
+  - **the cursor leaves it**: the summon-out run, then the topmost drops (`Step::Hide`, `Move::Out`);
+  - **the game becomes the foreground window** (`Reach::Game`): the bars hide as always (the out run when they were up through
+    this rule) and stay down whatever the mouse does, until the focus leaves the game again (Alt+Tab, a click on another
+    app) with the cursor on its monitor; the launcher summon (panel open, `Summon::Bars` after a close) applies as above and
+    the panel takes the hover over without a new run. A game that closes ends the rule without hiding anything.
+  - **The mouse hook is wanted for it too** (`mouse::wanted(panel_open, summoned, watching)`): while any monitor has a
+    fullscreen app that is not the foreground window. It is aimed at the monitor the cursor is on, so its one wake-up covers
+    the cursor entering the game's monitor (leaving the other) and leaving it. No hook while the game has the focus and the
+    panel is closed, and none without a fullscreen app: gaming does not pay for a hook.
+- **The panel's judging is logged** (`launcher open, judged: <device>: focus ..., front ..., reach, here, summon, bars`): one
+  line each time what it found changes while the panel is open (`App::note_panel_judging`), so a summon that does not come
+  can be traced to the window the rule read (`Reading::describe`).
 - **The bars' motion** (owner, 2026-12-09: "animate in and out instead of popping"; `fullscreen/presence.rs` is the pure
   rule, `app/bars_anim.rs` the app's side; unit-tested, not yet seen on the desktop). Only what a summon does is animated; a
   game that starts, Start over a game and the 500 ms restore stay instant, as before.

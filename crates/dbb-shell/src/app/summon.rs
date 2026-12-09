@@ -76,6 +76,9 @@ struct Round {
     start_timer: bool,
     /// The z-order of the bars must be applied again.
     hide: bool,
+    /// A monitor's front window is a fullscreen app without the foreground: the cursor entering or leaving that monitor
+    /// matters (`mouse::wanted`).
+    watching: bool,
     /// The bars that come or go with a summon move (`bars_anim`); every other change is instant.
     moves: Vec<(String, Move)>,
 }
@@ -104,15 +107,22 @@ impl Round {
                 self.hide = true;
             }
             Step::Restore => {
-                log::info!(
-                    "{} opened on {}: bars topmost at once",
-                    if state.summoned() {
-                        "the launcher"
-                    } else {
-                        "Start"
-                    },
-                    m.device
-                );
+                if state.hovering() {
+                    log::info!(
+                        "the cursor is on {}, whose fullscreen app is not in front: bars topmost at once",
+                        m.device
+                    );
+                } else {
+                    log::info!(
+                        "{} opened on {}: bars topmost at once",
+                        if state.summoned() {
+                            "the launcher"
+                        } else {
+                            "Start"
+                        },
+                        m.device
+                    );
+                }
                 if state.summoned() {
                     self.moves.push((m.device.clone(), Move::In));
                 }
@@ -147,6 +157,7 @@ impl App {
         for (i, (m, by)) in self.monitors.iter().zip(by).enumerate() {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
             let reach = fullscreen::Reach::of(by.map(|(_, s)| s), reading.focus_kept());
+            round.watching |= reach.unfocused();
             let start_here = reading.start() == Some(m.handle);
             let was_summoned = state.summoned();
             let input = facts.input(reach, m.rect, start_here);
@@ -171,7 +182,7 @@ impl App {
             self.arm_restore_timer(at);
         }
         // The mouse hook and the auto-hiding docks follow Start and the summon.
-        self.sync_summon(reading.start(), facts.cursor);
+        self.sync_summon(reading.start(), facts.cursor, round.watching);
         round.hide
     }
 
@@ -204,10 +215,11 @@ impl App {
     /// monitor the cursor is on, the open panel follows the cursor to another monitor, and the auto-hiding dock of the
     /// monitor Start or the summon holds up is revealed (the others go back to their own rule). `cursor`: the one the
     /// judging read.
-    fn sync_summon(&mut self, start: Option<isize>, cursor: Option<(i32, i32)>) {
+    /// `watching`: a monitor's front window is a fullscreen app that is not the foreground window.
+    fn sync_summon(&mut self, start: Option<isize>, cursor: Option<(i32, i32)>, watching: bool) {
         let summoned = summoned_monitor(&self.monitors, &self.fullscreen);
         let open = self.launcher.is_open();
-        let wanted = mouse::wanted(open, summoned.is_some());
+        let wanted = mouse::wanted(open, summoned.is_some(), watching);
         if wanted {
             let here = aim(&self.monitors, cursor, |(x, y)| {
                 crate::popup::screen::monitor_rect_at(x, y)

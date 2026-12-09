@@ -14,11 +14,13 @@ const MONITOR_B: Rect = Rect {
 };
 
 #[test]
-fn the_hook_is_wanted_only_while_the_panel_is_open_or_a_summon_is_active() {
-    assert!(!wanted(false, false));
-    assert!(wanted(true, false));
-    assert!(wanted(false, true));
-    assert!(wanted(true, true));
+fn the_hook_is_wanted_only_while_the_panel_is_open_a_summon_is_active_or_a_game_is_not_in_front() {
+    // Nothing: no fullscreen app, or the game has the focus and the panel is closed.
+    assert!(!wanted(false, false, false));
+    assert!(wanted(true, false, false));
+    assert!(wanted(false, true, false));
+    assert!(wanted(false, false, true), "a game behind another app");
+    assert!(wanted(true, true, true));
 }
 
 #[test]
