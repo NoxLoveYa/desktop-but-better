@@ -6,7 +6,8 @@
 //!
 //! While a monitor runs a fullscreen app its bars drop out of topmost; leaving waits [`RESTORE_DELAY_MS`] before they
 //! come back (LB4's note: a game that re-creates its window would flicker the bars otherwise). Start opening on the
-//! monitor is the exception ([`FullscreenState::observe_start`]): its bars are topmost at once.
+//! monitor is the exception ([`FullscreenState::observe_start`]): its bars are topmost at once. So is the launcher's
+//! panel ([`summon`], [`FullscreenState::observe_panel`]).
 
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,11 @@ use crate::bar::Rect;
 use crate::dock::dodge;
 use crate::monitors::MonitorDesc;
 use crate::msgs;
+
+pub mod mouse;
+mod summon;
+
+pub use summon::{Facts, Reach};
 
 /// A launcher or splash screen that re-creates its fullscreen window leaves gaps of 150 ms and more (the log of a game
 /// launch showed bars flapping every half second for 8 s with 150 ms): the bars wait this long before they return.
@@ -52,6 +58,8 @@ pub struct FullscreenState {
     restoring: bool,
     /// When the restore delay of this monitor ends (set by [`FullscreenState::arm`]; read only while `restoring`).
     restore_at: Option<Instant>,
+    /// The launcher's summon of this monitor's bars ([`summon`]).
+    summon: summon::Summon,
 }
 
 /// Milliseconds until the first of `deadlines` (at least 1, 0 when one has passed); `None` for no deadline. One timer
@@ -368,6 +376,11 @@ impl Reading {
     /// The monitor Start is on while it is the foreground window.
     pub fn start(&self) -> Option<isize> {
         self.start
+    }
+
+    /// One of our windows (a bar, a menu, the launcher's panel) has the focus.
+    pub fn ours_focused(&self) -> bool {
+        self.focus == Focus::Keep
     }
 
     /// For each of `monitors` (the ones read), whether a fullscreen app runs on it.

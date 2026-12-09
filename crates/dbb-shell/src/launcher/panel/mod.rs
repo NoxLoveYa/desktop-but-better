@@ -150,6 +150,9 @@ fn open_now(
         panel_open(false);
         link::set_open(false);
         l.panel_closed();
+    } else {
+        // The fullscreen rule reads the panel (and the cursor's monitor) on its next turn.
+        super::summon::opened();
     }
     opened
 }

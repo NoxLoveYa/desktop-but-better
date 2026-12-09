@@ -38,6 +38,8 @@ pub(super) struct Calls {
     pub allowed: usize,
     pub ctrl: bool,
     pub shift: bool,
+    /// A button is down over one of our windows.
+    pub press_on_ours: bool,
 }
 
 thread_local! {
@@ -72,6 +74,7 @@ pub(super) fn ports(clock: &Rc<Cell<u64>>, blink: Option<u32>) -> Ports {
         text_width: |s, _| s.chars().count() as i32 * 10,
         client_animations: || true,
         paste: |_| calls(|c| c.paste += 1),
+        press_on_ours: || calls(|c| c.press_on_ours),
     }
 }
 

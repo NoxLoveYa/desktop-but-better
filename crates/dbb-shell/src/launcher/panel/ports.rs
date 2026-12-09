@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use windows::Win32::UI::{
-    Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, VK_CONTROL, VK_MENU},
+    Input::KeyboardAndMouse::{
+        GetDoubleClickTime, GetKeyState, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON,
+    },
     WindowsAndMessaging::{
         GetCaretBlinkTime, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -97,6 +99,8 @@ pub(super) struct Ports {
     pub client_animations: fn() -> bool,
     /// Reads the clipboard on a worker and leaves the text in the slot.
     pub paste: fn(PasteSlot),
+    /// A mouse button is down over one of our own windows: the click that dismissed the panel landed on a bar.
+    pub press_on_ours: fn() -> bool,
 }
 
 impl Ports {
@@ -127,8 +131,18 @@ impl Ports {
             text_width: |s, px| super::texts::width(s, dbb_win::text::TextStyle::regular(px)),
             client_animations,
             paste: read_clipboard,
+            press_on_ours,
         }
     }
+}
+
+/// A button is down (`GetKeyState`, as of the message being handled) and the window under the cursor is ours.
+fn press_on_ours() -> bool {
+    let down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+        .into_iter()
+        .any(|vk| key_down(i32::from(vk.0)));
+    down && dbb_win::input::cursor_pos()
+        .is_some_and(|(x, y)| crate::fullscreen::mouse::ours_at(x, y))
 }
 
 /// Windows' "Animation effects" setting; on when it cannot be read.

@@ -320,9 +320,16 @@ impl Content for Panel {
         }
     }
 
-    fn closed(&mut self, _reason: CloseReason) {
+    fn closed(&mut self, reason: CloseReason) {
         (self.ports.panel_open)(false);
         crate::trace::launcher::end();
+        // Told to the fullscreen rule: whether the bars of a monitor with a game stay (`launcher::summon`).
+        let keep = crate::launcher::summon::keeps_bars(
+            reason,
+            self.gives_fg,
+            (self.ports.press_on_ours)(),
+        );
+        crate::launcher::summon::closed(keep);
         // Also drops the data and the paste the link held for this open: no catalog stays held while it is closed.
         link::set_open(false);
         link::push(Work::Closed);

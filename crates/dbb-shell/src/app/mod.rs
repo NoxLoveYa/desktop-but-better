@@ -21,6 +21,7 @@ mod popovers;
 mod proc;
 mod run;
 mod shell;
+mod summon;
 mod switch;
 
 pub use run::run;

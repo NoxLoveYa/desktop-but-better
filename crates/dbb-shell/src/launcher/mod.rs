@@ -17,6 +17,7 @@ mod pins;
 pub(crate) mod power;
 mod receive;
 mod sources;
+pub(crate) mod summon;
 mod updates;
 
 #[cfg(test)]
