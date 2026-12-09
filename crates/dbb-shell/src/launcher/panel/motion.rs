@@ -51,6 +51,8 @@ pub(super) struct Motion {
     start: Option<i64>,
     /// How far the run is, 0 to 1.
     t: f32,
+    /// How far the run was when it began (a close that takes over from a run out of the monitor goes on from there).
+    base: f32,
 }
 
 impl Motion {
@@ -61,6 +63,7 @@ impl Motion {
             phase: if animate { Phase::Opening } else { Phase::Rest },
             start: None,
             t: 0.0,
+            base: 0.0,
         }
     }
 
@@ -91,8 +94,7 @@ impl Motion {
         }
         if !self.in_transit() {
             self.phase = Phase::Leaving;
-            self.start = None;
-            self.t = 0.0;
+            self.begin(0.0);
         }
         true
     }
@@ -104,8 +106,14 @@ impl Motion {
         } else {
             Phase::Rest
         };
+        self.begin(0.0);
+    }
+
+    /// A run starts at `from` (0 to 1) when the clock first ticks.
+    fn begin(&mut self, from: f32) {
         self.start = None;
-        self.t = 0.0;
+        self.t = from;
+        self.base = from;
     }
 
     /// The close run ended: the panel may go.
@@ -114,16 +122,17 @@ impl Motion {
     }
 
     /// Starts the close run. `false` when there is none to play (animations off): the panel closes at once. A run
-    /// already closing is left alone.
+    /// already closing is left alone. A panel that is leaving for another monitor is already part way through the same
+    /// close run: it goes on from there instead of springing back to full.
     pub(super) fn close(&mut self) -> bool {
         if !self.animate {
             self.phase = Phase::Gone;
             return false;
         }
         if !self.closing() {
+            let from = if self.in_transit() { self.t } else { 0.0 };
             self.phase = Phase::Closing;
-            self.start = None;
-            self.t = 0.0;
+            self.begin(from);
         }
         true
     }
@@ -144,7 +153,7 @@ impl Motion {
             1.0
         } else {
             let start = *self.start.get_or_insert(now);
-            (now.saturating_sub(start).max(0) as f32 / ticks as f32).min(1.0)
+            (self.base + now.saturating_sub(start).max(0) as f32 / ticks as f32).min(1.0)
         };
         let moved = t != self.t;
         self.t = t;

@@ -81,8 +81,9 @@ pub(super) struct Panel {
     pub(super) first_paint: bool,
     /// The work area and scale of the monitor the panel is moving to (`follow`).
     pub(super) dest: Option<(RectI, u32)>,
-    /// The panel's clock when its window last moved to another monitor (`follow::SETTLE_MS`).
-    pub(super) moved_at: Option<u64>,
+    /// The DPI the panel's window is about to change to by a move to another monitor (`follow`): the one
+    /// `WM_DPICHANGED` that says so is the move's own and does not close the panel.
+    pub(super) expected_dpi: Option<u32>,
     /// A pick left the foreground to what it opened.
     pub(super) gives_fg: bool,
     /// The clock the session last got: its timer counts from it.
@@ -130,7 +131,7 @@ impl Panel {
             wheel: 0,
             first_paint: true,
             dest: None,
-            moved_at: None,
+            expected_dpi: None,
             gives_fg: false,
             last_clock: 0,
             ports: p.ports,
@@ -305,8 +306,13 @@ impl Content for Panel {
         self.gives_fg
     }
 
-    fn expects_system_change(&mut self) -> bool {
-        self.moved_just_now()
+    fn expects_system_change(&mut self, dpi: Option<u32>) -> bool {
+        self.take_expected_dpi(dpi)
+    }
+
+    /// A click outside the panel on the top bar or the dock closes the panel and is that bar's click too.
+    fn outside_press_reaches_bars(&self) -> bool {
+        true
     }
 
     fn opened(&mut self) -> TimerRequest {

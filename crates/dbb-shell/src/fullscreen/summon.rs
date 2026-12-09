@@ -38,18 +38,19 @@ pub enum Reach {
     Game,
     /// The fullscreen app is the front window of the monitor, another app has the focus.
     Behind,
-    /// The fullscreen app is the front window of the monitor, one of our windows has the focus.
+    /// The fullscreen app is the front window of the monitor, the focus says nothing about it (one of our windows, the
+    /// Alt+Tab host, no foreground window: [`super::Focus::Keep`]).
     Ours,
 }
 
 impl Reach {
-    /// `source`: which window made the monitor fullscreen (`None`: none did). `ours_focused`: one of our windows has the
-    /// focus ([`super::Focus::Keep`]).
-    pub fn of(source: Option<Source>, ours_focused: bool) -> Self {
+    /// `source`: which window made the monitor fullscreen (`None`: none did). `focus_kept`: the focus is
+    /// [`super::Focus::Keep`] (`Reading::focus_kept`).
+    pub fn of(source: Option<Source>, focus_kept: bool) -> Self {
         match source {
             None => Reach::Clear,
             Some(Source::Foreground) => Reach::Game,
-            Some(Source::Front) if ours_focused => Reach::Ours,
+            Some(Source::Front) if focus_kept => Reach::Ours,
             Some(Source::Front) => Reach::Behind,
         }
     }
@@ -93,7 +94,8 @@ pub struct Facts {
 }
 
 impl Facts {
-    /// The input of the monitor whose rectangle is `monitor`. A cursor that cannot be read is taken to be there.
+    /// The input of the monitor whose rectangle is `monitor`. A cursor that cannot be read is on no monitor: nothing is
+    /// summoned for it, and a summon that holds ends.
     pub fn input(&self, reach: Reach, monitor: crate::bar::Rect, start_here: bool) -> Input {
         let panel = match (self.open, self.closed) {
             (true, _) => Panel::Open,
@@ -103,7 +105,7 @@ impl Facts {
         Input {
             reach,
             panel,
-            here: self.cursor.is_none_or(|c| contains(monitor, c)),
+            here: self.cursor.is_some_and(|c| contains(monitor, c)),
             away: self.press_away.is_some_and(|p| contains(monitor, p)),
             start_here,
         }

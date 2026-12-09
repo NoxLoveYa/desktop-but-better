@@ -333,6 +333,7 @@ fn new_app(
     App {
         launcher: crate::launcher::Launcher::new(&settings, hwnd.0 as isize),
         launcher_monitor: None,
+        follow_sent: None,
         quitting: false,
         hwnd,
         host,

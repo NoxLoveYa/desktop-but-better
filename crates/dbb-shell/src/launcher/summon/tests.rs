@@ -9,9 +9,24 @@ fn only_a_click_on_our_windows_or_a_pick_that_gives_the_foreground_keeps_the_bar
     // A pick that opens an app, and Esc or a pick that does not.
     assert!(keeps_bars(Content, true, false));
     assert!(!keeps_bars(Content, false, false));
-    // A button that happens to be down at an Esc close does not count, nor does a launch for a dismissal.
+    // A button that happens to be down at an Esc close does not count.
     assert!(!keeps_bars(Content, false, true));
-    assert!(!keeps_bars(Dismissed, true, false));
+    // A pick that gave the foreground to an app keeps them even when the close came as a dismissal (the app took the
+    // focus during the close run).
+    assert!(keeps_bars(Dismissed, true, false));
+    assert!(keeps_bars(Dismissed, true, true));
+}
+
+#[test]
+fn the_panels_move_is_read_once_and_a_new_open_forgets_one_nobody_read() {
+    assert_eq!(take_moved(), None);
+    moved((3000, 700));
+    moved((4000, 600));
+    assert_eq!(take_moved(), Some((4000, 600)), "the last monitor");
+    assert_eq!(take_moved(), None, "once");
+    moved((3000, 700));
+    opened();
+    assert_eq!(take_moved(), None);
 }
 
 #[test]

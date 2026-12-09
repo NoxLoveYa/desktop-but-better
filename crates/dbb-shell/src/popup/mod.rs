@@ -223,8 +223,16 @@ pub trait Content {
     }
     /// A display, DPI or work-area change just reached the popup, and it is the content's own doing (the launcher's panel
     /// moved its window to a monitor with another scale): the host keeps the popup open. Asked at every such change, which
-    /// otherwise closes it. `false` by default.
-    fn expects_system_change(&mut self) -> bool {
+    /// otherwise closes it. `dpi`: the DPI the window changed to, `None` for any other change. An expected change is
+    /// used up by the answer. `false` by default.
+    fn expects_system_change(&mut self, dpi: Option<u32>) -> bool {
+        let _ = dpi;
+        false
+    }
+    /// A press of a button outside the glass, which closes the popup, goes on to the bars (the top bar and the dock) when
+    /// the pointer is over one: they hear the press as if the popup had never held the mouse, so one click both closes the
+    /// popup and does what it was aimed at. Asked when the press comes. `false` by default: the press only closes.
+    fn outside_press_reaches_bars(&self) -> bool {
         false
     }
     /// The popup is on screen: the timer it wants from the start (the calendar's midnight). No timer by default.
@@ -337,8 +345,9 @@ enum Raw {
     Dismiss,
     /// A bar was clicked, or something asked for another popup: the active popup is over; pinned ones stay.
     DismissActive,
-    /// A display, DPI or work-area change: an active popup is over, a pinned one is laid out again by the app.
-    System,
+    /// A display, DPI or work-area change: an active popup is over, a pinned one is laid out again by the app. `Some(dpi)`:
+    /// the window's DPI changed to this one (`WM_DPICHANGED`).
+    System(Option<u32>),
     /// The pointer left a pinned popup's input window (`TrackMouseEvent`).
     Leave,
     /// The system time or time zone changed.

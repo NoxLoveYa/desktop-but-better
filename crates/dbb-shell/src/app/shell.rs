@@ -114,7 +114,7 @@ impl App {
         let facts = self.summon_facts();
         for (m, by) in self.monitors.iter().zip(by) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
-            let reach = fullscreen::Reach::of(by.map(|(_, s)| s), reading.ours_focused());
+            let reach = fullscreen::Reach::of(by.map(|(_, s)| s), reading.focus_kept());
             let start_here = reading.start() == Some(m.handle);
             // Start or our launcher open on this monitor, the cursor on it: its bars come back over the game at once, no
             // restore delay (`fullscreen::summon`).
@@ -151,7 +151,7 @@ impl App {
             self.arm_restore_timer(at);
         }
         // The mouse hook and the auto-hiding docks follow Start and the summon.
-        self.sync_summon(reading.start());
+        self.sync_summon(reading.start(), facts.cursor);
         hide
     }
 

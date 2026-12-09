@@ -23,6 +23,18 @@ fn monitor_rect_at(monitors: &[MonitorDesc], x: i32, y: i32) -> Option<Rect> {
         .map(|m| m.rect)
 }
 
+/// The monitor the panel is on after it may have moved: the one holding `moved` (a point on the monitor it went to,
+/// `launcher::summon::take_moved`), else `current`.
+fn monitor_after_move(
+    monitors: &[MonitorDesc],
+    current: Option<Rect>,
+    moved: Option<(i32, i32)>,
+) -> Option<Rect> {
+    moved
+        .and_then(|(x, y)| monitor_rect_at(monitors, x, y))
+        .or(current)
+}
+
 /// The milliseconds of the one-shot timer for a deadline at `at`: the time left rounded up (the timer never fires before
 /// the deadline), at least 1.
 fn timer_ms(at: Instant, now: Instant) -> u32 {
@@ -164,6 +176,8 @@ impl App {
             // A dock preview left open would stay over the panel's monitor with nothing to end it.
             self.dock_ui.hover_close(&mut self.docks);
             self.launcher_monitor = monitor;
+            // The cursor is on the monitor the panel opens on, or the panel opens where it was asked to: nothing to tell.
+            self.follow_sent = monitor;
         }
         let (x, y) = point.unwrap_or((0, 0));
         let ctx = popup::Context {
@@ -208,10 +222,23 @@ impl App {
         match plan_request(&request, self.quitting, self.settings.launcher.enabled) {
             Reaction::Ignore => {}
             // The footer's "Windows Start": the panel is closed already; Windows' Start opens on the panel's monitor.
-            Reaction::WindowsStart => crate::top_bar::open_windows_start(self.launcher_monitor),
+            Reaction::WindowsStart => crate::top_bar::open_windows_start(self.panel_monitor()),
             // A restart or shutdown was refused: the panel opens again on its monitor and shows why.
-            Reaction::Reopen => self.show_launcher(self.launcher_monitor, None, false, None),
+            Reaction::Reopen => {
+                let monitor = self.panel_monitor();
+                self.show_launcher(monitor, None, false, None);
+            }
         }
+    }
+
+    /// The monitor the panel is on now: the one it opened on, or the one it followed the cursor to since.
+    fn panel_monitor(&mut self) -> Option<Rect> {
+        self.launcher_monitor = monitor_after_move(
+            &self.monitors,
+            self.launcher_monitor,
+            crate::launcher::summon::take_moved(),
+        );
+        self.launcher_monitor
     }
 
     /// The `launcher.*` settings changed (and at start): the launcher's workers, history and pins follow, the Win key

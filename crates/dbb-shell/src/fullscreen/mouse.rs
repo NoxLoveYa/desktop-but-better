@@ -3,7 +3,9 @@
 //! cursor from monitor to monitor and a click into the game ends the summon. None at rest, no polling.
 //!
 //! The hook runs on a thread of its own with a message loop of its own, so a UI thread that is busy (a GPU warm-up)
-//! never makes Windows drop it and never lags the mouse. Its procedure does almost nothing and never blocks:
+//! never makes Windows drop it and never lags the mouse. The thread runs at time-critical priority, because Windows
+//! removes a low-level hook that misses its `LowLevelHooksTimeout` without telling anyone (no call or message reports it,
+//! so none is polled for: the thread's priority is the defence). Its procedure does almost nothing and never blocks:
 //!
 //! * a move that is outside the rectangle it was aimed at (the monitor the cursor was on, [`sync`]) posts one
 //!   `WM_APP_FOREGROUND` and stays quiet until it is aimed again, so a cursor that crosses a monitor costs one message;
@@ -14,14 +16,17 @@
 
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
+    THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW,
     SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
@@ -33,8 +38,9 @@ use crate::bar::Rect;
 
 /// `HC_ACTION`: the hook code that carries an event.
 const HC_ACTION: i32 = 0;
-/// How long the UI waits for the hook thread to install the hook.
-const READY_MS: u64 = 500;
+/// The longest the UI waits for the hook thread to install the hook (a thread start and one call: well under a
+/// millisecond, so this is the UI's worst stall and not its usual one).
+const READY_MS: u64 = 100;
 /// No press waits.
 const NO_PRESS: i64 = i64::MIN;
 
@@ -122,9 +128,39 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// The hook thread has not been counted yet: the UI waits for its id.
+const PENDING: u8 = 0;
+/// The hook thread took its place and runs its message loop: the UI owns it (and ends it with `WM_QUIT`).
+const RUNNING: u8 = 1;
+/// The UI gave up waiting before the thread was running: the thread removes its hook and ends.
+const ABANDONED: u8 = 2;
+
+/// The thread's side of the start: it runs only if the UI did not give up before. Exactly one of this and [`abandon`]
+/// wins, so a hook is never left installed with nobody to end it.
+fn claim(state: &AtomicU8) -> bool {
+    state
+        .compare_exchange(PENDING, RUNNING, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+/// The UI's side after its wait ran out: `true` when the thread had not started running and now never will. `false`: it
+/// runs, and the UI keeps it.
+fn abandon(state: &AtomicU8) -> bool {
+    state
+        .compare_exchange(PENDING, ABANDONED, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
 /// The hook thread: the hook and its message loop. It tells `ready` its id once the hook is installed (`None`: it could
-/// not be), and ends on `WM_QUIT`.
-fn run(ready: mpsc::SyncSender<Option<u32>>, abandoned: Arc<AtomicBool>) {
+/// not be), and ends on `WM_QUIT`, or at once when the UI gave up on it ([`claim`]).
+fn run(ready: mpsc::SyncSender<Option<u32>>, state: Arc<AtomicU8>) {
+    // Windows removes, without a word, a hook that does not answer within `LowLevelHooksTimeout`: this thread must get the
+    // processor when a game or the UI thread keeps it busy.
+    // SAFETY: a plain call on this thread's pseudo handle.
+    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }
+    {
+        log::warn!("launcher: the mouse hook thread keeps its priority: {e}");
+    }
     // SAFETY: a plain call; null asks for this process's module.
     let module = unsafe { GetModuleHandleW(None) }.map(HINSTANCE::from).ok();
     // SAFETY: `mouse_proc` is a plain function that never unwinds into Windows.
@@ -138,11 +174,11 @@ fn run(ready: mpsc::SyncSender<Option<u32>>, abandoned: Arc<AtomicBool>) {
     };
     let mut msg = MSG::default();
     // SAFETY: plain calls on this thread; the peek makes its message queue before the id is told, so a quit posted to
-    // it is not lost.
+    // it is not lost. The id is sent before the claim: the UI that finds the thread running reads it.
     unsafe {
         let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE);
         let _ = ready.send(Some(GetCurrentThreadId()));
-        if !abandoned.load(Ordering::Acquire) {
+        if claim(&state) {
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
         }
         // Failing (Windows took it) is harmless.
@@ -159,26 +195,28 @@ struct Watch {
 impl Watch {
     fn start() -> Option<Self> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let abandoned = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&abandoned);
+        let state = Arc::new(AtomicU8::new(PENDING));
+        let shared = Arc::clone(&state);
         let join = std::thread::Builder::new()
             .name("dbb-summon-mouse".into())
-            .spawn(move || run(tx, flag))
+            .spawn(move || run(tx, shared))
             .map_err(|e| log::warn!("launcher: no thread for the mouse hook: {e}"))
             .ok()?;
-        match rx.recv_timeout(Duration::from_millis(READY_MS)) {
-            Ok(Some(thread)) => Some(Self {
-                thread,
-                join: Some(join),
-            }),
-            Ok(None) => None,
-            Err(_) => {
+        let thread = match rx.recv_timeout(Duration::from_millis(READY_MS)) {
+            Ok(Some(thread)) => thread,
+            Ok(None) => return None,
+            Err(_) if abandon(&state) => {
                 // Too late to wait: the thread removes its hook and ends when it gets there.
-                abandoned.store(true, Ordering::Release);
                 log::warn!("launcher: the mouse hook thread did not start in {READY_MS} ms");
-                None
+                return None;
             }
-        }
+            // The thread took its place just as the wait ran out: it sent its id first, which is there now.
+            Err(_) => rx.recv().ok().flatten()?,
+        };
+        Some(Self {
+            thread,
+            join: Some(join),
+        })
     }
 }
 

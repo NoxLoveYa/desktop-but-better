@@ -62,3 +62,18 @@ fn the_hook_wakes_the_ui_once_when_the_cursor_crosses_out_and_for_every_press() 
     assert_eq!(take_press(), Some((10, 20)), "the last one");
     assert_eq!(take_press(), None);
 }
+
+#[test]
+fn the_thread_and_the_ui_never_both_win_the_start() {
+    // The thread was first: the UI that gave up too late finds it running and keeps it.
+    let state = AtomicU8::new(PENDING);
+    assert!(claim(&state));
+    assert!(!abandon(&state));
+    // The UI gave up first: the thread finds that and takes its hook off instead of running.
+    let state = AtomicU8::new(PENDING);
+    assert!(abandon(&state));
+    assert!(!claim(&state));
+    // Neither can win twice.
+    assert!(!abandon(&state));
+    assert!(!claim(&state));
+}

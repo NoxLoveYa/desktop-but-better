@@ -106,6 +106,9 @@ pub(super) struct Ports {
     /// The work area and DPI of the monitor at a screen point (`popup::screen::work_area_at`): where the panel goes
     /// when the cursor crosses to another monitor.
     pub work_area_at: fn(i32, i32) -> Option<(Rect, u32)>,
+    /// The monitor (its handle) nearest to a screen point (`popup::screen::monitor_at`): the panel is on another monitor
+    /// than the cursor when the two differ.
+    pub monitor_at: fn(i32, i32) -> Option<isize>,
 }
 
 impl Ports {
@@ -138,6 +141,7 @@ impl Ports {
             paste: read_clipboard,
             press_on_ours,
             work_area_at: crate::popup::screen::work_area_at,
+            monitor_at: crate::popup::screen::monitor_at,
         }
     }
 }

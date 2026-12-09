@@ -85,6 +85,20 @@ pub(super) fn button_event(msg: u32, x: i32, y: i32) -> Option<Event> {
     })
 }
 
+/// The message that passes the button press `event` on to a bar (`glass_window::press_to_bar`): the button-down message of
+/// its button and that button's `MK_*` flag. `None` for anything that is not a press.
+pub(super) fn press_for_bar(event: Event) -> Option<(u32, usize)> {
+    const MK_LBUTTON: usize = 0x1;
+    const MK_RBUTTON: usize = 0x2;
+    const MK_MBUTTON: usize = 0x10;
+    match event {
+        Event::MouseDown { primary: true, .. } => Some((WM_LBUTTONDOWN, MK_LBUTTON)),
+        Event::MouseDown { primary: false, .. } => Some((WM_RBUTTONDOWN, MK_RBUTTON)),
+        Event::MiddleDown { .. } => Some((WM_MBUTTONDOWN, MK_MBUTTON)),
+        _ => None,
+    }
+}
+
 /// What a key message becomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Keyed {

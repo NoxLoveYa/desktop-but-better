@@ -108,6 +108,19 @@ impl App {
         } else {
             (window, lp)
         };
+        // A click whose press the launcher's panel passed on (it closed with that press) must not open the panel again
+        // when it lands on Start: told to `open_start` for the length of that click.
+        if let Some(through) = crate::glass_window::through_change(msg, lp) {
+            crate::top_bar::set_press_through(through);
+        }
+        self.route_input(window, msg, lp);
+        if crate::glass_window::is_release(msg) {
+            crate::top_bar::set_press_through(false);
+        }
+    }
+
+    /// The top bar or the dock whose input window `window` is takes the message.
+    fn route_input(&mut self, window: u32, msg: u32, lp: isize) {
         if self
             .top
             .on_mouse(window, msg, lp, &mut self.top_bars, &self.settings)

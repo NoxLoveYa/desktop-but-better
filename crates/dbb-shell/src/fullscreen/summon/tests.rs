@@ -285,14 +285,22 @@ fn facts_say_which_monitor_the_cursor_and_the_click_are_on() {
     assert!(!a.here && a.away);
     assert!(b.here && !b.away);
     assert_eq!(a.panel, Panel::Open);
-    // Closed since the last reading; an unreadable cursor counts as here.
+    // Closed since the last reading; an unreadable cursor is on no monitor.
     let closed = Facts {
         closed: Some(true),
         ..Facts::default()
     };
     let i = closed.input(Reach::Game, A, false);
     assert_eq!(i.panel, Panel::Closed { keep: true });
-    assert!(i.here && !i.away);
+    assert!(!i.here && !i.away);
+    let open = Facts {
+        open: true,
+        ..Facts::default()
+    };
+    assert!(
+        !open.input(Reach::Ours, A, false).here && !open.input(Reach::Ours, B, false).here,
+        "no monitor is summoned for a cursor nobody can read"
+    );
     assert_eq!(
         Facts::default().input(Reach::Game, A, false).panel,
         Panel::Absent

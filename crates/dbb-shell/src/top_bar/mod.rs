@@ -32,7 +32,8 @@ mod tray_write;
 
 pub use bars::{
     close_start, open_power_menu, open_start, open_windows_start, owns_message, set_launcher_start,
-    start_is_front, start_monitor, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_WALLPAPER,
+    set_press_through, start_is_front, start_monitor, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK,
+    WM_APP_WALLPAPER,
 };
 /// The ids `msgs::APP_MESSAGES` and `APP_TIMERS` list.
 #[cfg(test)]

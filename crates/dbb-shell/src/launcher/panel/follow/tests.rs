@@ -146,18 +146,69 @@ fn a_cursor_that_moves_on_while_the_panel_leaves_sends_it_to_the_last_monitor() 
 }
 
 #[test]
-fn a_dpi_change_right_after_a_move_is_the_moves_own_and_a_later_one_is_not() {
+fn the_one_dpi_change_a_move_brings_is_the_moves_own_and_nothing_else_is() {
     let mut f = Fixture::new(Spec::default());
     assert!(
-        !f.panel.expects_system_change(),
+        !f.panel.expects_system_change(Some(DPI_B)),
         "a panel that never moved: a DPI change closes it"
     );
-    f.at(1_000);
     f.panel.follow(ON_B);
-    f.at(1_499);
-    assert!(f.panel.expects_system_change());
-    f.at(1_500);
-    assert!(!f.panel.expects_system_change());
+    // Another change (a display change, a work area) is not the move's, nor is a DPI the move does not lead to.
+    assert!(!f.panel.expects_system_change(None));
+    assert!(!f.panel.expects_system_change(Some(DPI)));
+    // The change to the scale of the monitor it moved to is, once.
+    assert!(f.panel.expects_system_change(Some(DPI_B)));
+    assert!(
+        !f.panel.expects_system_change(Some(DPI_B)),
+        "used up: a later change closes the panel"
+    );
+}
+
+#[test]
+fn a_move_between_monitors_of_one_scale_expects_no_dpi_change() {
+    let mut f = Fixture::new(Spec::default());
+    // The second monitor with the first one's scale: the window does not change scale, so no change is waited for.
+    f.panel.dest = Some((WORK_B, DPI));
+    f.panel.settle_move();
+    assert_eq!(f.panel.work, WORK_B);
+    assert_eq!(f.panel.expected_dpi, None);
+    assert!(!f.panel.expects_system_change(Some(DPI)));
+}
+
+#[test]
+fn the_monitor_not_its_work_area_decides_whether_the_panel_moves() {
+    let mut f = Fixture::new(Spec::default());
+    // A bar took a strip of the panel's own monitor: the work area differs from the one the panel was made with.
+    f.panel.work = dbb_launcher::layout::RectI::new(0, 40, 1920, 1080);
+    let plan = f.panel.plan()[0];
+    let r = f.panel.follow(ON_A);
+    assert!(!r.redraw, "the cursor is on the panel's monitor: it stays");
+    assert!(f.panel.dest.is_none());
+    assert_eq!(f.panel.plan()[0], plan);
+}
+
+#[test]
+fn the_app_is_told_where_the_panel_went() {
+    let mut f = Fixture::new(Spec::default());
+    crate::launcher::summon::take_moved();
+    f.panel.follow(ON_A);
+    assert_eq!(
+        crate::launcher::summon::take_moved(),
+        None,
+        "it did not move"
+    );
+    f.panel.follow(ON_B);
+    let (x, y) = crate::launcher::summon::take_moved().expect("it moved");
+    assert!(
+        (WORK_B.left..WORK_B.right).contains(&x) && (WORK_B.top..WORK_B.bottom).contains(&y),
+        "a point on the second monitor: {x}, {y}"
+    );
+}
+
+#[test]
+fn a_click_on_the_bars_goes_through_the_panel() {
+    let f = Fixture::new(Spec::default());
+    assert!(f.panel.outside_press_reaches_bars());
 }
 
 #[test]

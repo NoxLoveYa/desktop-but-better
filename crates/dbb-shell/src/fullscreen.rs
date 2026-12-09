@@ -378,8 +378,9 @@ impl Reading {
         self.start
     }
 
-    /// One of our windows (a bar, a menu, the launcher's panel) has the focus.
-    pub fn ours_focused(&self) -> bool {
+    /// The focus says nothing about any monitor ([`Focus::Keep`]): one of our windows (a bar, a menu, the launcher's panel),
+    /// the Alt+Tab or Task View host, or no foreground window for a moment.
+    pub fn focus_kept(&self) -> bool {
         self.focus == Focus::Keep
     }
 

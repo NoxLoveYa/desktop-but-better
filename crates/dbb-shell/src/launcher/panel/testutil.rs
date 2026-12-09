@@ -42,6 +42,11 @@ fn work_area_at(x: i32, _: i32) -> Option<(Rect, u32)> {
     Some((super::geo::rect_of(work), dpi))
 }
 
+/// The handle of the monitor at a point: 1 for the first monitor, 2 for the second.
+fn monitor_at(x: i32, _: i32) -> Option<isize> {
+    Some(if x < WORK.right { 1 } else { 2 })
+}
+
 /// What the fake ports were asked, per test thread.
 #[derive(Default)]
 pub(super) struct Calls {
@@ -90,6 +95,7 @@ pub(super) fn ports(clock: &Rc<Cell<u64>>, blink: Option<u32>) -> Ports {
         paste: |_| calls(|c| c.paste += 1),
         press_on_ours: || calls(|c| c.press_on_ours),
         work_area_at,
+        monitor_at,
     }
 }
 

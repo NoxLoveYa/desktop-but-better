@@ -35,7 +35,7 @@ mod volume_slider;
 
 pub use platform::{
     close_start, open_power_menu, open_start, open_windows_start, set_launcher_start,
-    start_is_front, start_monitor,
+    set_press_through, start_is_front, start_monitor,
 };
 
 use std::collections::HashMap;

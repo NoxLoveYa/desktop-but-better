@@ -1,0 +1,148 @@
+use super::*;
+use crate::fullscreen::Facts;
+
+const A: Rect = Rect {
+    left: 0,
+    top: 0,
+    right: 2560,
+    bottom: 1440,
+};
+const B: Rect = Rect {
+    left: 2560,
+    top: 0,
+    right: 5120,
+    bottom: 1440,
+};
+/// A monitor the list does not hold.
+const C: Rect = Rect {
+    left: 5120,
+    top: -300,
+    right: 7680,
+    bottom: 1140,
+};
+
+fn monitor(device: &str, rect: Rect) -> MonitorDesc {
+    MonitorDesc {
+        device: device.into(),
+        handle: 1,
+        rect,
+        dpi: 96,
+        refresh_hz: 60,
+        primary: rect.left == 0,
+    }
+}
+
+fn monitors() -> [MonitorDesc; 2] {
+    [monitor("A", A), monitor("B", B)]
+}
+
+/// A state whose bars the panel holds up: a game, the panel open, the cursor on the monitor `rect`.
+fn summoned(rect: Rect) -> FullscreenState {
+    let mut s = FullscreenState::default();
+    s.observe(true);
+    let open = Facts {
+        open: true,
+        cursor: Some((rect.left + 10, rect.top + 10)),
+        ..Facts::default()
+    };
+    s.observe_panel(open.input(fullscreen::Reach::Ours, rect, false));
+    assert!(s.summoned());
+    s
+}
+
+#[test]
+fn a_close_never_keeps_the_bars_when_the_hook_that_would_end_the_summon_failed() {
+    let facts = |closed, hook| facts(false, closed, hook, None, None, |_, _| true);
+    assert_eq!(facts(Some(true), true).closed, Some(true));
+    assert_eq!(
+        facts(Some(true), false).closed,
+        Some(false),
+        "no hook: nothing would end the summon"
+    );
+    assert_eq!(facts(Some(false), true).closed, Some(false));
+    assert_eq!(facts(Some(false), false).closed, Some(false));
+    assert_eq!(facts(None, true).closed, None, "it did not close");
+    assert_eq!(facts(None, false).closed, None);
+}
+
+#[test]
+fn a_click_on_one_of_our_windows_is_not_a_click_away_and_any_other_is() {
+    let ours = |x: i32, _: i32| x < 100;
+    let press = |at| facts(true, None, true, Some((50, 50)), at, ours).press_away;
+    assert_eq!(press(Some((10, 10))), None, "on a bar");
+    assert_eq!(press(Some((300, 10))), Some((300, 10)), "on the game");
+    assert_eq!(press(None), None, "no click");
+    // The panel and the cursor are passed on as they were read.
+    let f = facts(true, None, true, Some((50, 50)), None, ours);
+    assert!(f.open);
+    assert_eq!(f.cursor, Some((50, 50)));
+}
+
+#[test]
+fn the_hook_is_aimed_at_the_monitor_under_the_cursor() {
+    let nearest = |_| panic!("the list holds the monitor");
+    assert_eq!(aim(&monitors(), Some((100, 100)), nearest), Some(A));
+    assert_eq!(aim(&monitors(), Some((3000, 100)), nearest), Some(B));
+    assert_eq!(
+        aim(&monitors(), Some((2560, 0)), nearest),
+        Some(B),
+        "the shared edge"
+    );
+}
+
+#[test]
+fn a_cursor_on_a_monitor_the_list_does_not_hold_aims_the_hook_at_the_real_monitor() {
+    // `--only-monitor` or a stale list: not at the first monitor, which would wake the UI at every move.
+    assert_eq!(aim(&monitors(), Some((6000, 0)), |_| Some(C)), Some(C));
+    assert_eq!(
+        aim(&[], Some((10, 10)), |_| Some(A)),
+        Some(A),
+        "an empty list"
+    );
+    // The system knows none either: the aim stays as it is.
+    assert_eq!(aim(&monitors(), Some((6000, 0)), |_| None), None);
+}
+
+#[test]
+fn a_cursor_that_cannot_be_read_leaves_the_aim_alone() {
+    let nearest = |_| panic!("no point to ask about");
+    assert_eq!(aim(&monitors(), None, nearest), None);
+}
+
+#[test]
+fn the_summoned_monitor_is_the_one_whose_state_is_summoned() {
+    let monitors = monitors();
+    let mut states = HashMap::new();
+    assert!(summoned_monitor(&monitors, &states).is_none(), "no states");
+    states.insert("A".to_string(), FullscreenState::default());
+    states.insert("B".to_string(), FullscreenState::default());
+    assert!(
+        summoned_monitor(&monitors, &states).is_none(),
+        "none is summoned"
+    );
+    states.insert("B".to_string(), summoned(B));
+    assert_eq!(
+        summoned_monitor(&monitors, &states).map(|m| m.device.as_str()),
+        Some("B")
+    );
+    // A summoned state of a monitor that is gone from the list is nobody's.
+    states.insert("B".to_string(), FullscreenState::default());
+    states.insert("Z".to_string(), summoned(C));
+    assert!(summoned_monitor(&monitors, &states).is_none());
+}
+
+#[test]
+fn the_panel_is_told_where_the_cursor_is_only_when_the_monitor_changes() {
+    let mut sent = Some(A);
+    assert!(!follow_due(&mut sent, A), "it opened on A");
+    assert!(follow_due(&mut sent, B), "the cursor crossed to B");
+    assert!(!follow_due(&mut sent, B), "and stays there");
+    assert!(
+        follow_due(&mut sent, A),
+        "back to A while the panel moves: told"
+    );
+    // Nothing was told yet (an open the app did not make).
+    let mut none = None;
+    assert!(follow_due(&mut none, A));
+    assert_eq!(none, Some(A));
+}

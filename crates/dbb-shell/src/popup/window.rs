@@ -339,18 +339,19 @@ fn focus_message(from: isize, msg: u32, wp: WPARAM) -> Option<LRESULT> {
 fn system_message(from: isize, msg: u32, wp: WPARAM) -> Option<LRESULT> {
     Some(match msg {
         WM_DISPLAYCHANGE => {
-            dispatch_from(from, Raw::System);
+            dispatch_from(from, Raw::System(None));
             LRESULT(0)
         }
         WM_DPICHANGED => {
-            dispatch_from(from, Raw::System);
+            // The new DPI of the window is the low word of `wParam`.
+            dispatch_from(from, Raw::System(Some((wp.0 & 0xFFFF) as u32)));
             // A pinned popup stays: the app reads the monitors again (a scale change is one) and lays it out again.
             crate::msgs::post_monitors();
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
             if wp.0 == SPI_SETWORKAREA || wp.0 == SPI_SETHIGHCONTRAST {
-                dispatch_from(from, Raw::System);
+                dispatch_from(from, Raw::System(None));
             }
             LRESULT(0)
         }

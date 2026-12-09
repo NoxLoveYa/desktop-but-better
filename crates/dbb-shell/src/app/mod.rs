@@ -199,8 +199,11 @@ struct App {
     switch: switch::SwitchState,
     /// The Start launcher's data, workers and panel (`launch` is the wiring).
     launcher: crate::launcher::Launcher,
-    /// The monitor the panel opened on, for the footer's "Windows Start" (`AppRequest::WindowsStart`).
+    /// The monitor the panel is on (where it opened, then where it followed the cursor), for the footer's "Windows Start"
+    /// (`AppRequest::WindowsStart`) and a refused restart that opens it again.
     launcher_monitor: Option<crate::bar::Rect>,
+    /// The monitor the open panel was last told the cursor is on (`summon`): it is told again only when that changes.
+    follow_sent: Option<crate::bar::Rect>,
     /// `quit` ran: the UI is ending, so a launcher message still in the queue opens nothing (`launch`).
     quitting: bool,
 }

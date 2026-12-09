@@ -32,17 +32,36 @@ pub fn set_launcher_start(on: bool) {
     LAUNCHER_START.store(on, Ordering::Release);
 }
 
+/// The press of the click being made was passed on by the launcher's panel, which that very press closed
+/// ([`set_press_through`]). Only the app's input handler sets it, around the one click.
+static PRESS_THROUGH: AtomicBool = AtomicBool::new(false);
+
+/// The app tells whether the click now being made began as a press the panel passed on (`on`), or that no such click is
+/// being made. A click on Start that began that way only closes the panel: it must not open it again.
+pub fn set_press_through(on: bool) {
+    PRESS_THROUGH.store(on, Ordering::Release);
+}
+
 /// Where a click on Start goes: the launcher (when it is on and the post to the app went out) or Windows' Start.
 fn start_route(launcher_on: bool, posted: impl FnOnce() -> bool) -> bool {
     launcher_on && posted()
 }
 
+/// Is a click on Start already done by the press that closed the launcher's panel (`through`), so it does nothing more?
+fn closed_by_the_press(launcher_on: bool, through: bool) -> bool {
+    launcher_on && through
+}
+
 /// A click of the user on Start (the top bar's Windows glyph, the dock's Start button): opens (or, when it is open,
 /// closes) the dbb launcher on `monitor` when `launcher.enabled`, else Windows' Start ([`open_windows_start`]). Every call
-/// first cancels the check of an earlier click.
+/// first cancels the check of an earlier click. A click whose press closed the launcher's panel already does nothing more
+/// ([`set_press_through`]).
 pub fn open_start(monitor: Option<Rect>) {
     kill_timer(TIMER_START);
     let on = LAUNCHER_START.load(Ordering::Acquire);
+    if closed_by_the_press(on, PRESS_THROUGH.load(Ordering::Acquire)) {
+        return;
+    }
     if !start_route(on, || msgs::post_launcher_start(monitor)) {
         open_windows_start(monitor);
     }

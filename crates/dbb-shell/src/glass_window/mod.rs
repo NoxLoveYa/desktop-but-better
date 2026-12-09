@@ -68,7 +68,10 @@ pub use gpu::{
     WARM_FATAL_MS, WARM_SLOW_MS,
 };
 pub use look::{Look, Paint};
-pub use native::{default_proc, set_input_message, take_move, unpack_input, with_keys, Spec};
+pub use native::{
+    default_proc, is_release, press_to_bar, set_input_message, take_move, through_change,
+    unpack_input, with_keys, Spec,
+};
 pub use popup::PopupSpec;
 pub use refraction::rearm_removal_log;
 pub use stop_threads::{join_all as join_source_stops, EXIT_WAIT as SOURCE_STOP_WAIT};

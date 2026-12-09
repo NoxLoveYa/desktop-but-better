@@ -463,8 +463,10 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
   fullscreen app stay down. When the cursor crosses to another monitor, the panel follows it
   (`start-launcher.md` 8.1) and so do the bars: the monitor it left drops out of topmost (`Step::Hide`), the one it entered comes
   up. A game on a monitor the cursor never enters keeps its bars hidden.
-- **When the panel closes** with a click on one of our windows (the dismissing click landed on a bar: `Ports::press_on_ours`)
-  or with a pick that hands the foreground to an app (`gives_foreground`), the bars **stay** (`Summon::Bars`). Windows then hands
+- **When the panel closes** with a click on one of our windows (the dismissing click landed on a bar: `Ports::press_on_ours`;
+  that click is also passed on to the bar, which acts on it at once: `start-launcher.md` 8.1) or with a pick that hands the
+  foreground to an app (`gives_foreground`: also when the close arrives as a dismissal, the app having taken the focus during
+  the close run), the bars **stay** (`Summon::Bars`). Windows then hands
   the foreground back to the game, and that is not the end of the summon (the trap: hiding there would leave the bars gone
   under the user's second click, and a menu of a bar that closes the same way would hide them under a pick). Any other close
   (Esc, a click anywhere else, the focus going away) ends the summon at once: the game is in front again, the bars drop
@@ -478,9 +480,16 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
 - **One mouse hook for all of it** (`fullscreen/mouse.rs`, `WH_MOUSE_LL` on a thread of its own, so a busy UI thread never
   makes Windows drop it): installed while the panel is open or a summon is active (`mouse::wanted`), removed when neither is.
   Its procedure compares the cursor with the monitor rectangle it was aimed at and posts one `WM_APP_FOREGROUND` when the
-  cursor leaves it (once; the UI aims it at the monitor the cursor reached), and records where a button went down and
+  cursor leaves it (once; the UI aims it at the monitor the cursor reached, or, when the cursor is on a monitor the app's
+  list does not hold, at the monitor the system puts it on: never at another one, which would wake the UI at every move; a
+  cursor that cannot be read leaves the aim as it is and summons no monitor), and records where a button went down and
   posts the same message. It never blocks, moves the cursor or sends input, and passes every event on. If the hook cannot be
-  installed, a close never keeps the bars (nothing could end them).
+  installed, a close never keeps the bars (nothing could end them). The thread runs at time-critical priority: Windows removes
+  a low-level hook that misses its `LowLevelHooksTimeout` without any call or message that says so, so a removed hook cannot be
+  detected cheaply (no polling is added); the priority is the defence. Starting it waits at most 100 ms for the hook; the
+  thread and the UI settle a wait that runs out through one state (`PENDING` / `RUNNING` / `ABANDONED`), so a hook is never
+  left installed with nobody to end it. The summon follows the cursor monitor read once per judging (`App::sync_summon` is
+  given the cursor of the judging); the panel is told about a monitor only when it changes.
 - **Not done yet:** the show and hide *animation* of the bars over a game. The auto-hiding dock slides in as it always does
   (the reveal), the panel plays its own close and open runs; the top bar and a dock that is not auto-hiding come and go at
   once (topmost on and off). A slide from the top plus a fade needs a window-level opacity, which the glass pipeline does not
