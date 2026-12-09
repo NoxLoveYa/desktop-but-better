@@ -52,7 +52,7 @@ fn summoned(rect: Rect) -> FullscreenState {
 
 #[test]
 fn a_close_never_keeps_the_bars_when_the_hook_that_would_end_the_summon_failed() {
-    let facts = |closed, hook| facts(false, closed, hook, None, None, |_, _| true);
+    let facts = |closed, hook| facts(false, closed, hook, false, None, None, |_, _| true);
     assert_eq!(facts(Some(true), true).closed, Some(true));
     assert_eq!(
         facts(Some(true), false).closed,
@@ -68,12 +68,12 @@ fn a_close_never_keeps_the_bars_when_the_hook_that_would_end_the_summon_failed()
 #[test]
 fn a_click_on_one_of_our_windows_is_not_a_click_away_and_any_other_is() {
     let ours = |x: i32, _: i32| x < 100;
-    let press = |at| facts(true, None, true, Some((50, 50)), at, ours).press_away;
+    let press = |at| facts(true, None, true, false, Some((50, 50)), at, ours).press_away;
     assert_eq!(press(Some((10, 10))), None, "on a bar");
     assert_eq!(press(Some((300, 10))), Some((300, 10)), "on the game");
     assert_eq!(press(None), None, "no click");
     // The panel and the cursor are passed on as they were read.
-    let f = facts(true, None, true, Some((50, 50)), None, ours);
+    let f = facts(true, None, true, false, Some((50, 50)), None, ours);
     assert!(f.open);
     assert_eq!(f.cursor, Some((50, 50)));
 }
@@ -145,4 +145,47 @@ fn the_panel_is_told_where_the_cursor_is_only_when_the_monitor_changes() {
     let mut none = None;
     assert!(follow_due(&mut none, A));
     assert_eq!(none, Some(A));
+}
+
+#[test]
+fn a_failed_hook_is_passed_on_to_the_rule() {
+    assert!(facts(false, None, false, true, None, None, |_, _| true).hook_failed);
+    assert!(!facts(false, None, true, false, None, None, |_, _| true).hook_failed);
+}
+
+#[test]
+fn a_fresh_crossing_beats_a_cursor_read_that_has_not_caught_up() {
+    // The hook saw the cursor leave A for B; GetCursorPos still says A.
+    let read = Some((2500, 100));
+    let crossed = Some(((2561, 100), 3));
+    assert_eq!(pick_cursor(read, crossed), Some((2561, 100)));
+    assert_eq!(pick_cursor(None, crossed), Some((2561, 100)));
+    // The edge of the freshness.
+    assert_eq!(
+        pick_cursor(read, Some(((2561, 100), CROSSING_FRESH_MS))),
+        Some((2561, 100))
+    );
+    // An old crossing: the UI's own read is the newer one.
+    assert_eq!(
+        pick_cursor(read, Some(((2561, 100), CROSSING_FRESH_MS + 1))),
+        read
+    );
+    // No crossing at all.
+    assert_eq!(pick_cursor(read, None), read);
+    assert_eq!(pick_cursor(None, None), None);
+}
+
+#[test]
+fn a_transient_reading_leaves_the_watching_of_the_hook_as_it_was() {
+    let round = |watching, transient| Round {
+        watching,
+        transient,
+        ..Round::default()
+    };
+    // A game not in front is found: watched. Nothing found: not.
+    assert!(round(true, false).watching(false));
+    assert!(!round(false, false).watching(true));
+    // A transient reading: no hook start, no hook stop.
+    assert!(!round(false, true).watching(false));
+    assert!(round(false, true).watching(true));
 }

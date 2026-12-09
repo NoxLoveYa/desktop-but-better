@@ -131,12 +131,15 @@ impl DockUi {
         self.after_mouse(bars);
     }
 
-    /// Start (or search) is open on the monitor `device` (`None`: it is not open). The auto-hiding dock on that monitor
-    /// slides in and stays while Start is open; the other docks do not hear of it. When Start closes, the dock's own rule
-    /// decides again (the leave time, unless the cursor or a menu holds it). Docks not in autohide mode ignore it.
-    pub fn start_on(&mut self, bars: &mut [BarWindow], device: Option<&str>) {
+    /// Start (or search) is open on the monitor `held` (`None`: it is not open), or our launcher or the cursor on a game
+    /// monitor holds its bars up (`held` is the device and the reason for the log). The auto-hiding dock on that monitor
+    /// slides in and stays while that lasts; the other docks do not hear of it. When it ends, the dock's own rule decides
+    /// again (the leave time, unless the cursor or a menu holds it). Docks not in autohide mode ignore it.
+    pub fn start_on(&mut self, bars: &mut [BarWindow], held: Option<(&str, &'static str)>) {
+        let device = held.map(|(d, _)| d);
+        let why = held.map_or(autohide::START_REASON, |(_, why)| why);
         each(&mut self.views, bars, |v, b| {
-            v.sync_start(b, autohide::start_on_monitor(device, &b.device))
+            v.sync_start(b, autohide::start_on_monitor(device, &b.device), why)
         });
         self.sync_timer();
     }

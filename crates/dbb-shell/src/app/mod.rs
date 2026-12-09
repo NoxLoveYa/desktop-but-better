@@ -210,6 +210,9 @@ struct App {
     /// What the last judging with the panel open found, as it was logged (`summon::note_panel_judging`): the next line is
     /// written only when it changes. Empty while the panel is closed.
     summon_note: String,
+    /// The last judging found a monitor whose fullscreen app is in front without the foreground: the mouse hook is kept
+    /// for it. A transient focus reading leaves this as it was (`summon::watching`).
+    watching: bool,
     /// `quit` ran: the UI is ending, so a launcher message still in the queue opens nothing (`launch`).
     quitting: bool,
 }

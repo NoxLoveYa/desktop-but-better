@@ -92,6 +92,7 @@ impl View {
             leave_at: None,
             fullscreen: false,
             start_here: false,
+            start_why: crate::dock::autohide::START_REASON,
         }
     }
 

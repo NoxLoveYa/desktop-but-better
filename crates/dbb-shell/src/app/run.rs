@@ -335,6 +335,7 @@ fn new_app(
         launcher_monitor: None,
         follow_sent: None,
         summon_note: String::new(),
+        watching: false,
         quitting: false,
         hwnd,
         host,

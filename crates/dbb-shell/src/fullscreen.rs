@@ -29,11 +29,17 @@ use crate::dock::dodge;
 use crate::monitors::MonitorDesc;
 use crate::msgs;
 
+mod judge;
 pub mod mouse;
 pub mod presence;
+mod step;
 mod summon;
 
+#[cfg(test)]
+pub use judge::judge;
+pub use judge::{describe_verdict, judge_by, Source};
 pub use presence::{Move, Presence};
+pub use step::{judge_monitor, Judged};
 pub use summon::{Facts, Reach};
 
 /// A launcher or splash screen that re-creates its fullscreen window leaves gaps of 150 ms and more (the log of a game
@@ -63,6 +69,9 @@ pub struct FullscreenState {
     restore_at: Option<Instant>,
     /// The launcher's summon of this monitor's bars ([`summon`]).
     summon: summon::Summon,
+    /// The window last judged fullscreen on this monitor (`Candidate::hwnd`): as the front window it may be a pixel short
+    /// of covering the monitor ([`judge::SLACK_PX`]). Forgotten when it is no longer the front window.
+    game: Option<isize>,
 }
 
 /// Milliseconds until the first of `deadlines` (at least 1, 0 when one has passed); `None` for no deadline. One timer
@@ -154,6 +163,8 @@ impl FullscreenState {
 /// A window as the rule reads it: where it is and how it is styled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Candidate {
+    /// The window (`HWND` as an integer).
+    pub hwnd: isize,
     /// Its extended frame bounds.
     pub frame: Rect,
     pub style: u32,
@@ -163,8 +174,12 @@ pub struct Candidate {
 /// The foreground window as far as the rule is concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
-    /// It says nothing about any monitor: no foreground window for a moment, a window of ours (a bar, a menu, a popover),
-    /// the Alt+Tab or Task View host, or a window that is gone. Every monitor keeps its own front window.
+    /// A real, visible window of ours has the focus (a bar, a menu, a popover, the launcher's panel): it says nothing about
+    /// any monitor, every monitor keeps its own front window, and a game in front of a monitor is not the foreground.
+    Ours,
+    /// A transient reading that says nothing: no foreground window for a moment, the Alt+Tab or Task View host,
+    /// `ForegroundStaging`, a window of ours that is hidden but still the foreground one, or a window that is gone. Every
+    /// monitor keeps its own front window, and the summon and the mouse hook stay as they were (`Reach::Unsure`).
     Keep,
     /// No app window has the focus: the desktop or the taskbar, a minimised, hidden or cloaked window. Every monitor keeps
     /// its own front window.
@@ -205,83 +220,6 @@ fn surface_focus(on_screen: bool, monitor: isize) -> Focus {
     }
 }
 
-/// Does the window whose frame is `frame` sit on `monitor`? By its centre, so a fullscreen window whose frame is a pixel
-/// larger than its monitor is not taken for a window of the next one.
-fn is_on(frame: Rect, monitor: Rect) -> bool {
-    let (x, y) = (
-        (frame.left + frame.right) / 2,
-        (frame.top + frame.bottom) / 2,
-    );
-    (monitor.left..monitor.right).contains(&x) && (monitor.top..monitor.bottom).contains(&y)
-}
-
-/// Is a fullscreen app on `monitor`? The rule is per monitor (docs/shell-design.md 4.4): the **front window of the
-/// monitor** decides, as for the auto-hiding dock (`dock::dodge`). That is the foreground window when it is on the monitor,
-/// else `front`, the last active app window there. So a game that covers a monitor stays fullscreen while the focus is on
-/// another one (a click on a bar of the first monitor, our menu or popover, a window on the other monitor): its bars do
-/// not come back over the game. `front` is read only when the focus does not decide.
-///
-/// `handle` is the monitor's `HMONITOR`, for [`Focus::Shell`]: a shell surface on this monitor says it is not fullscreen
-/// (Start over a game brings the bars of that monitor back); on another monitor it says nothing.
-///
-/// A focused window that covers this monitor decides first, so one that spans two monitors makes both fullscreen; one
-/// that does not cover it but is on it (by its centre) says it is not; a window of another monitor leaves it to `front`.
-#[cfg(test)]
-pub fn judge(
-    focus: Focus,
-    front: impl FnOnce() -> Option<Candidate>,
-    monitor: Rect,
-    handle: isize,
-) -> bool {
-    judge_by(focus, front, monitor, handle).is_some()
-}
-
-/// The window of a fullscreen verdict for the log line (`" (by ...)"`; nothing when there is none).
-pub fn describe_verdict(by: Option<(Candidate, Source)>) -> String {
-    by.map_or_else(String::new, |(c, source)| {
-        format!(
-            " (by the {} window: frame {},{},{},{}, style {:#x}, ex style {:#x})",
-            match source {
-                Source::Foreground => "foreground",
-                Source::Front => "front",
-            },
-            c.frame.left,
-            c.frame.top,
-            c.frame.right,
-            c.frame.bottom,
-            c.style,
-            c.ex_style
-        )
-    })
-}
-
-/// Which window a fullscreen verdict was made on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// The foreground window.
-    Foreground,
-    /// The front window of the monitor (the foreground is elsewhere).
-    Front,
-}
-
-/// [`judge`] that also says which window made the monitor fullscreen (`None`: none did): the log names it, so a verdict that
-/// surprises the owner can be traced to a window.
-pub fn judge_by(
-    focus: Focus,
-    front: impl FnOnce() -> Option<Candidate>,
-    monitor: Rect,
-    handle: isize,
-) -> Option<(Candidate, Source)> {
-    let covers =
-        |c: &Candidate| fullscreen::is_fullscreen_window(c.frame, monitor, c.style, c.ex_style);
-    match focus {
-        Focus::App(c) if covers(&c) => Some((c, Source::Foreground)),
-        Focus::App(c) if is_on(c.frame, monitor) => None,
-        Focus::Shell(h) if h == handle => None,
-        _ => front().filter(covers).map(|c| (c, Source::Front)),
-    }
-}
-
 /// `h` as the rule reads a window: an app window that is on the screen (visible, not minimised, not cloaked), not a shell
 /// surface, with a frame.
 fn candidate_of(h: isize) -> Option<Candidate> {
@@ -302,10 +240,46 @@ fn candidate_of(h: isize) -> Option<Candidate> {
         )
     };
     Some(Candidate {
+        hwnd: h,
         frame,
         style,
         ex_style,
     })
+}
+
+/// The window class that Windows leaves as the foreground window while it hands the focus over.
+const STAGING_CLASS: &str = "ForegroundStaging";
+
+/// Is `class` a window that is the foreground one only while the focus is handed over (the Alt+Tab or Task View host,
+/// `ForegroundStaging`)? Such a reading is [`Focus::Keep`].
+fn is_transient_class(class: &str) -> bool {
+    fullscreen::is_task_switcher_class(class) || class == STAGING_CLASS
+}
+
+/// What a foreground window of ours says: [`Focus::Ours`] while it is on the screen, a transient [`Focus::Keep`] when it is
+/// hidden, minimised or cloaked but still the foreground window.
+fn own_focus(on_screen: bool) -> Focus {
+    if on_screen {
+        Focus::Ours
+    } else {
+        Focus::Keep
+    }
+}
+
+/// What the foreground window `fg` says when it is ours (`ours`) or a transient host ([`Focus::Keep`]); `None`: it is an
+/// ordinary window of someone else.
+fn own_or_transient(fg: HWND, ours: bool, class: &str) -> Option<Focus> {
+    if is_transient_class(class) {
+        return Some(Focus::Keep);
+    }
+    if !ours {
+        return None;
+    }
+    // SAFETY: plain window queries on a handle that may have gone away (they then fail).
+    let on_screen = dbb_win::window::is_visible(fg)
+        && !unsafe { IsIconic(fg) }.as_bool()
+        && !dbb_win::window::is_cloaked(fg);
+    Some(own_focus(on_screen))
 }
 
 /// The foreground window now (one handful of calls for all monitors).
@@ -320,8 +294,10 @@ fn read_focus() -> Focus {
     unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
     // SAFETY: no preconditions.
     let class = windows_set::class_name(fg.0 as isize);
-    if pid == unsafe { GetCurrentProcessId() } || fullscreen::is_task_switcher_class(&class) {
-        return Focus::Keep;
+    // SAFETY: no preconditions.
+    let ours = pid == unsafe { GetCurrentProcessId() };
+    if let Some(focus) = own_or_transient(fg, ours, &class) {
+        return focus;
     }
     if is_surface_class(&class) {
         // SAFETY: plain window queries on a handle that may have gone away (they then fail).
@@ -381,47 +357,66 @@ impl Reading {
         self.start
     }
 
-    /// The focus says nothing about any monitor ([`Focus::Keep`]): one of our windows (a bar, a menu, the launcher's panel),
-    /// the Alt+Tab or Task View host, or no foreground window for a moment.
-    pub fn focus_kept(&self) -> bool {
-        self.focus == Focus::Keep
+    /// The foreground window as it was read.
+    pub fn focus(&self) -> Focus {
+        self.focus
+    }
+
+    /// The front window of the monitor `index` (of the list read).
+    pub fn front(&self, index: usize) -> Option<Candidate> {
+        self.fronts.get(index).copied().flatten()
     }
 
     /// What was read for the monitor `index` (of the list read), for the log: the focus and the front window.
     pub fn describe(&self, index: usize) -> String {
         let window = |c: &Candidate| {
             format!(
-                "{},{},{},{} style {:#x} ex {:#x}",
-                c.frame.left, c.frame.top, c.frame.right, c.frame.bottom, c.style, c.ex_style
+                "{:#x}: {},{},{},{} style {:#x} ex {:#x}",
+                c.hwnd,
+                c.frame.left,
+                c.frame.top,
+                c.frame.right,
+                c.frame.bottom,
+                c.style,
+                c.ex_style
             )
         };
         let focus = match self.focus {
-            Focus::Keep => "focus ours".to_string(),
+            Focus::Ours => "focus ours".to_string(),
+            Focus::Keep => "focus transient".to_string(),
             Focus::Clear => "focus none".to_string(),
             Focus::Shell(h) => format!("focus shell surface on {h:#x}"),
             Focus::App(c) => format!("focus app ({})", window(&c)),
         };
-        let front = match self.fronts.get(index).copied().flatten() {
+        let front = match self.front(index) {
             Some(c) => format!("front ({})", window(&c)),
             None => "front none".to_string(),
         };
         format!("{focus}, {front}")
     }
 
-    /// For each of `monitors` (the ones read), whether a fullscreen app runs on it.
-    pub fn judge(&self, monitors: &[MonitorDesc]) -> Vec<bool> {
-        self.judge_by(monitors)
-            .iter()
-            .map(Option::is_some)
-            .collect()
+    /// The verdict for the monitor `index` (`m`): which window makes it fullscreen. `known`: the window last judged
+    /// fullscreen there ([`judge_by`]).
+    pub fn judge_one(
+        &self,
+        index: usize,
+        m: &MonitorDesc,
+        known: Option<isize>,
+    ) -> Option<(Candidate, Source)> {
+        let front = self.fronts.get(index).copied().flatten();
+        judge_by(self.focus, || front, m.rect, m.handle, known)
     }
 
-    /// [`Reading::judge`] with the window that made each monitor fullscreen.
-    pub fn judge_by(&self, monitors: &[MonitorDesc]) -> Vec<Option<(Candidate, Source)>> {
+    /// For each of `monitors` (the ones read), whether a fullscreen app runs on it. `known`: the window last judged
+    /// fullscreen on each, in the same order (missing ones: none).
+    pub fn judge(&self, monitors: &[MonitorDesc], known: &[Option<isize>]) -> Vec<bool> {
         monitors
             .iter()
-            .zip(&self.fronts)
-            .map(|(m, front)| judge_by(self.focus, || *front, m.rect, m.handle))
+            .enumerate()
+            .map(|(i, m)| {
+                self.judge_one(i, m, known.get(i).copied().flatten())
+                    .is_some()
+            })
             .collect()
     }
 
@@ -440,9 +435,13 @@ impl Reading {
     }
 }
 
-/// For each of `monitors`, whether a fullscreen app runs on it now (one [`Reading`]).
-pub fn evaluate(monitors: &[MonitorDesc], model: Option<&Model>) -> Vec<bool> {
-    Reading::read(monitors, model).judge(monitors)
+/// For each of `monitors`, whether a fullscreen app runs on it now (one [`Reading`]); `known`: [`Reading::judge`].
+pub fn evaluate(
+    monitors: &[MonitorDesc],
+    model: Option<&Model>,
+    known: &[Option<isize>],
+) -> Vec<bool> {
+    Reading::read(monitors, model).judge(monitors, known)
 }
 
 /// One `FullscreenWatcher` (a WinEvent hook thread, asleep while idle) for all monitors: it hears the foreground
