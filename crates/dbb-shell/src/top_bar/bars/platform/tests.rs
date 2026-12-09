@@ -20,3 +20,14 @@ fn the_launcher_flag_is_what_the_app_set() {
     set_launcher_start(false);
     assert!(!LAUNCHER_START.load(Ordering::Acquire));
 }
+
+#[test]
+fn a_start_click_whose_press_closed_the_panel_does_not_open_it_again() {
+    assert!(closed_by_the_press(true, true));
+    assert!(!closed_by_the_press(true, false), "the user's own click");
+    assert!(
+        !closed_by_the_press(false, true),
+        "no panel without the launcher: Windows' Start is the click's"
+    );
+    assert!(!closed_by_the_press(false, false));
+}

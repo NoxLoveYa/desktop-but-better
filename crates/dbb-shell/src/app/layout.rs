@@ -97,6 +97,8 @@ impl App {
         // The top bars' tray rows follow the same setting.
         self.top
             .set_animations(&mut self.top_bars, &self.settings, on);
+        // And the bars' slide and fade over a fullscreen app.
+        self.sync_bars_motion(on);
         self.sync_follow_after_slide();
     }
 

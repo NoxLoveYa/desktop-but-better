@@ -35,10 +35,12 @@ impl App {
         for (bar, top_bar) in bars {
             // A dock that slides to another monitor, hides or slides in or out of its place (`dock.space = autohide`) is
             // paused like under a fullscreen app (option B shows).
-            let hidden = self
+            // A bar that slides out over a fullscreen app (`bars_anim`) keeps its glass until it is gone.
+            let hidden = (self
                 .fullscreen
                 .get(&bar.device)
                 .is_some_and(FullscreenState::hidden)
+                && !self.bars_anim.holds(bar.hwnd()))
                 || self.dock_ui.is_paused(bar);
             let monitor = self
                 .monitors

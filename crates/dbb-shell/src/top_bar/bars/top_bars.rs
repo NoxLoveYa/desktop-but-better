@@ -3,6 +3,7 @@
 use dbb_config::Settings;
 use dbb_win::{
     desktop_layer,
+    frame_clock::Frame,
     wallpaper::{self, Sample},
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
@@ -220,7 +221,8 @@ impl TopBars {
         })
     }
 
-    /// One of [`owns_message`]'s messages (`lp`: the `LPARAM` of the frame message).
+    /// One of [`owns_message`]'s messages (`lp`: the `LPARAM` of the frame message). A frame of the clock comes back when
+    /// it is the latest posted: it is acknowledged here, once.
     pub fn on_message(
         &mut self,
         msg: u32,
@@ -228,9 +230,9 @@ impl TopBars {
         lp: isize,
         bars: &mut [BarWindow],
         settings: &Settings,
-    ) {
+    ) -> Option<Frame> {
         match msg {
-            WM_APP_TRAY_FRAME => self.on_tray_frame(wp, lp, bars, settings),
+            WM_APP_TRAY_FRAME => return self.on_tray_frame(wp, lp, bars, settings),
             WM_APP_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_CLOCK => self.on_clock(bars, settings),
             WM_TIMER if wp == TIMER_START => {
@@ -252,6 +254,7 @@ impl TopBars {
             }
             _ => {}
         }
+        None
     }
 
     // --- the wallpaper behind the bars --------------------------------------------------------------------------

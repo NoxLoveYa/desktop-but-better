@@ -51,6 +51,7 @@
 pub mod backdrop;
 mod control;
 mod dispatch;
+mod event;
 mod frame;
 mod handle;
 mod host;
@@ -64,6 +65,7 @@ pub mod screen;
 pub(crate) mod text;
 mod window;
 
+pub use event::Event;
 pub use keys::shift_down;
 
 use std::cell::{Cell, RefCell};
@@ -118,67 +120,6 @@ pub struct Context<'a> {
     pub host: &'a CompHost,
     /// The glass look in use (settings and system), as the bars have it.
     pub look: Look,
-}
-
-/// An input event for the content. Positions are screen pixels (virtual desktop).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Event {
-    MouseMove {
-        x: i32,
-        y: i32,
-    },
-    /// A button went down on the glass (a press outside the glass dismisses the popup before the content sees it).
-    /// `primary`: the left button; the right button is not. The middle button arrives here as a non-primary press too,
-    /// unless the content asks for [`Event::MiddleDown`] ([`Content::wants_middle`]).
-    MouseDown {
-        x: i32,
-        y: i32,
-        primary: bool,
-    },
-    MouseUp {
-        x: i32,
-        y: i32,
-        primary: bool,
-    },
-    /// The middle button went down / up on the glass. Only for a content with [`Content::wants_middle`]; the others hear
-    /// a non-primary `MouseDown` / `MouseUp`, as before.
-    MiddleDown {
-        x: i32,
-        y: i32,
-    },
-    MiddleUp {
-        x: i32,
-        y: i32,
-    },
-    /// The wheel turned with the pointer at (`x`, `y`): `delta` in wheel units (120 per notch, positive away from the
-    /// user).
-    Wheel {
-        x: i32,
-        y: i32,
-        delta: i32,
-    },
-    /// Alt went up. Only for a content with [`Content::wants_alt_keys`].
-    AltUp,
-    /// A key went down: the virtual-key code (`VK_*`).
-    Key(u32),
-    /// A key that was already down went down again (auto-repeat: bit 30 of `WM_KEYDOWN`'s `lParam`), for a content that
-    /// asks for text ([`Content::wants_text`]). Every other content hears the repeat as [`Event::Key`], as before, so
-    /// holding an arrow key still moves a menu; a text content gets the two apart (a held Enter must never act twice).
-    KeyRepeat(u32),
-    /// A character was typed (not control characters). A surrogate pair arrives as the one character it is.
-    Char(char),
-    /// One tick of the popup's frame clock, only while [`Content::animating`] is `true`: `now` is the compositor's time
-    /// (QPC, 100 ns) to evaluate the animation at. The host draws after it only when the monitor's frame limit says a
-    /// frame is due (the tick that ends the run always draws). `now == i64::MAX` means "finish now" (no clock could be
-    /// made, see [`Content::animating`]).
-    Frame {
-        now: i64,
-    },
-    /// The timer the content armed ran out.
-    Timer,
-    /// The mouse capture or the focus was lost while the popup keeps the foreground: a press or a drag in progress
-    /// will not get its button-up, so the content lets it go.
-    CaptureLost,
 }
 
 /// What the content wants done with the popup's one timer.
@@ -278,6 +219,20 @@ pub trait Content {
     /// message the pick posted, and the menu needs the foreground): the host does not give it back to the user's window,
     /// which would race the app's `SetForegroundWindow`. Asked when the content closed it. Nothing by default.
     fn gives_foreground(&self) -> bool {
+        false
+    }
+    /// A display, DPI or work-area change just reached the popup, and it is the content's own doing (the launcher's panel
+    /// moved its window to a monitor with another scale): the host keeps the popup open. Asked at every such change, which
+    /// otherwise closes it. `dpi`: the DPI the window changed to, `None` for any other change. An expected change is
+    /// used up by the answer. `false` by default.
+    fn expects_system_change(&mut self, dpi: Option<u32>) -> bool {
+        let _ = dpi;
+        false
+    }
+    /// A press of a button outside the glass, which closes the popup, goes on to the bars (the top bar and the dock) when
+    /// the pointer is over one: they hear the press as if the popup had never held the mouse, so one click both closes the
+    /// popup and does what it was aimed at. Asked when the press comes. `false` by default: the press only closes.
+    fn outside_press_reaches_bars(&self) -> bool {
         false
     }
     /// The popup is on screen: the timer it wants from the start (the calendar's midnight). No timer by default.
@@ -390,8 +345,9 @@ enum Raw {
     Dismiss,
     /// A bar was clicked, or something asked for another popup: the active popup is over; pinned ones stay.
     DismissActive,
-    /// A display, DPI or work-area change: an active popup is over, a pinned one is laid out again by the app.
-    System,
+    /// A display, DPI or work-area change: an active popup is over, a pinned one is laid out again by the app. `Some(dpi)`:
+    /// the window's DPI changed to this one (`WM_DPICHANGED`).
+    System(Option<u32>),
     /// The pointer left a pinned popup's input window (`TrackMouseEvent`).
     Leave,
     /// The system time or time zone changed.

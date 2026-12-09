@@ -23,6 +23,19 @@ impl Panel {
         if self.motion.closing() {
             return self.while_closing(event);
         }
+        // On its way to another monitor the panel hears the keyboard (nothing typed is lost) but not the mouse: its
+        // controls are not where they were.
+        if self.motion.in_transit()
+            && matches!(
+                event,
+                Event::MouseMove { .. }
+                    | Event::MouseDown { .. }
+                    | Event::MouseUp { .. }
+                    | Event::Wheel { .. }
+            )
+        {
+            return Reply::IDLE;
+        }
         if matches!(event, Event::Key(_) | Event::KeyRepeat(_) | Event::Char(_)) {
             crate::trace::launcher::input();
         }
@@ -236,8 +249,10 @@ impl Panel {
                 ..Reply::IDLE
             };
         }
+        // The close run of a move to another monitor is over: the window goes there and the open run starts.
+        let arrived = self.arrive_if_away();
         Reply {
-            redraw: moved || sliding,
+            redraw: moved || sliding || arrived,
             ..Reply::IDLE
         }
     }
@@ -267,6 +282,8 @@ impl Panel {
             link::take_data();
             return Reply::IDLE;
         }
+        // The app saw the cursor on another monitor: the panel follows it (its own reply: a move is no session call).
+        let followed = link::take_follow().map(|at| self.follow(at));
         let mut o = Outcome::default();
         if let Some(text) = link::take_paste() {
             let now = self.now();
@@ -277,7 +294,11 @@ impl Panel {
         if let Some(data) = link::take_data() {
             o = merge(o, self.apply_data(data));
         }
-        self.settle(o)
+        let mut reply = self.settle(o);
+        if let Some(moved) = followed {
+            reply.redraw |= moved.redraw;
+        }
+        reply
     }
 
     /// The session takes what differs from what it has.

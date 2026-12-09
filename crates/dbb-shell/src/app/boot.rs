@@ -113,19 +113,34 @@ impl App {
         self.watchers.restart(&self.monitors, &ours);
     }
 
-    /// Bars of a monitor with a fullscreen app are out of topmost; all others topmost.
+    /// Bars of a monitor with a fullscreen app are out of topmost; all others topmost. The bars of a summon come and go
+    /// with a motion (`bars_anim`): they are topmost while it runs.
     pub(super) fn apply_z_order(&mut self) {
+        let clock = if self.bars_anim.has_moves() {
+            self.top.frame_clock()
+        } else {
+            None
+        };
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             let hidden = self
                 .fullscreen
                 .get(&bar.device)
                 .is_some_and(FullscreenState::hidden);
-            bar.set_topmost(!hidden);
+            // A dock with its own reveal comes up with it, not with a slide of ours.
+            let slides_in = bar.kind() == Kind::TopBar || !self.dock_ui.autohides(bar);
+            self.bars_anim
+                .settle(bar, !hidden, slides_in, clock.as_ref());
             // An auto-hiding dock has no reveal trigger on a monitor with a fullscreen app.
             if bar.kind() == Kind::Dock {
                 self.dock_ui.set_fullscreen(bar, hidden);
             }
         }
+        let live = self
+            .top_bars
+            .iter()
+            .chain(self.docks.iter())
+            .map(BarWindow::hwnd);
+        self.bars_anim.end_pass(live);
         // A fullscreen app on a monitor sends its bars back to option B (refraction paused), and its end resumes it.
         self.sync_refraction();
         // Pinned popovers stay above windows like the bars, and go off the screen with a fullscreen app on their monitor.

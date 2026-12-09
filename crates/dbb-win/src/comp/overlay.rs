@@ -11,10 +11,14 @@
 //! by `LayerDevice::from_visual` and `LayerDevice::visual_surface` do that themselves, also on
 //! `resize` and `reconfigure`.
 
-use windows::Win32::{
-    Foundation::HWND,
-    Graphics::DirectComposition::{
-        DCompositionCreateDevice2, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+use windows::{
+    core::Interface,
+    Win32::{
+        Foundation::HWND,
+        Graphics::DirectComposition::{
+            DCompositionCreateDevice2, IDCompositionDevice, IDCompositionTarget,
+            IDCompositionVisual, IDCompositionVisual3,
+        },
     },
 };
 
@@ -26,6 +30,9 @@ pub struct OverlayTarget {
     device: IDCompositionDevice,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
+    /// The same visual through the interface that has an opacity (Windows 10); `None` where the system gives none:
+    /// [`OverlayTarget::set_presence`] then only moves.
+    opacity: Option<IDCompositionVisual3>,
 }
 
 impl OverlayTarget {
@@ -47,12 +54,35 @@ impl OverlayTarget {
                 .SetRoot(&visual)
                 .map_err(CompError::at("target.SetRoot"))?;
             device.Commit().map_err(CompError::at("Commit"))?;
+            let opacity = visual.cast::<IDCompositionVisual3>().ok();
+            if opacity.is_none() {
+                log::info!("overlay visual has no opacity interface: a bar's presence slides without fading");
+            }
             Ok(Self {
                 device,
                 _target: target,
                 visual,
+                opacity,
             })
         }
+    }
+
+    /// The window-level presence of the overlay: the whole visual (the swap chain with the text, the icons and, in
+    /// refraction, the glass) moves `dy` pixels down (negative: up) and takes `opacity` (0 to 1). Two property sets, no
+    /// redraw of the swap chain; the caller commits ([`OverlayTarget::commit`]). Without the opacity interface only the
+    /// move is made (logged once when the overlay is made).
+    pub fn set_presence(&self, dy: f32, opacity: f32) -> Result<(), CompError> {
+        // SAFETY: plain calls on the live visual.
+        unsafe {
+            self.visual
+                .SetOffsetY2(dy)
+                .map_err(CompError::at("visual.SetOffsetY"))?;
+            if let Some(v) = &self.opacity {
+                v.SetOpacity2(opacity.clamp(0.0, 1.0))
+                    .map_err(CompError::at("visual.SetOpacity"))?;
+            }
+        }
+        Ok(())
     }
 
     /// The visual that holds the swap chain.

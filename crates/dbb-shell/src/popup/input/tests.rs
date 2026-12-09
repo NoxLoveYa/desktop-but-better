@@ -234,3 +234,29 @@ fn every_other_popup_and_every_other_system_key_of_a_text_popup_is_unchanged() {
         "a plain F10 is a key as ever"
     );
 }
+
+#[test]
+fn a_press_is_passed_on_as_the_button_down_message_of_its_own_button() {
+    let down = |primary| Event::MouseDown {
+        x: 1,
+        y: 2,
+        primary,
+    };
+    assert_eq!(press_for_bar(down(true)), Some((WM_LBUTTONDOWN, 0x1)));
+    assert_eq!(press_for_bar(down(false)), Some((WM_RBUTTONDOWN, 0x2)));
+    assert_eq!(
+        press_for_bar(Event::MiddleDown { x: 1, y: 2 }),
+        Some((WM_MBUTTONDOWN, 0x10))
+    );
+    // Nothing else is a press: a release, a move or a key is not passed on.
+    assert_eq!(
+        press_for_bar(Event::MouseUp {
+            x: 1,
+            y: 2,
+            primary: true
+        }),
+        None
+    );
+    assert_eq!(press_for_bar(Event::MouseMove { x: 1, y: 2 }), None);
+    assert_eq!(press_for_bar(Event::Key(0x0D)), None);
+}

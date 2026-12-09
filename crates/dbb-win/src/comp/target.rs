@@ -18,7 +18,7 @@ use windows::{
         CompositionBrush, Compositor, ContainerVisual, Desktop::DesktopWindowTarget, Visual,
     },
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Vector2, Vector3};
 
 use super::error::CompError;
 use super::host::CompHost;
@@ -78,6 +78,20 @@ impl GlassTarget {
         self.root
             .SetSize(vec2(size))
             .map_err(CompError::at("root.SetSize"))
+    }
+
+    /// The window-level presence of the glass: the root container (and with it every sprite) moves `dy` pixels down
+    /// (negative: up) and takes `opacity` (0 to 1). Two property sets; the caller commits ([`GlassTarget::commit`]).
+    pub fn set_presence(&self, dy: f32, opacity: f32) -> Result<(), CompError> {
+        let root: Visual = self.root.cast().map_err(CompError::at("root as Visual"))?;
+        root.SetOffset(Vector3 {
+            X: 0.0,
+            Y: dy,
+            Z: 0.0,
+        })
+        .map_err(CompError::at("root.SetOffset"))?;
+        root.SetOpacity(opacity.clamp(0.0, 1.0))
+            .map_err(CompError::at("root.SetOpacity"))
     }
 
     /// Adds a glass sprite above the ones already there. It is empty (no area) until

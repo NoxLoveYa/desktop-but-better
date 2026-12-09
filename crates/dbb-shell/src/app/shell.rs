@@ -12,7 +12,7 @@ use crate::bar::render;
 use crate::bar::window::Kind;
 use crate::dock::dodge;
 use crate::dock::wm as dock_wm;
-use crate::fullscreen::{self, Step};
+use crate::fullscreen::{self, Move, Step};
 use crate::monitors;
 use crate::msgs::{self, *};
 use crate::settings_watch;
@@ -111,20 +111,41 @@ impl App {
         crate::apps::admin::fullscreen_changed(now.contains(&true));
         let (mut start_timer, mut hide) = (false, false);
         let at = Instant::now();
-        for ((m, now), by) in self.monitors.iter().zip(now).zip(by) {
+        let facts = self.summon_facts();
+        // The bars that come or go with a summon move (`bars_anim`); every other change is instant.
+        let mut moves = Vec::new();
+        for (m, by) in self.monitors.iter().zip(by) {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
-            // Start open on this monitor: its bars come back over the game at once, no restore delay.
-            match state.observe_start(now, reading.start() == Some(m.handle)) {
+            let reach = fullscreen::Reach::of(by.map(|(_, s)| s), reading.focus_kept());
+            let start_here = reading.start() == Some(m.handle);
+            let was_summoned = state.summoned();
+            // Start or our launcher open on this monitor, the cursor on it: its bars come back over the game at once, no
+            // restore delay (`fullscreen::summon`).
+            match state.observe_panel(facts.input(reach, m.rect, start_here)) {
                 Step::Hide => {
                     log::info!(
                         "fullscreen app on {}: bars drop out of topmost{}",
                         m.device,
                         fullscreen::describe_verdict(by)
                     );
+                    if was_summoned {
+                        moves.push((m.device.clone(), Move::Out));
+                    }
                     hide = true;
                 }
                 Step::Restore => {
-                    log::info!("Start opened on {}: bars topmost at once", m.device);
+                    log::info!(
+                        "{} opened on {}: bars topmost at once",
+                        if state.summoned() {
+                            "the launcher"
+                        } else {
+                            "Start"
+                        },
+                        m.device
+                    );
+                    if state.summoned() {
+                        moves.push((m.device.clone(), Move::In));
+                    }
                     hide = true;
                 }
                 Step::StartRestore => {
@@ -135,9 +156,12 @@ impl App {
                 _ => {}
             }
         }
+        self.note_bar_moves(moves);
         if start_timer {
             self.arm_restore_timer(at);
         }
+        // The mouse hook and the auto-hiding docks follow Start and the summon.
+        self.sync_summon(reading.start(), facts.cursor);
         hide
     }
 
@@ -185,20 +209,14 @@ impl App {
 
     /// Start opened or closed (the foreground window is or was its host): the hover labels of the docks hide and come back,
     /// and a dock menu that waited for Start to close opens (`dock::start_gate`). The auto-hiding dock on Start's monitor
-    /// slides in while Start is open and goes back to its own rule when it closes (`dock::autohide`). `start`: the monitor
-    /// Start is on, from the reading of this foreground event.
+    /// slides in while Start is open and goes back to its own rule when it closes (`dock::autohide`, `sync_summon`).
+    /// `start`: the monitor Start is on, from the reading of this foreground event.
     fn sync_start_open(&mut self, start: Option<isize>) {
         let open = start.is_some();
         crate::dock::menus::on_foreground(open);
         if crate::dock::start_gate::set_start_open(open) != open {
             self.dock_ui.start_changed(&mut self.docks, !open, open);
         }
-        let device = start
-            .and_then(|h| self.monitors.iter().find(|m| m.handle == h))
-            .map(|m| m.device.as_str());
-        self.dock_ui.start_on(&mut self.docks, device);
-        // The reveal began a slide: the refraction source of that dock pauses for it.
-        self.sync_follow_after_slide();
     }
 
     /// The second read of [`App::on_foreground`].

@@ -6,30 +6,34 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use dbb_win::backdrop::windows_set::class_name;
 use dbb_win::comp::REQUIRED_EX_STYLE;
 use windows::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{
+            GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+        },
         Graphics::{
             Dwm::{
                 DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
                 DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
             },
-            Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn},
+            Gdi::{CreateRectRgn, DeleteObject, ScreenToClient, SetWindowRgn},
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW,
-                SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_BOTTOM, HWND_TOPMOST,
-                IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE,
-                WM_CAPTURECHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-                WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-                WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, PostMessageW,
+                RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+                WindowFromPoint, HWND_BOTTOM, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_ERASEBKGND,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -81,6 +85,55 @@ pub fn take_move() -> Option<(u32, isize)> {
     MOVE_PENDING.store(false, Ordering::Release);
     let packed = LAST_MOVE.load(Ordering::Acquire);
     (packed != 0).then_some(((packed >> 32) as u32, packed as u32 as i32 as isize))
+}
+
+/// A key flag no mouse message carries (`MK_*` stop at `0x40`): set on a press that a popup passed on to a bar
+/// ([`press_to_bar`]). It travels in the forwarded `lParam` ([`with_keys`]) and lets the app tell that press from the
+/// user's own ([`through_change`]).
+const MK_THROUGH: usize = 0x8000;
+
+/// What a forwarded mouse message does to "the press of this click was passed on by a popup": `Some(true)` for a press
+/// that was, `Some(false)` for any other press (the click it belonged to is over), `None` for every other message.
+pub fn through_change(msg: u32, lparam: isize) -> Option<bool> {
+    matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN)
+        .then(|| ((lparam as u64) >> 32) & MK_THROUGH as u64 != 0)
+}
+
+/// Is `msg` the release of a button?
+pub fn is_release(msg: u32) -> bool {
+    matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP)
+}
+
+/// Is `class` the class of a bar's input window?
+fn is_bar_input(class: &str) -> bool {
+    class == "DesktopButBetter.Input"
+}
+
+/// The press `msg` (a button-down message, `mk` the button's `MK_*` flag) at the screen point `(x, y)`, posted to the input
+/// window of a top bar or a dock there, as if the user had pressed it with nothing holding the mouse. `false`: nothing of
+/// the bars is there, or the post was refused. The release that follows reaches the bar by itself, so the two make one
+/// click.
+pub fn press_to_bar(x: i32, y: i32, msg: u32, mk: usize) -> bool {
+    let at = POINT { x, y };
+    // SAFETY: plain calls with values and a live local; a window that is gone fails them.
+    unsafe {
+        let hwnd = WindowFromPoint(at);
+        if hwnd.0.is_null() || !is_bar_input(&class_name(hwnd.0 as isize)) {
+            return false;
+        }
+        let mut client = at;
+        if !ScreenToClient(hwnd, &mut client).as_bool() {
+            return false;
+        }
+        let lparam = (u32::from(client.y as u16) << 16) | u32::from(client.x as u16);
+        PostMessageW(
+            Some(hwnd),
+            msg,
+            WPARAM(mk | MK_THROUGH),
+            LPARAM(lparam as isize),
+        )
+        .is_ok()
+    }
 }
 
 fn post_input(wparam: usize, lparam: isize) {

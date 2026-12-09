@@ -6,6 +6,6 @@ mod limit;
 mod magnify;
 
 pub use animator::{Anim, AnimId, Animator, ClockControl};
-pub use curves::{ease_out, Curve, PRESS_DURATION, REORDER_DURATION};
+pub use curves::{ease_out, Curve, PRESS_DURATION, REORDER_DURATION, SLIDE_DURATION};
 pub use limit::FrameLimit;
 pub use magnify::{Magnify, MAX_MAGNIFICATION, MIN_MAGNIFICATION};

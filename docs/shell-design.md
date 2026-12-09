@@ -451,6 +451,82 @@ The monitor of the game stays fullscreen (no top bar over it), the auto-hiding d
 hover labels are not held back, and a click on the top bar's Windows glyph opens Start instead of reading it as a toggle.
 The cloak event is one of the foreground hooks' triggers, so the state is read again when Start closes.
 
+**The launcher over a fullscreen app (owner, 2026-12-09: "Win summons the top bar, the dock and the launcher on the monitor
+that has the mouse").** Our own launcher panel is treated like Start, but it follows the mouse. The rule is
+`FullscreenState::observe_panel` (`fullscreen/summon.rs`, pure: `Input { reach, panel, here, away, start_here }`); the app
+reads the panel (`launcher::summon`), the cursor and the last click once per judging (`App::summon_facts`).
+
+- **Which monitor.** The panel opens on the monitor with the cursor (`panel::open`, `start::point`; the Win key, Win+Space,
+  Ctrl+Esc and the logo all arrive there). A monitor with no fullscreen app only gets the panel, as before.
+- **While the panel is open**, the bars of the monitor with the cursor are topmost at once (`Step::Restore`, no 500 ms wait),
+  and an auto-hiding dock there is revealed (`DockUi::start_on`, the call Start uses); the bars of every other monitor with a
+  fullscreen app stay down. When the cursor crosses to another monitor, the panel follows it
+  (`start-launcher.md` 8.1) and so do the bars: the monitor it left drops out of topmost (`Step::Hide`), the one it entered comes
+  up. A game on a monitor the cursor never enters keeps its bars hidden.
+- **When the panel closes** with a click on one of our windows (the dismissing click landed on a bar: `Ports::press_on_ours`;
+  that click is also passed on to the bar, which acts on it at once: `start-launcher.md` 8.1) or with a pick that hands the
+  foreground to an app (`gives_foreground`: also when the close arrives as a dismissal, the app having taken the focus during
+  the close run), the bars **stay** (`Summon::Bars`). Windows then hands
+  the foreground back to the game, and that is not the end of the summon (the trap: hiding there would leave the bars gone
+  under the user's second click, and a menu of a bar that closes the same way would hide them under a pick). Any other close
+  (Esc, a click anywhere else, the focus going away) ends the summon at once: the game is in front again, the bars drop
+  (`observe(true)`, at once).
+- **While the bars stay** (panel closed) they end when: the cursor leaves the monitor; a click lands on a window that is not
+  ours (a click into the game); the game becomes the foreground window again after another window had it (Alt+Tab: a
+  reading with the game behind another app, then the game in front); or no fullscreen app is the front window of the monitor
+  any more (the app a pick started is: the plain rule goes on from there). The foreground the panel's close gives back, and the
+  one a bar's menu gives back, are neither. An Alt+Tab from the game to itself cannot be told from them; the mouse rule ends
+  it. A click on a menu item of a bar that closed the menu before the app read the click counts as a click into the game.
+- **One mouse hook for all of it** (`fullscreen/mouse.rs`, `WH_MOUSE_LL` on a thread of its own, so a busy UI thread never
+  makes Windows drop it): installed while the panel is open or a summon is active (`mouse::wanted`), removed when neither is.
+  Its procedure compares the cursor with the monitor rectangle it was aimed at and posts one `WM_APP_FOREGROUND` when the
+  cursor leaves it (once; the UI aims it at the monitor the cursor reached, or, when the cursor is on a monitor the app's
+  list does not hold, at the monitor the system puts it on: never at another one, which would wake the UI at every move; a
+  cursor that cannot be read leaves the aim as it is and summons no monitor), and records where a button went down and
+  posts the same message. It never blocks, moves the cursor or sends input, and passes every event on. If the hook cannot be
+  installed, a close never keeps the bars (nothing could end them). The thread runs at time-critical priority: Windows removes
+  a low-level hook that misses its `LowLevelHooksTimeout` without any call or message that says so, so a removed hook cannot be
+  detected cheaply (no polling is added); the priority is the defence. Starting it waits at most 100 ms for the hook; the
+  thread and the UI settle a wait that runs out through one state (`PENDING` / `RUNNING` / `ABANDONED`), so a hook is never
+  left installed with nobody to end it. The summon follows the cursor monitor read once per judging (`App::sync_summon` is
+  given the cursor of the judging); the panel is told about a monitor only when it changes.
+- **The bars' motion** (owner, 2026-12-09: "animate in and out instead of popping"; `fullscreen/presence.rs` is the pure
+  rule, `app/bars_anim.rs` the app's side; unit-tested, not yet seen on the desktop). Only what a summon does is animated; a
+  game that starts, Start over a game and the 500 ms restore stay instant, as before.
+  - **In** (`Step::Restore` of a summon): the bar goes topmost **out of sight** (value 0) and runs to 1. The top bar slides
+    down from just above its monitor's top edge, the dock up from just below the bottom edge, both with opacity 0 to 1 on
+    the glass and on the overlay (text, icons). An auto-hiding dock keeps its own reveal (`DockUi::autohides`, `start_on`).
+    Timing and easing are the dock's reveal: `Anim::slide`, 200 ms, ease-out, scaled by `motion.speed`.
+  - **Out** (`Step::Hide` of a summon: the cursor left, a click into the game, another monitor): the reverse run plays first
+    **while the bar is still topmost** and the topmost drops when it ends (`Outcome::Arrived(Move::Out)`), also when the game
+    already has the foreground. An auto-hiding dock goes out with the same run (its own hide would drop it at once).
+  - **Turned round**: an `In` during an `Out` (or the other way) starts a run from the value the bar has, with no jump; its
+    length is the share of the way left, at least a fifth of 200 ms.
+  - **Instant**: motion off (`motion.animations`, Windows' animation setting, no frame clock), a bar that was not on top, a
+    fullscreen app that is not a summon's doing, the summon-in of a dock with its own reveal.
+  - **Opacity and shift, one mechanism.** The window never moves and nothing is drawn again: `GlassWindow::set_presence`
+    sets an offset and an opacity on the **root of each of the two trees**: the glass sprites' root container (Windows.UI
+    .Composition: `Visual::SetOffset`, `SetOpacity`, `dbb_win::comp::GlassTarget::set_presence`) and the overlay's root visual
+    (DirectComposition: `SetOffsetY2` and `IDCompositionVisual3::SetOpacity2`, `OverlayTarget::set_presence`; the visual is
+    asked for that interface once, and without it the overlay only slides). In refraction the glass is drawn in the overlay,
+    so one opacity covers both modes. The window clips what leaves it, so a top bar shifted up by its height is gone and a
+    dock shifted down by its height is under its monitor's edge, with no clip of ours and no `SetWindowPos` (no app-bar
+    notification, the input window stays). Cost per frame: four property sets and two commits, no GPU frame. Not chosen:
+    moving the windows (what the dock's reveal does; it needs the clip and the input region at every step), and a fade in the
+    scene (it would draw every frame on the GPU).
+  - **Frames.** The top bars' clock (`TopBars::frame_clock`, `WM_APP_TRAY_FRAME`) is shared: each bar's `Presence` has an
+    `Animator` that holds it exactly while its run is on, `on_bars_frame` runs after the top bars' own handler for the same
+    message, and `motion.fps_ratio` (`FrameLimit`, per monitor) decides which ticks draw; the tick that ends a run always
+    draws. At rest nothing holds the clock: no timer, no thread wake.
+  - **Where it hooks.** `judge_fullscreen_with` notes a move when `observe_panel` returns `Hide` for a monitor that was
+    summoned, or `Restore` for one that is; `apply_z_order` settles each bar with it (`BarsAnim::settle`: value, then
+    topmost). While a bar goes out, `sync_refraction` does not pause its refraction. A bar that is out is at value 1 behind
+    the game again (reset after the drop), so a plain restore needs nothing.
+  - **Hand check** (nothing here was run on the desktop): the in and out of both bars over a game on the primary and on a
+    second monitor, in glass and in refraction mode; that the opacity interface exists on the target Windows (the log is
+    silent, an overlay without it slides without a fade); no flash at the start of an in; the dock (not auto-hiding) with
+    hover and magnification mid-run; a turn-round with the cursor going in and out; `motion` off.
+
 ---
 
 ## 5. Rendering

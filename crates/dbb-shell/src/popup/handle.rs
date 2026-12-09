@@ -4,13 +4,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_CANCEL, TME_LEAVE, TRACKMOUSEEVENT,
 };
 
-use super::{dispatch::hwnd, pin::Lost, CloseReason, Event, Host, Outcome, Raw, Reply, FAR, QUEUE};
+use super::{
+    dispatch::hwnd, input::press_for_bar, pin::Lost, CloseReason, Event, Host, Outcome, Raw, Reply,
+    FAR, QUEUE,
+};
 use crate::glass_window::Look;
 
 impl Host {
     /// What the popup asks the list for: `Close` when it is over, `Pin` or `Unpin` when the user asked to move it.
     /// `user_window`: for a press on a pinned popup, the window the user had (see `Hosts::user_window`), else 0.
     pub(super) fn handle(&mut self, raw: Raw, user_window: isize) -> Outcome {
+        // The press as the window got it: a press passed on to a bar keeps its own button.
+        let original = raw;
         // Everything below sees the middle button as the content asked for it (`Content::wants_middle`).
         let raw = match raw {
             Raw::Event(event) if !self.content.wants_middle() => Raw::Event(event.without_middle()),
@@ -19,7 +24,7 @@ impl Host {
         if let Some(outcome) = self.closing(raw) {
             return outcome;
         }
-        let reply = match self.reply_to(raw, user_window) {
+        let reply = match self.reply_to(raw, original, user_window) {
             Ok(reply) => reply,
             Err(outcome) => return outcome,
         };
@@ -44,7 +49,7 @@ impl Host {
 
     /// The messages that end the popup (or are ignored by a pinned one) without the content hearing of them. `None`:
     /// not one of them.
-    fn closing(&self, raw: Raw) -> Option<Outcome> {
+    fn closing(&mut self, raw: Raw) -> Option<Outcome> {
         match raw {
             Raw::Dismiss => Some(Outcome::Close(CloseReason::Dismissed)),
             // The app's key goes to the active popup only.
@@ -54,18 +59,21 @@ impl Host {
             } else {
                 Outcome::Close(CloseReason::Dismissed)
             }),
-            Raw::System => Some(if self.mode.system_change_closes() {
-                Outcome::Close(CloseReason::Dismissed)
-            } else {
-                Outcome::Stay
-            }),
+            Raw::System(dpi) => Some(
+                if self.mode.system_change_closes() && !self.content.expects_system_change(dpi) {
+                    Outcome::Close(CloseReason::Dismissed)
+                } else {
+                    Outcome::Stay
+                },
+            ),
             _ => None,
         }
     }
 
     /// The reply of the content to `raw`, or (`Err`) the answer of the host when the content hears nothing: the
-    /// messages for the windows and the refraction sources never reach it.
-    fn reply_to(&mut self, raw: Raw, user_window: isize) -> Result<Reply, Outcome> {
+    /// messages for the windows and the refraction sources never reach it. `original`: `raw` before the middle button was
+    /// turned into another one for the content.
+    fn reply_to(&mut self, raw: Raw, original: Raw, user_window: isize) -> Result<Reply, Outcome> {
         match raw {
             Raw::Lost => self.lost(),
             Raw::Leave => {
@@ -79,6 +87,9 @@ impl Host {
                         .button_position()
                         .is_some_and(|(x, y)| !self.over_glass(x, y)) =>
             {
+                if let Raw::Event(first) = original {
+                    self.pass_press_on(first);
+                }
                 Err(Outcome::Close(CloseReason::Dismissed))
             }
             Raw::ToActive(event) => Ok(self.content.event(event)),
@@ -134,7 +145,19 @@ impl Host {
                 Err(Outcome::Stay)
             }
             // Answered by `closing` before.
-            Raw::Dismiss | Raw::DismissActive | Raw::System => Err(Outcome::Stay),
+            Raw::Dismiss | Raw::DismissActive | Raw::System(_) => Err(Outcome::Stay),
+        }
+    }
+
+    /// A press outside the glass that closes the popup: when the content asks for it (`Content::outside_press_reaches_bars`)
+    /// and a bar is under the pointer, the bar gets the press too. The mouse is still captured here, which is why the bar
+    /// would never hear it; the release that follows the close reaches the bar by itself.
+    fn pass_press_on(&self, press: Event) {
+        if !self.content.outside_press_reaches_bars() {
+            return;
+        }
+        if let (Some((x, y)), Some((msg, mk))) = (press.button_position(), press_for_bar(press)) {
+            crate::glass_window::press_to_bar(x, y, msg, mk);
         }
     }
 

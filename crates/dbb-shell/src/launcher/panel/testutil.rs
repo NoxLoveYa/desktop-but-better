@@ -13,6 +13,7 @@ use dbb_launcher::intent::{Intent, Power, Target};
 use dbb_launcher::layout::RectI;
 use dbb_launcher::session::Session;
 use dbb_launcher::usage::Usage;
+use dbb_win::backdrop::Rect;
 use dbb_win::text::TextStyle;
 
 use super::content::{Panel, Parts};
@@ -27,6 +28,24 @@ use crate::menu::style::{palette, Hc};
 
 pub(super) const WORK: RectI = RectI::new(0, 0, 1920, 1080);
 pub(super) const DPI: u32 = 96;
+/// A second monitor to the right of the first, at 150 % scale.
+pub(super) const WORK_B: RectI = RectI::new(1920, 0, 4480, 1400);
+pub(super) const DPI_B: u32 = 144;
+
+/// The two test monitors: the work area and DPI at a screen point.
+fn work_area_at(x: i32, _: i32) -> Option<(Rect, u32)> {
+    let (work, dpi) = if x < WORK.right {
+        (WORK, DPI)
+    } else {
+        (WORK_B, DPI_B)
+    };
+    Some((super::geo::rect_of(work), dpi))
+}
+
+/// The handle of the monitor at a point: 1 for the first monitor, 2 for the second.
+fn monitor_at(x: i32, _: i32) -> Option<isize> {
+    Some(if x < WORK.right { 1 } else { 2 })
+}
 
 /// What the fake ports were asked, per test thread.
 #[derive(Default)]
@@ -39,6 +58,8 @@ pub(super) struct Calls {
     pub allowed: usize,
     pub ctrl: bool,
     pub shift: bool,
+    /// A button is down over one of our windows.
+    pub press_on_ours: bool,
 }
 
 thread_local! {
@@ -73,6 +94,9 @@ pub(super) fn ports(clock: &Rc<Cell<u64>>, blink: Option<u32>) -> Ports {
         text_width: |s, _| s.chars().count() as i32 * 10,
         client_animations: || true,
         paste: |_| calls(|c| c.paste += 1),
+        press_on_ours: || calls(|c| c.press_on_ours),
+        work_area_at,
+        monitor_at,
     }
 }
 

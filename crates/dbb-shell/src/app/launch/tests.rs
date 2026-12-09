@@ -157,3 +157,18 @@ fn windows_start_is_asked_for_unless_the_ui_is_quitting() {
     assert_eq!(plan_request(&start, false, false), Reaction::WindowsStart);
     assert_eq!(plan_request(&start, true, true), Reaction::Ignore);
 }
+
+#[test]
+fn the_panel_that_followed_the_cursor_is_on_the_monitor_it_went_to() {
+    let monitors = [monitor(0, 1920), monitor(1920, 3840)];
+    let (a, b) = (Some(monitors[0].rect), Some(monitors[1].rect));
+    // Opened on the first, moved to the second: the footer's Windows Start and a refused restart go there.
+    assert_eq!(monitor_after_move(&monitors, a, Some((2880, 540))), b);
+    // And back.
+    assert_eq!(monitor_after_move(&monitors, b, Some((960, 540))), a);
+    // It did not move: where it opened.
+    assert_eq!(monitor_after_move(&monitors, a, None), a);
+    assert_eq!(monitor_after_move(&monitors, None, None), None);
+    // A move to a point no listed monitor holds (the list is stale) leaves it where it was.
+    assert_eq!(monitor_after_move(&monitors, a, Some((9000, 0))), a);
+}

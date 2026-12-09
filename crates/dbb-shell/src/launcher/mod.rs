@@ -17,6 +17,7 @@ mod pins;
 pub(crate) mod power;
 mod receive;
 mod sources;
+pub(crate) mod summon;
 mod updates;
 
 #[cfg(test)]
@@ -506,6 +507,12 @@ impl Launcher {
 
     pub(crate) fn is_open(&self) -> bool {
         panel::is_open()
+    }
+
+    /// The cursor is at `at` (screen pixels): an open panel that is on another monitor follows it, with its close and
+    /// open motions, keeping its session. Cheap when the cursor is on the panel's monitor.
+    pub(crate) fn follow_cursor(&self, at: (i32, i32)) {
+        panel::follow_cursor(at);
     }
 
     /// The app's turn after `WM_APP_LAUNCHER_DATA`, once [`Launcher::on_data`] ran: runs what the panel left for the

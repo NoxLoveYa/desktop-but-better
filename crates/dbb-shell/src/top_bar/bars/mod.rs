@@ -35,7 +35,7 @@ mod volume_slider;
 
 pub use platform::{
     close_start, open_power_menu, open_start, open_windows_start, set_launcher_start,
-    start_is_front, start_monitor,
+    set_press_through, start_is_front, start_monitor,
 };
 
 use std::collections::HashMap;
@@ -61,7 +61,8 @@ use crate::apps::{AppId, Hwnd};
 use crate::bar::Rect;
 use crate::tray::IconView;
 use crate::volume;
-use tray_anim::{BarMotion, TrayClock};
+use tray_anim::BarMotion;
+pub(crate) use tray_anim::TrayClock;
 
 /// The time or the locale changed (`WM_TIMECHANGE`, `WM_SETTINGCHANGE` "intl"): the app posts it. Well above the
 /// `msgs` block (1 to 0x16) and the dock's block (`dock::wm`, 0x40 to 0x49). All ids are in `msgs::APP_MESSAGES`.

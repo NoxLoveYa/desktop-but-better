@@ -296,7 +296,11 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
         m if top_bar::owns_message(m, wp.0) => {
             let (wp, lp) = (wp.0, lp.0);
             with_app(tag, move |a| {
-                a.top.on_message(m, wp, lp, &mut a.top_bars, &a.settings)
+                // The same clock runs the bars' slide and fade over a fullscreen app: the top bars acknowledged the
+                // frame, and it is not acknowledged again.
+                if let Some(frame) = a.top.on_message(m, wp, lp, &mut a.top_bars, &a.settings) {
+                    a.on_bars_frame(frame);
+                }
             })
         }
         // Mouse input of the input windows, forwarded by `glass_window::input_proc` (W7b routes the top bars').

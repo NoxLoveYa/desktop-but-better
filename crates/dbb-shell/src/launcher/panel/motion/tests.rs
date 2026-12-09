@@ -93,3 +93,27 @@ fn closing_again_while_closing_keeps_the_run() {
     assert!(m.close());
     assert_eq!(m.pose(), before, "a second close does not restart the run");
 }
+
+#[test]
+fn a_close_while_leaving_goes_on_from_where_the_run_is() {
+    let mut m = Motion::new(true);
+    m.tick(i64::MAX);
+    assert!(m.leave());
+    m.tick(500 * MS);
+    m.tick(545 * MS);
+    let half = m.pose();
+    assert!((half.fade - 0.5).abs() < 0.01, "{half:?}");
+    // The close takes over: no jump back to full, and the rest of the 90 ms is left.
+    assert!(m.close());
+    assert_eq!(m.pose(), half);
+    m.tick(600 * MS);
+    m.tick(644 * MS);
+    assert!(!m.gone(), "44 ms of the other 45");
+    m.tick(645 * MS);
+    assert!(m.gone());
+    // A close from a rest or an open run still starts from the top.
+    let mut m = Motion::new(true);
+    m.tick(i64::MAX);
+    assert!(m.close());
+    assert_eq!(m.pose(), Pose::REST);
+}

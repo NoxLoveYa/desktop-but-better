@@ -48,6 +48,7 @@ mod gpu;
 pub mod look;
 mod native;
 mod popup;
+mod presence;
 pub mod refraction;
 mod stop_threads;
 
@@ -68,7 +69,10 @@ pub use gpu::{
     WARM_FATAL_MS, WARM_SLOW_MS,
 };
 pub use look::{Look, Paint};
-pub use native::{default_proc, set_input_message, take_move, unpack_input, with_keys, Spec};
+pub use native::{
+    default_proc, is_release, press_to_bar, set_input_message, take_move, through_change,
+    unpack_input, with_keys, Spec,
+};
 pub use popup::PopupSpec;
 pub use refraction::rearm_removal_log;
 pub use stop_threads::{join_all as join_source_stops, EXIT_WAIT as SOURCE_STOP_WAIT};
@@ -109,6 +113,8 @@ pub struct GlassWindow {
     /// `show` was called; the windows appear once the GPU side had its chance to draw (see `show_when_ready`).
     show_wanted: bool,
     topmost: bool,
+    /// The window-level presence in use (`set_presence`): the shift down in pixels and the opacity.
+    presence: (f32, f32),
     presents: u64,
     rebuilds: u64,
     last_error: Option<String>,
@@ -150,6 +156,7 @@ impl GlassWindow {
             shown: false,
             show_wanted: false,
             topmost: true,
+            presence: (0.0, 1.0),
             presents: 0,
             rebuilds: 0,
             last_error: None,

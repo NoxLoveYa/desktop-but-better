@@ -78,7 +78,12 @@ pub(super) struct Panel {
     pub(super) pressed: Option<Press>,
     /// Wheel units not yet a whole notch.
     pub(super) wheel: i32,
-    first_paint: bool,
+    pub(super) first_paint: bool,
+    /// The work area and scale of the monitor the panel is moving to (`follow`).
+    pub(super) dest: Option<(RectI, u32)>,
+    /// The DPI the panel's window is about to change to by a move to another monitor (`follow`): the one
+    /// `WM_DPICHANGED` that says so is the move's own and does not close the panel.
+    pub(super) expected_dpi: Option<u32>,
     /// A pick left the foreground to what it opened.
     pub(super) gives_fg: bool,
     /// The clock the session last got: its timer counts from it.
@@ -125,6 +130,8 @@ impl Panel {
             pressed: None,
             wheel: 0,
             first_paint: true,
+            dest: None,
+            expected_dpi: None,
             gives_fg: false,
             last_clock: 0,
             ports: p.ports,
@@ -198,7 +205,8 @@ impl Panel {
         let places = self
             .drag
             .places(self.session.view().tiles.len(), &|i| self.geo.tile_rect(i));
-        let caret = (self.caret_on && !self.motion.closing()).then(|| self.caret_rect());
+        let caret = (self.caret_on && !self.motion.closing() && !self.motion.in_transit())
+            .then(|| self.caret_rect());
         let cx = Cx {
             view: self.session.view(),
             geo: &self.geo,
@@ -298,6 +306,15 @@ impl Content for Panel {
         self.gives_fg
     }
 
+    fn expects_system_change(&mut self, dpi: Option<u32>) -> bool {
+        self.take_expected_dpi(dpi)
+    }
+
+    /// A click outside the panel on the top bar or the dock closes the panel and is that bar's click too.
+    fn outside_press_reaches_bars(&self) -> bool {
+        true
+    }
+
     fn opened(&mut self) -> TimerRequest {
         let now = self.now();
         let first = self.blink_ms.map(|ms| now + u64::from(ms));
@@ -320,9 +337,18 @@ impl Content for Panel {
         }
     }
 
-    fn closed(&mut self, _reason: CloseReason) {
+    fn closed(&mut self, reason: CloseReason) {
+        // A change the last move expected and that never came must not swallow a real one later.
+        self.expected_dpi = None;
         (self.ports.panel_open)(false);
         crate::trace::launcher::end();
+        // Told to the fullscreen rule: whether the bars of a monitor with a game stay (`launcher::summon`).
+        let keep = crate::launcher::summon::keeps_bars(
+            reason,
+            self.gives_fg,
+            (self.ports.press_on_ours)(),
+        );
+        crate::launcher::summon::closed(keep);
         // Also drops the data and the paste the link held for this open: no catalog stays held while it is closed.
         link::set_open(false);
         link::push(Work::Closed);

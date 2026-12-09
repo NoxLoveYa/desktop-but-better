@@ -237,7 +237,7 @@ impl GlassWindow {
     }
 
     /// Logs `message` unless it is the one logged last.
-    fn report(&mut self, message: String) {
+    pub(super) fn report(&mut self, message: String) {
         if self.last_error.as_deref() != Some(message.as_str()) {
             log::warn!("{message}");
             self.last_error = Some(message);

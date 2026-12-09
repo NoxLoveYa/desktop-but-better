@@ -333,6 +333,7 @@ fn new_app(
     App {
         launcher: crate::launcher::Launcher::new(&settings, hwnd.0 as isize),
         launcher_monitor: None,
+        follow_sent: None,
         quitting: false,
         hwnd,
         host,
@@ -349,6 +350,7 @@ fn new_app(
         apps: None,
         dock_ui,
         fullscreen: HashMap::new(),
+        bars_anim: Default::default(),
         watchers: Watchers::default(),
         follow: Follow::new(dev.sim_cursor),
         exit_code: 0,

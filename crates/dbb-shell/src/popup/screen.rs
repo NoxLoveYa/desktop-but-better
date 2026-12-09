@@ -55,6 +55,36 @@ pub fn work_area_at(x: i32, y: i32) -> Option<(Rect, u32)> {
     }
 }
 
+/// The monitor nearest to `(x, y)`, as the integer a `MonitorDesc::handle` is. `None` when Windows knows none.
+pub fn monitor_at(x: i32, y: i32) -> Option<isize> {
+    // SAFETY: a plain call with values; the system owns the handle.
+    let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+    (!monitor.is_invalid()).then_some(monitor.0 as isize)
+}
+
+/// The whole rectangle (not the work area) of the monitor nearest to `(x, y)`. `None` when Windows does not know the
+/// monitor.
+pub fn monitor_rect_at(x: i32, y: i32) -> Option<Rect> {
+    // SAFETY: plain calls with values and a live local; the system owns the handle.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let r = info.rcMonitor;
+        Some(Rect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        })
+    }
+}
+
 /// The device name (`\\.\DISPLAY1`, as `monitors` lists it) of the monitor that contains `(x, y)`. `None` when no monitor
 /// does (the one it was on was removed).
 pub fn device_at(x: i32, y: i32) -> Option<String> {

@@ -12,6 +12,7 @@
 //! procedure again, and the message then waits and runs when the handler returns, in order. It is never dropped.
 
 mod admin;
+mod bars_anim;
 mod boot;
 mod cursor;
 mod launch;
@@ -21,6 +22,7 @@ mod popovers;
 mod proc;
 mod run;
 mod shell;
+mod summon;
 mod switch;
 
 pub use run::run;
@@ -170,6 +172,8 @@ struct App {
     /// The docks' content: items and icons (shared), and per dock the animations and input.
     dock_ui: DockUi,
     fullscreen: HashMap<String, FullscreenState>,
+    /// The bars' motion when a summon brings them over a fullscreen app or ends (`bars_anim`).
+    bars_anim: bars_anim::BarsAnim,
     watchers: Watchers,
     /// The dock follows the cursor to another monitor (W13).
     follow: Follow,
@@ -198,8 +202,11 @@ struct App {
     switch: switch::SwitchState,
     /// The Start launcher's data, workers and panel (`launch` is the wiring).
     launcher: crate::launcher::Launcher,
-    /// The monitor the panel opened on, for the footer's "Windows Start" (`AppRequest::WindowsStart`).
+    /// The monitor the panel is on (where it opened, then where it followed the cursor), for the footer's "Windows Start"
+    /// (`AppRequest::WindowsStart`) and a refused restart that opens it again.
     launcher_monitor: Option<crate::bar::Rect>,
+    /// The monitor the open panel was last told the cursor is on (`summon`): it is told again only when that changes.
+    follow_sent: Option<crate::bar::Rect>,
     /// `quit` ran: the UI is ending, so a launcher message still in the queue opens nothing (`launch`).
     quitting: bool,
 }
