@@ -81,6 +81,26 @@ fn win_space_toggles_like_a_win_tap_with_the_panel_open() {
 }
 
 #[test]
+fn win_space_opens_when_a_key_held_from_before_win_goes_up_in_the_hold() {
+    // W is held before Win; its up comes before or after the Space down, the Space is still Win+Space.
+    for up_before_space in [false, true] {
+        let mut m = Machine::new();
+        m.key(dn(A, 0), IDLE);
+        m.key(dn(VK_LWIN, 10), IDLE);
+        if up_before_space {
+            assert_eq!(m.key(with_wins(up(A, 20), 1), IDLE), Verdict::PASS);
+        }
+        assert_eq!(m.key(space_dn(30), IDLE), swallowed(), "{up_before_space}");
+        if !up_before_space {
+            assert_eq!(m.key(with_wins(up(A, 40), 1), IDLE), Verdict::PASS);
+        }
+        let v = m.key(up(VK_LWIN, 80), IDLE);
+        assert_eq!(v.post, open_cmd(1, Trigger::WinKey), "{up_before_space}");
+        assert_eq!(v.tap, Tap::Up);
+    }
+}
+
+#[test]
 fn win_space_with_ctrl_shift_or_alt_passes_to_windows() {
     let ctrl = KeyIn {
         ctrl: true,

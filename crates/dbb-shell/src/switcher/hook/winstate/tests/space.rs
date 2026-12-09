@@ -25,8 +25,8 @@ fn assert_swallowed_space(s: &mut WinState, k: KeyIn, acked: u32) {
     assert_eq!(st.verdict.post, None);
 }
 
-/// The Win up of a Win+Space hold is replaced; `opens`: the hold was clean to its end, so it opens the panel (a key
-/// released in the middle of the hold spoils that, but the up is replaced all the same).
+/// The Win up of a Win+Space hold is replaced; `opens`: the hold was clean to its end, so it opens the panel (the up
+/// is replaced all the same when it was not).
 fn assert_win_up_replaced(s: &mut WinState, time: u32, opens: bool) {
     let st = s.key(up(LWIN, time), facts(0));
     assert_eq!(st.verdict.tap, Tap::Up, "the Win up is replaced");
@@ -61,8 +61,8 @@ fn a_win_space_hold_goes_on_after_another_keys_up_and_the_win_up() {
     // W is released mid-hold: its up must not end the Space's repeat run.
     assert!(!s.key(up(W, 140), facts(0)).verdict.swallow);
     assert_swallowed_space(&mut s, space(false, 610, 1), 0);
-    // The hold is no clean tap any more (W went up in it): nothing opens, and Windows' Start stays shut.
-    assert_win_up_replaced(&mut s, 650, false);
+    // W's up says nothing about the hold: it stays a clean tap, opens, and Windows' Start stays shut.
+    assert_win_up_replaced(&mut s, 650, true);
     assert_swallowed_space(&mut s, space(false, 700, 0), 0);
     assert_swallowed_space(&mut s, space(true, 750, 0), 0);
     assert!(!s.machine.swallows_space());

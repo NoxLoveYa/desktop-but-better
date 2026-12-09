@@ -358,10 +358,14 @@ impl Machine {
             return v;
         }
         if k.vk != vk {
-            clean = false;
-            // A modifier is no shortcut by itself (a bare Win+Shift tap has no Windows action): only a key that is
-            // not a modifier makes the hold a chord.
-            chord |= !k.up && !k.repeat && !is_modifier_vk(k.vk) && !is_shift_vk(k.vk);
+            // The up of another key (one held from before Win, W in a game) says nothing about this hold: only a
+            // down spoils it.
+            if !k.up {
+                clean = false;
+                // A modifier is no shortcut by itself (a bare Win+Shift tap has no Windows action): only a key that
+                // is not a modifier makes the hold a chord.
+                chord |= !k.repeat && !is_modifier_vk(k.vk) && !is_shift_vk(k.vk);
+            }
         } else if k.up {
             self.state = State::Idle;
             v.mouse = MouseHook::Disarm;

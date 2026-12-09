@@ -115,7 +115,8 @@ Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
   previous down is a repeat, and each repeat refreshes the tick. The key's own up, a down of another key that is not
   swallowed and the end of the launcher's turn (`give_back`, except a Win+Space Space still down) clear the rule. Another
   key's up (the Win key's, a modifier's) does not: the held key goes on repeating, so a lost up costs the next press
-  nothing once 1100 ms have passed.
+  nothing once 1100 ms have passed. A key whose own up was lost (the secure desktop, an elevated foreground) can have its
+  next press within 1100 ms read as a repeat; at worst that is one dead press.
 - `own`: injected with one of our tags. `time`: the event tick.
 - `wins_down: u8`: which Win keys were **physically down before this event**, read like `repeat`:
   `GetAsyncKeyState(VK_LWIN)` is bit 0 (value 1), `GetAsyncKeyState(VK_RWIN)` is bit 1 (value 2), each `& 0x8000`. The
@@ -124,7 +125,7 @@ Input per keyboard event (`KeyIn`, contract settled in the audit of L1):
 - `alt` (`LLKHF_ALTDOWN`), `ctrl`, `shift` (`GetAsyncKeyState` of `VK_CONTROL` / `VK_SHIFT`, before the event): the
   caller fills all three for **every down** (an up's are not read). Use by state: `Idle`: a Win down with `alt` goes to
   Windows, with `ctrl` or `shift` it is masked but opens nothing; Esc is Ctrl+Esc only with `ctrl`, without `alt` and
-  `shift`. `WinHeld`, `EscHeld`: unused (any other key spoils the hold). `Opening`: a down with `alt` or `ctrl` ends the
+  `shift`. `WinHeld`, `EscHeld`: unused (any other key down spoils the hold). `Opening`: a down with `alt` or `ctrl` ends the
   wait (a shortcut) unless AltGr is held (§8.4); `shift` is unused.
 
 The facts the UI keeps in atomics: `active` (§2.4), `panel_open`, `acked` (last open number the UI took). Mouse input per
@@ -167,7 +168,7 @@ alone only while `active` is false: that run does not mark it engaged, so it doe
 | WinHeld | the same Win down, not repeat | — | its up was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
 | WinHeld | a fresh down of the other Win key while the held one is physically up (`wins_down` lacks its bit) | - | the up of the held key was lost: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again |
 | WinHeld | a fresh down of any other key (not repeat) while the held Win key is physically up (`wins_down` lacks its bit) | — | the up of the held key was lost, in an armed hold too: go `Idle`, handle as in `Idle`; `Disarm` unless that arms again (a plain Win tap whose up was lost, then Ctrl+Esc, opens ours) |
-| WinHeld | any other key event (the other Win key with the held one down, a modifier, a letter, its up) | — | pass, `clean = false`; a fresh down (not repeat, not an up) of a key that is none of Win, Ctrl, Alt, Shift also sets `chord`. A modifier alone is no shortcut: a bare Win+Shift, Win+Ctrl or Win+Alt tap keeps `tap: Up` (Windows has no action to run for it) |
+| WinHeld | any other key down, repeat or not (the other Win key with the held one down, a modifier, a letter) | — | pass, `clean = false`; a fresh down (not repeat) of a key that is none of Win, Ctrl, Alt, Shift also sets `chord`. The **up** of another key (one held from before Win, W in a game) passes and changes nothing: it does not count against `clean` or `chord`. A modifier alone is no shortcut: a bare Win+Shift, Win+Ctrl or Win+Alt tap keeps `tap: Up` (Windows has no action to run for it) |
 | WinHeld | Space down, not repeat | `active`, not `stale`, `clean`, no `chord`, no Ctrl, Shift or Alt | **swallow**, set `space`; the hold stays clean (Win+Space, above) |
 | any | Space down (repeat) or up | `space` set | **swallow**; an up clears `space` |
 | WinHeld | mouse `Button` or `Wheel` | — | `clean = false` (decision 4) |
