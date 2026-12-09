@@ -24,6 +24,13 @@ impl DockUi {
         self.sync_timer();
     }
 
+    /// Dock `bar` is in the auto-hide mode: it has its own reveal, which the summon of the bars uses.
+    pub fn autohides(&self, bar: &BarWindow) -> bool {
+        self.views
+            .iter()
+            .any(|v| v.bar == bar.hwnd() && v.ah.is_some())
+    }
+
     /// A fullscreen app runs (or stopped running) on the monitor of dock `bar`: its reveal trigger is not there.
     pub fn set_fullscreen(&mut self, bar: &mut BarWindow, on: bool) {
         if let Some(v) = self.views.iter_mut().find(|v| v.bar == bar.hwnd()) {
