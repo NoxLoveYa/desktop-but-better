@@ -66,10 +66,7 @@ impl Motion {
 
     /// A run is on: the host holds its frame clock.
     pub(super) fn running(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Opening | Phase::Closing | Phase::Leaving
-        )
+        matches!(self.phase, Phase::Opening | Phase::Closing | Phase::Leaving)
     }
 
     pub(super) fn closing(&self) -> bool {

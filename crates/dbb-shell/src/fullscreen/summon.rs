@@ -63,7 +63,9 @@ pub enum Panel {
     Open,
     /// It closed since the last reading. `keep`: with a click on our windows or a pick that gives the foreground to an
     /// app (`launcher::summon`).
-    Closed { keep: bool },
+    Closed {
+        keep: bool,
+    },
 }
 
 /// What one monitor's rule is given.

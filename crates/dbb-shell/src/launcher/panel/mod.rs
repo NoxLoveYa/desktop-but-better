@@ -9,7 +9,8 @@
 //! start.rs     session_for              the session of one open (refusal, double-click time)
 //! link.rs      Work, Data, drain        the line to the Launcher (the panel never touches app state)
 //! wake.rs      Wake                     the popup's one timer, shared by the session and the caret
-//! motion.rs    Motion                   open 140 ms / close 90 ms
+//! motion.rs    Motion                   open 140 ms / close 90 ms (and the run out of and into another monitor)
+//! follow.rs    Panel::follow            the panel follows the cursor to another monitor, keeping its session
 //! drag.rs      Drag                     reordering the pinned tiles
 //! fieldview.rs                          scrolling a long query, UTF-16 to bytes, initials
 //! texts.rs     Texts                    the text rasters of an open (256, least recent dropped)

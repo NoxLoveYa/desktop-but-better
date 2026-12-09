@@ -652,6 +652,18 @@ centred field is where the eye already is on any monitor width (a 680 px panel h
 monitor sits in a corner); one placement for both triggers. The logo is at the top left, so the centred panel never
 covers it.
 
+**Following the cursor (owner, 2026-12-09).** While the panel is open it follows the cursor's monitor. When the cursor crosses
+to another monitor the panel plays its close run (90 ms) there and its open run (140 ms) on the monitor it reached, centred as
+above for that monitor's work area and scale; with animations off it jumps. It is the same session moved (`panel/follow.rs`):
+the query, the caret, the selection, an open menu and the scroll stay, the keys typed on the way are heard (the mouse is
+not: its controls are not where they were), the panel keeps the foreground and the capture, and the session is given the
+new work area and DPI (`Session::set_viewport`) as an open gives them. The window is the popup host's, re-planned for the new
+monitor: the host puts it there and starts the backdrop source for that monitor. The DPI change that moving a window to a
+monitor with another scale brings is the move's own and does not close the popup (`Content::expects_system_change`, 500 ms
+after a move; any other display, DPI or work-area change still closes it). The app tells the panel where the cursor is on every
+judging while it is open (`Launcher::follow_cursor`); the panel ignores a cursor on its own monitor. The mouse hook that
+wakes the app for it is the one of `shell-design.md` 4.4.
+
 ### 8.2 Glass and motion
 
 Decided (owner, decision 6): **the panel's glass follows the user's glass style**, the same `glass.mode` the bars, the
@@ -838,7 +850,10 @@ host's rule); the next open lays out again. Dark and light follow the glass sche
 
 Decided (owner, decision 5): **an auto-hiding dock stays hidden while the launcher is open.** The panel takes no hold on
 the dock and posts nothing to it; the dock's own reveal while Windows' Start is in front does not apply (the launcher is
-not Windows' Start host). `Content::announces_close()` keeps its default `true`, so a menu hold the dock took for a click
+not Windows' Start host). **Exception (owner, 2026-12-09): over a fullscreen app.** On the monitor with the cursor that runs
+one, the panel brings the bars back and the auto-hiding dock is revealed (`fullscreen::summon`, `shell-design.md` 4.4: the
+call is `DockUi::start_on`, as for Start), and it stays up while the cursor is on that monitor after a click on a bar closed
+the panel; the panel itself follows the cursor to the other monitors (8.1). `Content::announces_close()` keeps its default `true`, so a menu hold the dock took for a click
 on its Start item ends when the panel closes, as for any menu. When the dock's Start item opened the panel, the dock was
 already revealed by the pointer and hides by its own rule when the pointer leaves.
 

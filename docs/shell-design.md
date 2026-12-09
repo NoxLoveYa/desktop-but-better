@@ -451,6 +451,43 @@ The monitor of the game stays fullscreen (no top bar over it), the auto-hiding d
 hover labels are not held back, and a click on the top bar's Windows glyph opens Start instead of reading it as a toggle.
 The cloak event is one of the foreground hooks' triggers, so the state is read again when Start closes.
 
+**The launcher over a fullscreen app (owner, 2026-12-09: "Win summons the top bar, the dock and the launcher on the monitor
+that has the mouse").** Our own launcher panel is treated like Start, but it follows the mouse. The rule is
+`FullscreenState::observe_panel` (`fullscreen/summon.rs`, pure: `Input { reach, panel, here, away, start_here }`); the app
+reads the panel (`launcher::summon`), the cursor and the last click once per judging (`App::summon_facts`).
+
+- **Which monitor.** The panel opens on the monitor with the cursor (`panel::open`, `start::point`; the Win key, Win+Space,
+  Ctrl+Esc and the logo all arrive there). A monitor with no fullscreen app only gets the panel, as before.
+- **While the panel is open**, the bars of the monitor with the cursor are topmost at once (`Step::Restore`, no 500 ms wait),
+  and an auto-hiding dock there is revealed (`DockUi::start_on`, the call Start uses); the bars of every other monitor with a
+  fullscreen app stay down. When the cursor crosses to another monitor, the panel follows it
+  (`start-launcher.md` 8.1) and so do the bars: the monitor it left drops out of topmost (`Step::Hide`), the one it entered comes
+  up. A game on a monitor the cursor never enters keeps its bars hidden.
+- **When the panel closes** with a click on one of our windows (the dismissing click landed on a bar: `Ports::press_on_ours`)
+  or with a pick that hands the foreground to an app (`gives_foreground`), the bars **stay** (`Summon::Bars`). Windows then hands
+  the foreground back to the game, and that is not the end of the summon (the trap: hiding there would leave the bars gone
+  under the user's second click, and a menu of a bar that closes the same way would hide them under a pick). Any other close
+  (Esc, a click anywhere else, the focus going away) ends the summon at once: the game is in front again, the bars drop
+  (`observe(true)`, at once).
+- **While the bars stay** (panel closed) they end when: the cursor leaves the monitor; a click lands on a window that is not
+  ours (a click into the game); the game becomes the foreground window again after another window had it (Alt+Tab: a
+  reading with the game behind another app, then the game in front); or no fullscreen app is the front window of the monitor
+  any more (the app a pick started is: the plain rule goes on from there). The foreground the panel's close gives back, and the
+  one a bar's menu gives back, are neither. An Alt+Tab from the game to itself cannot be told from them; the mouse rule ends
+  it. A click on a menu item of a bar that closed the menu before the app read the click counts as a click into the game.
+- **One mouse hook for all of it** (`fullscreen/mouse.rs`, `WH_MOUSE_LL` on a thread of its own, so a busy UI thread never
+  makes Windows drop it): installed while the panel is open or a summon is active (`mouse::wanted`), removed when neither is.
+  Its procedure compares the cursor with the monitor rectangle it was aimed at and posts one `WM_APP_FOREGROUND` when the
+  cursor leaves it (once; the UI aims it at the monitor the cursor reached), and records where a button went down and
+  posts the same message. It never blocks, moves the cursor or sends input, and passes every event on. If the hook cannot be
+  installed, a close never keeps the bars (nothing could end them).
+- **Not done yet:** the show and hide *animation* of the bars over a game. The auto-hiding dock slides in as it always does
+  (the reveal), the panel plays its own close and open runs; the top bar and a dock that is not auto-hiding come and go at
+  once (topmost on and off). A slide from the top plus a fade needs a window-level opacity, which the glass pipeline does not
+  have (the sprites have `look.opacity`, the overlay visual has none: `IDCompositionVisual3::SetOpacity` in
+  `dbb_win::comp::OverlayTarget`), a frame source for it (the top bars' `WM_APP_TRAY_FRAME` clock fits), and a topmost that
+  waits for the slide out; none of it can be checked without the desktop.
+
 ---
 
 ## 5. Rendering

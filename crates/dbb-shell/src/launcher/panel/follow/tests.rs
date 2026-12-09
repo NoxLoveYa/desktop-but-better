@@ -42,7 +42,11 @@ fn with_animations_off_the_panel_moves_at_once_and_keeps_what_was_typed() {
     let r = f.panel.follow(ON_B);
     assert!(r.redraw && !r.close);
     assert_eq!((f.panel.work, f.panel.dpi), (WORK_B, DPI_B));
-    assert_eq!(state(&f), before, "the same session: query, caret, selection");
+    assert_eq!(
+        state(&f),
+        before,
+        "the same session: query, caret, selection"
+    );
     let plan_b = f.panel.plan()[0];
     assert_ne!(plan_b, plan_a);
     assert!(
@@ -83,7 +87,10 @@ fn an_animated_panel_plays_the_close_run_then_the_open_run_on_the_other_monitor(
     assert_eq!(f.panel.work, WORK, "89 ms: still leaving");
     assert!(r.redraw);
     let r = f.panel.on_event(Event::Frame { now: ms(1_090) });
-    assert!(r.redraw, "the move's frame draws the window on its new place");
+    assert!(
+        r.redraw,
+        "the move's frame draws the window on its new place"
+    );
     assert_eq!((f.panel.work, f.panel.dpi), (WORK_B, DPI_B));
     assert_eq!(state(&f).0, "not");
     assert_eq!(state(&f).1, before.1 + 1, "the caret moved with the text");

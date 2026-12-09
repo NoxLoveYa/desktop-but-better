@@ -130,7 +130,11 @@ impl App {
                 Step::Restore => {
                     log::info!(
                         "{} opened on {}: bars topmost at once",
-                        if state.summoned() { "the launcher" } else { "Start" },
+                        if state.summoned() {
+                            "the launcher"
+                        } else {
+                            "Start"
+                        },
                         m.device
                     );
                     hide = true;

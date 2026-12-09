@@ -124,7 +124,8 @@ fn a_monitor_without_a_fullscreen_app_is_not_touched_by_the_cursor_or_the_panel(
 }
 
 #[test]
-fn closing_the_panel_with_a_click_on_the_bars_keeps_them_even_though_the_game_gets_the_foreground_back() {
+fn closing_the_panel_with_a_click_on_the_bars_keeps_them_even_though_the_game_gets_the_foreground_back(
+) {
     let mut s = held_after_bar_click();
     assert!(!s.hidden() && s.summoned());
     // Windows hands the foreground back to the game, and a menu of a bar closes the same way: nothing hides.
