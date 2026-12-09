@@ -17,7 +17,8 @@
 //!   cursor leaves the monitor, when a click lands on something that is not ours (the game), when the game becomes the
 //!   foreground window again after another window had it (Alt+Tab), or when no fullscreen app is in front any more.
 //! * **A transient focus reading** ([`Reach::Unsure`]) starts no hover and ends nothing but by the cursor leaving. No hover
-//!   starts either when the mouse hook could not be installed ([`Input::hook_failed`]): nothing would end it.
+//!   starts either when the mouse hook could not be installed ([`Input::hook_failed`]): nothing would end it, and a hover
+//!   that started before the failure was known ends at the next judging.
 
 use super::mouse::contains;
 use super::{Focus, FullscreenState, Source, Step};
@@ -223,10 +224,12 @@ impl FullscreenState {
         self.observe(fullscreen)
     }
 
-    /// The bars are up for the cursor: they stay while it is here and the game is still not the foreground window.
+    /// The bars are up for the cursor: they stay while it is here and the game is still not the foreground window. A hook
+    /// that turns out to have failed (it is read before the judging installs it, so the first hover may have started)
+    /// ends the hover too: nothing would.
     fn hovered(&mut self, i: Input) -> Step {
         match i.reach {
-            _ if !i.here => self.end_summon(i.reach != Reach::Clear),
+            _ if !i.here || i.hook_failed => self.end_summon(i.reach != Reach::Clear),
             Reach::Clear => self.end_summon(false),
             Reach::Game => self.end_summon(true),
             Reach::Behind | Reach::Ours | Reach::Unsure => Step::None,

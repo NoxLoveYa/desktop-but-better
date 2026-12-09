@@ -515,8 +515,14 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
   only** (`Source::FrontNear`), may be up to `SLACK_PX` = 2 px short per edge (`fullscreen/judge.rs`). Any other window, and
   the foreground test, keep the exact cover, so a borderless window that leaves a pixel on purpose is never taken for a game.
   The memory is forgotten when no verdict is made and the monitor's front window is another one or none (the game closed or
-  went behind another window); a shell surface over the game does not forget it. The restore timer uses it too
-  (`App::known_games`).
+  went behind another window); a shell surface over the game does not forget it. It is also forgotten when that window has
+  the foreground on this monitor and is short (no verdict, `FullscreenState::remember`): a focused window that is short was
+  resized, it did not give a pixel back (that happens only without the focus). The owner's game, which reads 1440 focused and
+  1439 behind our panel, is remembered again each time it regrows at a judging while focused. **Open point:** the fullscreen
+  watcher hears no `EVENT_OBJECT_LOCATIONCHANGE` (owner decision 2026-12-05, `win_events` `FOREGROUND_RANGES`), so a game that
+  takes the foreground while still short and regrows afterwards is re-remembered only at the next judging (a foreground or
+  show/hide event, the end of a move or resize, `ABN_FULLSCREENAPP`, the window model's changes, the panel or the mouse hook);
+  until then a summon over it waits for that. The restore timer uses the memory too (`App::known_games`).
 - **A transient focus starts nothing** (`Focus::Ours` against `Focus::Keep`). `Focus::Ours` is a real, visible window of ours
   (a bar, a menu, a popover, the panel): it counts like another app for the cursor (`Reach::Ours`). `Focus::Keep` is a
   transient reading: no foreground window for a moment, the Alt+Tab or Task View host, `ForegroundStaging`, a window of ours
@@ -524,8 +530,12 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
   held summon ends because of it (the cursor leaving still ends a hover, the hook wakes for it), and the mouse hook is kept as
   it was (`App::watching` is not recomputed from it). The open panel still summons.
 - **No hook, no hover.** If the mouse hook could not be installed (`mouse::failed`) a hover never starts (`Input::hook_failed`):
-  nothing would end it. The hook sees a move before `GetCursorPos` reflects it, so on a crossing it stores the point
-  (`mouse::take_crossing`); a judging uses it as the cursor while it is at most 100 ms old (`pick_cursor`).
+  nothing would end it. The failure is read before a judging installs the hook, so the first hover may start anyway: a
+  running hover ends at the next judging once the failure is known (`FullscreenState::hovered`). The hook sees a move before
+  `GetCursorPos` reflects it, so on a crossing it stores the point (`mouse::take_crossing`); a judging uses it as the cursor
+  while it is at most 100 ms old **and on a monitor of the list** (`pick_cursor`): the point comes before Windows clamps the
+  cursor, so pushing into a screen edge with nothing beyond it can give `(x, -1)`, which is on no monitor; the `GetCursorPos`
+  read is used then, and the bars do not drop as the user reaches for the top bar.
 - **The same function judges and is tested.** `fullscreen::judge_monitor` (reading + panel/mouse facts + state, giving the
   verdict, `Reach`, `Input` and `Step`) is what `App::judge_fullscreen_with` calls for each monitor and what the chain tests
   (`fullscreen/panel_tests.rs`, with the real frames, among them the `0,0,2560,1439` one) call.

@@ -157,6 +157,62 @@ fn the_game_of_the_owners_log_is_summoned_although_it_reads_one_pixel_short() {
 }
 
 #[test]
+fn the_owners_game_is_summoned_each_time_it_shrinks_behind_the_panel_and_regrows_with_the_focus() {
+    let mut s = FullscreenState::default();
+    let focused = reading(
+        Focus::App(owner_game_focused()),
+        Some(owner_game_focused()),
+        None,
+    );
+    let panel = reading(Focus::Ours, Some(owner_game_unfocused()), None);
+    // Focused at 1440, then the panel (the game reads 1439), then the game again, then the panel again.
+    assert_eq!(step(&mut s, &focused, 0, false, (100, 100)), Step::Hide);
+    for _ in 0..3 {
+        let j = judged(&mut s, &panel, 0, true, (100, 100));
+        assert_eq!(j.by.map(|(_, source)| source), Some(Source::FrontNear));
+        assert_eq!(j.step, Step::Restore);
+        assert!(s.summoned() && !s.hidden());
+        // The panel closes and the game gets the foreground back at its full size: down again, remembered again.
+        assert_eq!(step(&mut s, &focused, 0, false, (100, 100)), Step::Hide);
+        assert_eq!(s.game(), Some(GAME));
+    }
+}
+
+#[test]
+fn a_focused_borderless_window_one_pixel_short_loses_the_memory_of_the_game() {
+    let mut s = game_on_a();
+    assert_eq!(s.game(), Some(GAME));
+    // The remembered window has the focus on A and is short: it was resized, it did not give a pixel back.
+    let resized = reading(
+        Focus::App(owner_game_unfocused()),
+        Some(owner_game_unfocused()),
+        None,
+    );
+    let j = judged(&mut s, &resized, 0, false, (100, 100));
+    assert_eq!(j.by, None);
+    assert_eq!(s.game(), None);
+    // So the panel over it no longer gets the slack.
+    let panel = reading(Focus::Ours, Some(owner_game_unfocused()), None);
+    assert_eq!(
+        judged(&mut s, &panel, 0, true, (100, 100)).reach,
+        Reach::Clear
+    );
+}
+
+#[test]
+fn a_remembered_window_with_the_focus_on_another_monitor_is_not_forgotten_for_this_one() {
+    let mut s = game_on_a();
+    // The same window, focused, but centred on B: the verdict of A is left to its front window.
+    let moved = Candidate {
+        frame: r(2800, 100, 4000, 1000),
+        ..game(A)
+    };
+    let elsewhere = reading(Focus::App(moved), Some(game(A)), None);
+    judged(&mut s, &elsewhere, 0, false, (100, 100));
+    assert_eq!(s.game(), Some(GAME));
+}
+
+#[test]
 fn an_unknown_window_one_pixel_short_is_not_fullscreen_and_summons_nothing() {
     // Nothing remembered it as a game: a borderless window that leaves a pixel on purpose.
     let mut s = FullscreenState::default();

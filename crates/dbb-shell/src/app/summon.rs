@@ -53,10 +53,18 @@ fn facts(
 const CROSSING_FRESH_MS: u32 = 100;
 
 /// The cursor for a judging: `read` (`GetCursorPos`), or the place `crossed` where the hook saw the cursor cross out of the
-/// aimed monitor when that was at most [`CROSSING_FRESH_MS`] ago (`(place, age in ms)`).
-fn pick_cursor(read: Option<(i32, i32)>, crossed: Option<((i32, i32), u32)>) -> Option<(i32, i32)> {
+/// aimed monitor when that was at most [`CROSSING_FRESH_MS`] ago (`(place, age in ms)`) and is on a monitor of the list.
+/// The hook's point comes before Windows clamps the cursor: pushing into a screen edge with nothing beyond it can give a
+/// point outside every monitor, and taking it would end a hover or summon the cursor is still part of.
+fn pick_cursor(
+    monitors: &[MonitorDesc],
+    read: Option<(i32, i32)>,
+    crossed: Option<((i32, i32), u32)>,
+) -> Option<(i32, i32)> {
     match crossed {
-        Some((at, age)) if age <= CROSSING_FRESH_MS => Some(at),
+        Some((at, age)) if age <= CROSSING_FRESH_MS && monitor_under(monitors, at).is_some() => {
+            Some(at)
+        }
         _ => read,
     }
 }
@@ -258,7 +266,11 @@ impl App {
             crate::launcher::summon::take_closed(),
             mouse::active(),
             mouse::failed(),
-            pick_cursor(dbb_win::input::cursor_pos(), mouse::take_crossing()),
+            pick_cursor(
+                &self.monitors,
+                dbb_win::input::cursor_pos(),
+                mouse::take_crossing(),
+            ),
             mouse::take_press(),
             mouse::ours_at,
         )
