@@ -26,6 +26,7 @@ fn input(reach: Reach, panel: Panel, here: bool) -> Input {
         here,
         away: false,
         start_here: false,
+        hook_failed: false,
     }
 }
 
@@ -309,10 +310,78 @@ fn facts_say_which_monitor_the_cursor_and_the_click_are_on() {
 
 #[test]
 fn reach_tells_the_game_from_what_has_the_focus() {
-    assert_eq!(Reach::of(None, true), Reach::Clear);
-    assert_eq!(Reach::of(Some(Source::Foreground), true), Reach::Game);
-    assert_eq!(Reach::of(Some(Source::Front), true), Reach::Ours);
-    assert_eq!(Reach::of(Some(Source::Front), false), Reach::Behind);
+    let other = Focus::Clear;
+    for focus in [Focus::Ours, Focus::Keep, other] {
+        assert_eq!(Reach::of(None, focus), Reach::Clear);
+        assert_eq!(Reach::of(Some(Source::Foreground), focus), Reach::Game);
+    }
+    for source in [Source::Front, Source::FrontNear] {
+        assert_eq!(Reach::of(Some(source), Focus::Ours), Reach::Ours);
+        assert_eq!(Reach::of(Some(source), Focus::Keep), Reach::Unsure);
+        assert_eq!(Reach::of(Some(source), other), Reach::Behind);
+    }
+    assert!(Reach::Ours.unfocused() && Reach::Behind.unfocused());
+    assert!(
+        !Reach::Unsure.unfocused(),
+        "a transient reading starts no hover"
+    );
+}
+
+#[test]
+fn a_transient_focus_starts_no_hover_and_leaves_the_summon_as_it_is() {
+    let mut s = game_monitor();
+    assert_eq!(s.observe_panel(hovering(Reach::Unsure, true)), Step::None);
+    assert!(s.hidden() && !s.summoned());
+    // A hover that runs goes on through it, and ends only by the cursor leaving.
+    s.observe_panel(hovering(Reach::Behind, true));
+    assert_eq!(s.observe_panel(hovering(Reach::Unsure, true)), Step::None);
+    assert!(s.hovering() && !s.hidden());
+    assert_eq!(s.observe_panel(hovering(Reach::Behind, true)), Step::None);
+    // Bars that stay after a click on a bar are not ended by it either.
+    let mut held = held_after_bar_click();
+    assert_eq!(
+        held.observe_panel(hovering(Reach::Unsure, true)),
+        Step::None
+    );
+    assert!(held.summoned() && !held.hidden());
+    // The panel being open is explicit: it still summons.
+    let mut open = game_monitor();
+    assert_eq!(
+        open.observe_panel(input(Reach::Unsure, Panel::Open, true)),
+        Step::Restore
+    );
+}
+
+#[test]
+fn no_hover_starts_when_the_mouse_hook_could_not_be_installed() {
+    let mut s = game_monitor();
+    let no_hook = Input {
+        hook_failed: true,
+        ..hovering(Reach::Behind, true)
+    };
+    assert_eq!(s.observe_panel(no_hook), Step::None);
+    assert!(s.hidden() && !s.summoned());
+    // The panel does not need the hook to open.
+    let open = Input {
+        hook_failed: true,
+        ..input(Reach::Ours, Panel::Open, true)
+    };
+    assert_eq!(s.observe_panel(open), Step::Restore);
+    let facts = Facts {
+        hook_failed: true,
+        ..Facts::default()
+    };
+    assert!(facts.input(Reach::Behind, A, false).hook_failed);
+}
+
+#[test]
+fn the_dock_is_told_why_the_summon_holds_it() {
+    let mut s = game_monitor();
+    open_here(&mut s);
+    assert_eq!(s.summon_reason(), "the launcher is open");
+    let mut h = game_monitor();
+    h.observe_panel(hovering(Reach::Behind, true));
+    assert_eq!(h.summon_reason(), "the cursor is on a game monitor");
 }
 
 // --- the bars follow the mouse while the game is not the foreground window --------------------------------------

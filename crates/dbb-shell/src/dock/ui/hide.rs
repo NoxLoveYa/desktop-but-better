@@ -29,7 +29,10 @@ impl View {
                 cover,
             )
         };
-        (m.with_start(self.start_here), fresh)
+        (
+            m.with_start(self.start_here).with_start_why(self.start_why),
+            fresh,
+        )
     }
 
     /// Brings the rule in line with `dock.space`: a dock new in the mode starts hidden (it comes up when nothing covers
@@ -401,7 +404,11 @@ impl View {
 
     /// [`View::start_out`] applied. A dock that comes up is put on top of the topmost windows once (never activated), so
     /// it shows beside Start; Start's own band stays above it and is not fought over.
-    pub(super) fn sync_start(&mut self, bar: &mut BarWindow, on: bool) {
+    pub(super) fn sync_start(&mut self, bar: &mut BarWindow, on: bool, why: &'static str) {
+        self.start_why = why;
+        if let Some(m) = self.ah.as_mut() {
+            m.set_start_why(why);
+        }
         if let Some(out) = self.start_out(on) {
             let reveal = out.slide == Some(autohide::SHOWN);
             self.apply_out(bar, out);
@@ -412,12 +419,7 @@ impl View {
         // Start is open here and the dock is still down: the request was refused (the log has what the rule believed).
         if on {
             if let Some(m) = self.ah.filter(Machine::is_hidden) {
-                notes::refused(
-                    &bar.device,
-                    "Start is open on its monitor",
-                    &m,
-                    self.fullscreen,
-                );
+                notes::refused(&bar.device, why, &m, self.fullscreen);
             }
         }
     }

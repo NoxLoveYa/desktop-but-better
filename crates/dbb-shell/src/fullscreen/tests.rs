@@ -74,6 +74,7 @@ const B: Rect = r(2560, 0, 5120, 1440);
 
 fn game(monitor: Rect) -> Candidate {
     Candidate {
+        hwnd: 7,
         frame: monitor,
         style: WS_POPUP.0,
         ex_style: 0,
@@ -81,6 +82,7 @@ fn game(monitor: Rect) -> Candidate {
 }
 fn browser(frame: Rect) -> Candidate {
     Candidate {
+        hwnd: 8,
         frame,
         style: WS_OVERLAPPEDWINDOW.0,
         ex_style: 0,
@@ -119,12 +121,13 @@ fn a_game_on_one_monitor_stays_fullscreen_while_the_focus_is_on_the_other() {
 
 #[test]
 fn a_fullscreen_verdict_names_the_window_that_made_it() {
-    let by = |focus, front| judge_by(focus, || front, B, B_HANDLE);
+    let by = |focus, front| judge_by(focus, || front, B, B_HANDLE, None);
     // A frameless window that covers the monitor (a chat app in its own fullscreen mode) is the verdict; the focus decides.
     let chat = game(B);
     assert_eq!(by(Focus::App(chat), None), Some((chat, Source::Foreground)));
     // The same app maximised with its caption (a frame that starts below the monitor's top) is not.
     let maximised = Candidate {
+        hwnd: 9,
         frame: r(2560, 29, 5120, 1440),
         style: WS_OVERLAPPEDWINDOW.0,
         ex_style: 0,
@@ -153,11 +156,12 @@ fn a_fullscreen_verdict_names_the_window_that_made_it() {
 
 #[test]
 fn a_menu_a_popover_the_desktop_or_the_start_menu_do_not_take_a_monitor_from_its_game() {
-    for focus in [Focus::Keep, Focus::Clear] {
+    for focus in [Focus::Ours, Focus::Keep, Focus::Clear] {
         assert!(says(focus, Some(game(B)), B), "{focus:?}");
     }
     // No front window on the monitor (the game closed or was minimised): the monitor is free again.
     for focus in [
+        Focus::Ours,
         Focus::Keep,
         Focus::Clear,
         Focus::App(browser(r(200, 100, 1800, 1000))),
@@ -167,13 +171,34 @@ fn a_menu_a_popover_the_desktop_or_the_start_menu_do_not_take_a_monitor_from_its
 }
 
 #[test]
+fn a_foreground_that_is_a_transient_host_or_a_hidden_window_of_ours_is_not_a_real_focus() {
+    for class in [
+        "XamlExplorerHostIslandWindow",
+        "MultitaskingViewFrame",
+        "TaskSwitcherWnd",
+        "ForegroundStaging",
+    ] {
+        assert!(is_transient_class(class), "{class}");
+    }
+    for class in ["Progman", "Notepad", "dbb-launcher-panel"] {
+        assert!(!is_transient_class(class), "{class}");
+    }
+    assert_eq!(own_focus(true), Focus::Ours, "a visible window of ours");
+    assert_eq!(
+        own_focus(false),
+        Focus::Keep,
+        "a hidden one still foreground"
+    );
+}
+
+#[test]
 fn a_normal_window_in_front_of_the_game_on_its_own_monitor_does_bring_the_bars_back() {
     // Alt+Tab to a browser on B: it has the focus and is not fullscreen, whatever the game behind it is.
     let browser_on_b = Focus::App(browser(r(2800, 100, 4400, 1000)));
     assert!(!says(browser_on_b, Some(game(B)), B));
     // A framed maximised window on B is not fullscreen either.
     assert!(!says(
-        Focus::Keep,
+        Focus::Ours,
         Some(browser(r(2552, -8, 5128, 1448))),
         B
     ));
@@ -184,6 +209,7 @@ fn a_frame_that_is_a_pixel_too_big_is_on_one_monitor_only() {
     // A game on A whose frame reaches 1 px into B (the frame bounds of a borderless window): it is not a window of B,
     // so it does not decide for B's own game.
     let on_a = Focus::App(Candidate {
+        hwnd: 11,
         frame: r(-1, -1, 2561, 1441),
         style: WS_POPUP.0,
         ex_style: 0,
@@ -326,6 +352,7 @@ fn start_on_the_other_monitor_keeps_the_delay_and_a_shell_surface_that_is_not_st
 #[test]
 fn a_frame_over_two_monitors_is_fullscreen_on_both() {
     let both = Focus::App(Candidate {
+        hwnd: 12,
         frame: r(0, 0, 5120, 1440),
         style: WS_POPUP.0,
         ex_style: 0,
@@ -352,6 +379,7 @@ fn a_layout_or_settings_pass_keeps_the_bars_of_a_fullscreen_monitor_down() {
     assert_eq!(b.observe(says(Focus::App(game(B)), None, B)), Step::Hide);
     for focus in [
         Focus::App(browser(r(200, 100, 1800, 1000))),
+        Focus::Ours,
         Focus::Keep,
         Focus::Clear,
         Focus::App(browser(r(10, 10, 900, 700))),

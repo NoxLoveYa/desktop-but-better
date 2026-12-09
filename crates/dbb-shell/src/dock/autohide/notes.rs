@@ -65,7 +65,7 @@ impl Machine {
     /// Why the dock comes up now, from what asks for it (the same inputs [`Machine::step`] reads, strongest first).
     pub fn reveal_reason(&self) -> &'static str {
         if self.start {
-            "Start is open on its monitor"
+            self.start_why
         } else if self.over {
             "the cursor is on the trigger or the dock"
         } else if self.held {

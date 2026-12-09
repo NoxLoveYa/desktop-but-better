@@ -1,12 +1,13 @@
 //! The launcher over a fullscreen app in the app (docs/shell-design.md 4.4, `fullscreen::summon`): what is read of the
-//! panel and the mouse for each judging, and what follows the summon (the mouse hook, the auto-hiding docks).
+//! panel and the mouse for each judging, and what follows the summon (the mouse hook, the auto-hiding docks). The verdict
+//! and the step of each monitor are `fullscreen::judge_monitor`; this file reads the world around it and acts on the result.
 
 use std::collections::HashMap;
 use std::time::Instant;
 
 use super::App;
 use crate::bar::Rect;
-use crate::fullscreen::{self, mouse, FullscreenState, Move, Step};
+use crate::fullscreen::{self, mouse, FullscreenState, Judged, Move, Step};
 use crate::monitors::MonitorDesc;
 
 /// The monitor under the screen point `at`.
@@ -25,13 +26,14 @@ fn summoned_monitor<'a>(
 }
 
 /// The panel and the mouse as one judging reads them. `closed`: how the panel closed since the last judging (`Some(keep)`).
-/// `hook_active`: the mouse hook runs. `press`: the last button press since the last judging. `ours_at`: a window of ours
-/// is at a screen point. A close keeps the bars only when the hook is there to end the summon; a click on one of our own
-/// windows is the user's use of the bars, any other click ends a summon.
+/// `hook_active`, `hook_failed`: the mouse hook runs, or could not be installed. `press`: the last button press since the
+/// last judging. `ours_at`: a window of ours is at a screen point. A close keeps the bars only when the hook is there to
+/// end the summon; a click on one of our own windows is the user's use of the bars, any other click ends a summon.
 fn facts(
     open: bool,
     closed: Option<bool>,
     hook_active: bool,
+    hook_failed: bool,
     cursor: Option<(i32, i32)>,
     press: Option<(i32, i32)>,
     ours_at: impl Fn(i32, i32) -> bool,
@@ -41,6 +43,21 @@ fn facts(
         closed: closed.map(|keep| keep && hook_active),
         cursor,
         press_away: press.filter(|&(x, y)| !ours_at(x, y)),
+        hook_failed,
+    }
+}
+
+/// How old (ms) a crossing the mouse hook saw may be to still beat what `GetCursorPos` says: the hook sees a move before
+/// the cursor position reflects it, and the UI that it wakes may read the place the cursor left. Older than this, the UI's
+/// own read is the fresher one.
+const CROSSING_FRESH_MS: u32 = 100;
+
+/// The cursor for a judging: `read` (`GetCursorPos`), or the place `crossed` where the hook saw the cursor cross out of the
+/// aimed monitor when that was at most [`CROSSING_FRESH_MS`] ago (`(place, age in ms)`).
+fn pick_cursor(read: Option<(i32, i32)>, crossed: Option<((i32, i32), u32)>) -> Option<(i32, i32)> {
+    match crossed {
+        Some((at, age)) if age <= CROSSING_FRESH_MS => Some(at),
+        _ => read,
     }
 }
 
@@ -79,29 +96,31 @@ struct Round {
     /// A monitor's front window is a fullscreen app without the foreground: the cursor entering or leaving that monitor
     /// matters (`mouse::wanted`).
     watching: bool,
+    /// A monitor's focus reading is transient (`Reach::Unsure`): `watching` stays as it was.
+    transient: bool,
     /// The bars that come or go with a summon move (`bars_anim`); every other change is instant.
     moves: Vec<(String, Move)>,
 }
 
 impl Round {
-    /// What `step` of the monitor `m` (whose bars were up for a summon: `was_summoned`) asks of the app.
-    fn react(
-        &mut self,
-        step: Step,
-        state: &mut FullscreenState,
-        m: &MonitorDesc,
-        by: Option<(fullscreen::Candidate, fullscreen::Source)>,
-        was_summoned: bool,
-        at: Instant,
-    ) {
-        match step {
+    /// Whether the mouse hook is kept for a game that is not in front: what this judging found, except that a transient
+    /// reading leaves it as it was (`previous`), so Alt+Tab neither starts nor stops the hook.
+    fn watching(&self, previous: bool) -> bool {
+        self.watching || (self.transient && previous)
+    }
+
+    /// What the judging `j` of the monitor `m` asks of the app.
+    fn react(&mut self, j: &Judged, state: &mut FullscreenState, m: &MonitorDesc, at: Instant) {
+        self.watching |= j.reach.unfocused();
+        self.transient |= j.reach == fullscreen::Reach::Unsure;
+        match j.step {
             Step::Hide => {
                 log::info!(
                     "fullscreen app on {}: bars drop out of topmost{}",
                     m.device,
-                    fullscreen::describe_verdict(by)
+                    fullscreen::describe_verdict(j.by)
                 );
-                if was_summoned {
+                if j.was_summoned {
                     self.moves.push((m.device.clone(), Move::Out));
                 }
                 self.hide = true;
@@ -138,52 +157,85 @@ impl Round {
     }
 }
 
+/// One monitor's line of the "launcher open, judged" log: what was read, the remembered window, whether the slack of a
+/// pixel or two was used, and where the summon and the bars stand.
+fn describe_judged(
+    m: &MonitorDesc,
+    reading: &fullscreen::Reading,
+    index: usize,
+    j: &Judged,
+    state: &FullscreenState,
+) -> String {
+    let known = j
+        .known
+        .map_or_else(|| "none".to_string(), |h| format!("{h:#x}"));
+    let slack = matches!(j.by, Some((_, fullscreen::Source::FrontNear)));
+    format!(
+        "{}: {}, reach {:?}, remembered {known}, slack used {slack}, here {}, summon {}, bars {}",
+        m.device,
+        reading.describe(index),
+        j.reach,
+        j.input.here,
+        state.describe_summon(),
+        if state.hidden() { "down" } else { "up" }
+    )
+}
+
 impl App {
-    /// Judges every monitor again by its own front window (`fullscreen::Reading::judge_by`) and moves its state. `true`: the
+    /// Judges every monitor again by its own front window (`fullscreen::judge_monitor`) and moves its state. `true`: the
     /// z-order of the bars must be applied again: a monitor got a fullscreen app (its bars drop out of topmost), or Start,
     /// the launcher or the cursor brought a monitor's bars back at once. A monitor that lost its app otherwise waits for the
     /// restore timer.
     pub(super) fn judge_fullscreen_with(&mut self, reading: &fullscreen::Reading) -> bool {
-        let by = reading.judge_by(&self.monitors);
-        let now: Vec<bool> = by.iter().map(Option::is_some).collect();
+        let facts = self.summon_facts();
+        let judged: Vec<Judged> = self
+            .monitors
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let state = self.fullscreen.entry(m.device.clone()).or_default();
+                fullscreen::judge_monitor(reading, i, m, state, &facts)
+            })
+            .collect();
+        let now: Vec<bool> = judged.iter().map(|j| j.by.is_some()).collect();
         // The Alt+Tab hook is off while a fullscreen app is in front (unless `switcher.in_fullscreen`).
         self.feed_switcher(&now);
         // The admin helper's automatic update waits while a fullscreen app is in front (its UAC prompt would pull it out).
         crate::apps::admin::fullscreen_changed(now.contains(&true));
         let at = Instant::now();
-        let facts = self.summon_facts();
         let mut round = Round::default();
         let mut notes = Vec::new();
-        for (i, (m, by)) in self.monitors.iter().zip(by).enumerate() {
+        for (i, (m, j)) in self.monitors.iter().zip(&judged).enumerate() {
             let state = self.fullscreen.entry(m.device.clone()).or_default();
-            let reach = fullscreen::Reach::of(by.map(|(_, s)| s), reading.focus_kept());
-            round.watching |= reach.unfocused();
-            let start_here = reading.start() == Some(m.handle);
-            let was_summoned = state.summoned();
-            let input = facts.input(reach, m.rect, start_here);
             // Start, our launcher open, or the cursor on a monitor whose game is not in front: its bars come back over the
             // game at once, no restore delay (`fullscreen::summon`).
-            let step = state.observe_panel(input);
-            round.react(step, state, m, by, was_summoned, at);
+            round.react(j, state, m, at);
             if facts.open {
-                notes.push(format!(
-                    "{}: {}, reach {reach:?}, here {}, summon {}, bars {}",
-                    m.device,
-                    reading.describe(i),
-                    input.here,
-                    state.describe_summon(),
-                    if state.hidden() { "down" } else { "up" }
-                ));
+                notes.push(describe_judged(m, reading, i, j, state));
             }
         }
+        let watching = round.watching(self.watching);
+        self.watching = watching;
         self.note_panel_judging(notes.join("; "));
         self.note_bar_moves(round.moves);
         if round.start_timer {
             self.arm_restore_timer(at);
         }
         // The mouse hook and the auto-hiding docks follow Start and the summon.
-        self.sync_summon(reading.start(), facts.cursor, round.watching);
+        self.sync_summon(reading.start(), facts.cursor, watching);
         round.hide
+    }
+
+    /// The window last judged fullscreen on each monitor, in the order of the list (`fullscreen::evaluate`).
+    pub(super) fn known_games(&self) -> Vec<Option<isize>> {
+        self.monitors
+            .iter()
+            .map(|m| {
+                self.fullscreen
+                    .get(&m.device)
+                    .and_then(FullscreenState::game)
+            })
+            .collect()
     }
 
     /// Says once what the judging found while the panel is open (nothing while it is closed; the next open says it
@@ -199,13 +251,14 @@ impl App {
     }
 
     /// The panel and the mouse as one judging reads them (`facts`). The panel's close and the last click are taken
-    /// (once).
+    /// (once), and so is the crossing the mouse hook saw: the cursor of the judging is the fresher of it and the read.
     pub(super) fn summon_facts(&self) -> fullscreen::Facts {
         facts(
             self.launcher.is_open(),
             crate::launcher::summon::take_closed(),
             mouse::active(),
-            dbb_win::input::cursor_pos(),
+            mouse::failed(),
+            pick_cursor(dbb_win::input::cursor_pos(), mouse::take_crossing()),
             mouse::take_press(),
             mouse::ours_at,
         )
@@ -238,10 +291,16 @@ impl App {
             mouse::sync(None);
             self.follow_sent = None;
         }
-        let held = start
-            .and_then(|h| self.monitors.iter().find(|m| m.handle == h))
-            .or(summoned)
-            .map(|m| m.device.as_str());
+        // Start's monitor first (its reason is Start); else the summoned one, with the summon's reason.
+        let start_monitor = start.and_then(|h| self.monitors.iter().find(|m| m.handle == h));
+        let held = match (start_monitor, summoned) {
+            (Some(m), _) => Some((m.device.as_str(), crate::dock::autohide::START_REASON)),
+            (None, Some(m)) => self
+                .fullscreen
+                .get(&m.device)
+                .map(|s| (m.device.as_str(), s.summon_reason())),
+            (None, None) => None,
+        };
         self.dock_ui.start_on(&mut self.docks, held);
         // The reveal began a slide: the refraction source of that dock pauses for it.
         self.sync_follow_after_slide();

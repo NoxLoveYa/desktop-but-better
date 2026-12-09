@@ -9,6 +9,7 @@
 //!
 //! * a move that is outside the rectangle it was aimed at (the monitor the cursor was on, [`sync`]) posts one
 //!   `WM_APP_FOREGROUND` and stays quiet until it is aimed again, so a cursor that crosses a monitor costs one message;
+//!   it stores where it saw the crossing ([`take_crossing`]), because `GetCursorPos` may still say the old place;
 //! * a button press records where it landed and posts the same message.
 //!
 //! The UI thread reads the cursor itself, aims the hook at the monitor it found ([`sync`]) and takes the press
@@ -16,13 +17,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
     THREAD_PRIORITY_TIME_CRITICAL,
@@ -55,6 +57,12 @@ static AIM: [AtomicI32; 4] = [
 static LEFT: AtomicBool = AtomicBool::new(false);
 /// The last button press, packed by [`pack`].
 static PRESS: AtomicI64 = AtomicI64::new(NO_PRESS);
+/// Where the cursor was when it last left the aimed rectangle (the event the hook woke the UI for), packed by [`pack`]:
+/// the hook sees a move before `GetCursorPos` reflects it, so the UI that wakes may still read the old place.
+static CROSSED: AtomicI64 = AtomicI64::new(NO_PRESS);
+/// The event time (`MSLLHOOKSTRUCT::time`, the `GetTickCount` clock) of [`CROSSED`]. Stored first: a read that finds the
+/// point of a newer crossing with an older time only counts the age too high.
+static CROSSED_AT: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
@@ -115,13 +123,37 @@ fn note(message: u32, x: i32, y: i32) -> Note {
     }
 }
 
+/// The cursor left the aimed rectangle at `(x, y)`, at the event time `time`.
+fn record_crossing(x: i32, y: i32, time: u32) {
+    CROSSED_AT.store(time, Ordering::Relaxed);
+    CROSSED.store(pack(x, y), Ordering::Release);
+}
+
+/// The place of the last crossing since the last call, and how many milliseconds ago the hook saw it. Newer than what
+/// `GetCursorPos` may still say: the UI takes it for the cursor while it is that fresh (`app::summon`).
+pub fn take_crossing() -> Option<((i32, i32), u32)> {
+    let v = CROSSED.swap(NO_PRESS, Ordering::AcqRel);
+    // SAFETY: a plain call.
+    let now = unsafe { GetTickCount() };
+    (v != NO_PRESS).then(|| {
+        (
+            unpack(v),
+            now.wrapping_sub(CROSSED_AT.load(Ordering::Relaxed)),
+        )
+    })
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION {
         // A panic must not unwind into Windows; the event passes either way.
         let _ = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: for `HC_ACTION` Windows passes a pointer to an `MSLLHOOKSTRUCT` valid for this call.
-            let pt = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) }.pt;
-            if note(wparam.0 as u32, pt.x, pt.y) == Note::Wake {
+            let ev = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            let message = wparam.0 as u32;
+            if note(message, ev.pt.x, ev.pt.y) == Note::Wake {
+                if message == WM_MOUSEMOVE {
+                    record_crossing(ev.pt.x, ev.pt.y, ev.time);
+                }
                 crate::msgs::post_foreground();
             }
         }));
@@ -247,6 +279,7 @@ pub fn sync(aim: Option<Rect>) {
     let Some(r) = aim else {
         FAILED.set(false);
         PRESS.store(NO_PRESS, Ordering::Release);
+        CROSSED.store(NO_PRESS, Ordering::Release);
         // Dropping it ends the thread, which removes the hook.
         WATCH.with_borrow_mut(|w| *w = None);
         return;
@@ -264,6 +297,11 @@ pub fn sync(aim: Option<Rect>) {
 /// The hook is installed and working: a summon can rely on it to end.
 pub fn active() -> bool {
     WATCH.with_borrow(Option::is_some)
+}
+
+/// The hook could not be installed (until it is not wanted any more): nothing would end a hover.
+pub fn failed() -> bool {
+    FAILED.get()
 }
 
 /// The last button press since the last call, where it landed (screen pixels).

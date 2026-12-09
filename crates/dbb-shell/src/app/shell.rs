@@ -183,7 +183,11 @@ impl App {
     pub(super) fn on_restore_timer(&mut self) {
         // SAFETY: our own window and timer id.
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FULLSCREEN_RESTORE) };
-        let now = fullscreen::evaluate(&self.monitors, self.apps.as_ref().map(Tracker::model));
+        let now = fullscreen::evaluate(
+            &self.monitors,
+            self.apps.as_ref().map(Tracker::model),
+            &self.known_games(),
+        );
         let at = Instant::now();
         for (m, now) in self.monitors.iter().zip(now) {
             if let Some(state) = self.fullscreen.get_mut(&m.device) {

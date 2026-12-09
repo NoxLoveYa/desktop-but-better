@@ -16,9 +16,11 @@
 //!   that is not the end of the summon, nor is a menu or popover of a bar that closes the same way. It ends when the
 //!   cursor leaves the monitor, when a click lands on something that is not ours (the game), when the game becomes the
 //!   foreground window again after another window had it (Alt+Tab), or when no fullscreen app is in front any more.
+//! * **A transient focus reading** ([`Reach::Unsure`]) starts no hover and ends nothing but by the cursor leaving. No hover
+//!   starts either when the mouse hook could not be installed ([`Input::hook_failed`]): nothing would end it.
 
 use super::mouse::contains;
-use super::{FullscreenState, Source, Step};
+use super::{Focus, FullscreenState, Source, Step};
 
 /// How the bars of a monitor stand in the summon.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,25 +47,32 @@ pub enum Reach {
     Game,
     /// The fullscreen app is the front window of the monitor, another app has the focus.
     Behind,
-    /// The fullscreen app is the front window of the monitor, the focus says nothing about it (one of our windows, the
-    /// Alt+Tab host, no foreground window: [`super::Focus::Keep`]).
+    /// The fullscreen app is the front window of the monitor, a real window of ours has the focus ([`super::Focus::Ours`]:
+    /// a bar, a menu, the launcher's panel).
     Ours,
+    /// The fullscreen app is the front window of the monitor, the focus reading is transient ([`super::Focus::Keep`]: no
+    /// foreground window for a moment, the Alt+Tab host, `ForegroundStaging`, a hidden window of ours). It starts no hover
+    /// and ends nothing: the summon and the mouse hook stay as they were.
+    Unsure,
 }
 
 impl Reach {
     /// A fullscreen app is the front window of the monitor without having the foreground: the cursor decides its bars.
+    /// A transient reading ([`Reach::Unsure`]) is not one.
     pub fn unfocused(self) -> bool {
         matches!(self, Reach::Behind | Reach::Ours)
     }
 
-    /// `source`: which window made the monitor fullscreen (`None`: none did). `focus_kept`: the focus is
-    /// [`super::Focus::Keep`] (`Reading::focus_kept`).
-    pub fn of(source: Option<Source>, focus_kept: bool) -> Self {
+    /// `source`: which window made the monitor fullscreen (`None`: none did). `focus`: the foreground window as read.
+    pub fn of(source: Option<Source>, focus: Focus) -> Self {
         match source {
             None => Reach::Clear,
             Some(Source::Foreground) => Reach::Game,
-            Some(Source::Front) if focus_kept => Reach::Ours,
-            Some(Source::Front) => Reach::Behind,
+            Some(_) => match focus {
+                Focus::Ours => Reach::Ours,
+                Focus::Keep => Reach::Unsure,
+                _ => Reach::Behind,
+            },
         }
     }
 }
@@ -92,13 +101,15 @@ pub struct Input {
     pub away: bool,
     /// Start is open on this monitor.
     pub start_here: bool,
+    /// The mouse hook could not be installed: nothing would end a hover.
+    pub hook_failed: bool,
 }
 
 impl Input {
     /// The bars of a monitor come up for the cursor: a fullscreen app is its front window without having the foreground,
-    /// and the cursor is on the monitor.
+    /// the cursor is on the monitor, and the mouse hook that ends the hover could be installed.
     fn hover_due(&self) -> bool {
-        self.here && self.reach.unfocused()
+        self.here && self.reach.unfocused() && !self.hook_failed
     }
 }
 
@@ -111,6 +122,8 @@ pub struct Facts {
     pub cursor: Option<(i32, i32)>,
     /// The last click on a window that is not ours, where it landed.
     pub press_away: Option<(i32, i32)>,
+    /// The mouse hook could not be installed (`mouse::failed`).
+    pub hook_failed: bool,
 }
 
 impl Facts {
@@ -128,6 +141,7 @@ impl Facts {
             here: self.cursor.is_some_and(|c| contains(monitor, c)),
             away: self.press_away.is_some_and(|p| contains(monitor, p)),
             start_here,
+            hook_failed: self.hook_failed,
         }
     }
 }
@@ -141,6 +155,15 @@ impl FullscreenState {
     /// The bars are up because the cursor is on the monitor of a game that is not the foreground window.
     pub fn hovering(&self) -> bool {
         self.summon == Summon::Hover
+    }
+
+    /// Why the bars are up, for the dock's log line ("revealing: ..."). Meaningful while [`FullscreenState::summoned`].
+    pub fn summon_reason(&self) -> &'static str {
+        match self.summon {
+            Summon::Hover => "the cursor is on a game monitor",
+            Summon::Bars { .. } => "the launcher closed and kept the bars",
+            Summon::Panel | Summon::Off => "the launcher is open",
+        }
     }
 
     /// How the summon stands, for the log.
@@ -206,7 +229,7 @@ impl FullscreenState {
             _ if !i.here => self.end_summon(i.reach != Reach::Clear),
             Reach::Clear => self.end_summon(false),
             Reach::Game => self.end_summon(true),
-            Reach::Behind | Reach::Ours => Step::None,
+            Reach::Behind | Reach::Ours | Reach::Unsure => Step::None,
         }
     }
 
@@ -223,7 +246,7 @@ impl FullscreenState {
                 self.summon = Summon::Bars { left_game: true };
                 Step::None
             }
-            Reach::Game | Reach::Ours => Step::None,
+            Reach::Game | Reach::Ours | Reach::Unsure => Step::None,
         }
     }
 }

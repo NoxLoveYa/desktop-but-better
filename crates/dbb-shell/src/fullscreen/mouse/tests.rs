@@ -63,6 +63,18 @@ fn the_hook_wakes_the_ui_once_when_the_cursor_crosses_out_and_for_every_press() 
     assert_eq!(note(WM_RBUTTONDOWN, 10, 20), Note::Wake);
     assert_eq!(take_press(), Some((10, 20)), "the last one");
     assert_eq!(take_press(), None);
+    // The place of a crossing is kept with its time, taken once, and cleared with the hook.
+    assert_eq!(take_crossing(), None);
+    // SAFETY: a plain call.
+    record_crossing(2561, 100, unsafe { GetTickCount() });
+    let (at, age) = take_crossing().expect("the cursor crossed");
+    assert_eq!(at, (2561, 100));
+    assert!(age < 1000, "{age} ms");
+    assert_eq!(take_crossing(), None);
+    record_crossing(5, 6, 0);
+    sync(None);
+    assert_eq!(take_crossing(), None, "the hook ended");
+    assert!(!failed());
 }
 
 #[test]

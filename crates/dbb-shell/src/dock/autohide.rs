@@ -105,9 +105,15 @@ pub struct Machine {
     /// The cover ended while the dock was hidden (or on its way there): `cover` still says covered, and the reveal timer
     /// ([`REVEAL_MS`]) runs. Its end makes the cover end for good; a cover that comes back before cancels it.
     uncovering: bool,
-    /// Start (or search) is open on this dock's monitor: the dock is up whatever covers it.
+    /// Start (or search) is open on this dock's monitor, or our launcher or the cursor on a game monitor holds the dock up:
+    /// it is up whatever covers it.
     start: bool,
+    /// What `start` is for, for the log ([`START_REASON`] unless the app says otherwise).
+    start_why: &'static str,
 }
+
+/// The reason a dock held up by Start gives in the log.
+pub const START_REASON: &str = "Start is open on its monitor";
 
 impl Machine {
     /// A dock that starts hidden (a new dock in this mode) or shown (the mode was switched on while it was there: it hides
@@ -121,12 +127,23 @@ impl Machine {
             cover: true,
             uncovering: false,
             start: false,
+            start_why: START_REASON,
         }
     }
 
     /// The same rule with Start open on the dock's monitor (`start`), for a dock switched into the mode while Start is up.
     pub fn with_start(self, start: bool) -> Self {
         Self { start, ..self }
+    }
+
+    /// The same rule with the reason for `start` that the log gives.
+    pub fn with_start_why(self, start_why: &'static str) -> Self {
+        Self { start_why, ..self }
+    }
+
+    /// What holds the dock up for `start`, for the log.
+    pub fn set_start_why(&mut self, start_why: &'static str) {
+        self.start_why = start_why;
     }
 
     /// A dock in `hidden` (or shown) with its inputs set, nothing stepped: [`Machine::settle`] decides what it needs.

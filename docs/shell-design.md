@@ -453,7 +453,7 @@ The cloak event is one of the foreground hooks' triggers, so the state is read a
 
 **The launcher over a fullscreen app (owner, 2026-12-09: "Win summons the top bar, the dock and the launcher on the monitor
 that has the mouse").** Our own launcher panel is treated like Start, but it follows the mouse. The rule is
-`FullscreenState::observe_panel` (`fullscreen/summon.rs`, pure: `Input { reach, panel, here, away, start_here }`); the app
+`FullscreenState::observe_panel` (`fullscreen/summon.rs`, pure: `Input { reach, panel, here, away, start_here, hook_failed }`); the app
 reads the panel (`launcher::summon`), the cursor and the last click once per judging (`App::summon_facts`).
 
 - **Which monitor.** The panel opens on the monitor with the cursor (`panel::open`, `start::point`; the Win key, Win+Space,
@@ -493,8 +493,8 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
 - **A game that is not in front: the bars follow the mouse** (owner, 2026-12-09: "if the mouse is not in the fullscreen game
   monitor the top bar and dock should hide on this screen and come back if the mouse comes back as long as we're not focused
   in the game"; `Summon::Hover` in the same state machine). While a monitor's front window is a fullscreen app that is **not
-  the foreground window** (`Reach::Behind`: another app has the focus; `Reach::Ours`: one of our windows has it) and the panel
-  is not open:
+  the foreground window** (`Reach::Behind`: another app has the focus; `Reach::Ours`: a real window of ours has it; a transient
+  reading, `Reach::Unsure`, is neither) and the panel is not open:
   - **the cursor enters the monitor**: the top bar and dock come up at once with the summon-in run (`Step::Restore`,
     `Move::In`) and an auto-hiding dock is revealed (`start_on`, as for the panel); `summoned()` is true even when the bars
     were never down (`Step::None`), so the dock is held;
@@ -507,9 +507,33 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
     fullscreen app that is not the foreground window. It is aimed at the monitor the cursor is on, so its one wake-up covers
     the cursor entering the game's monitor (leaving the other) and leaving it. No hook while the game has the focus and the
     panel is closed, and none without a fullscreen app: gaming does not pay for a hook.
-- **The panel's judging is logged** (`launcher open, judged: <device>: focus ..., front ..., reach, here, summon, bars`): one
-  line each time what it found changes while the panel is open (`App::note_panel_judging`), so a summon that does not come
-  can be traced to the window the rule read (`Reading::describe`).
+- **A front window that is a pixel short still counts** (owner log, 2026-12-09: with our panel in the foreground a 2560x1440
+  game read `0,0,2560,1439`, style `0x15030000`, ex style `0x200000`, so `covers` failed, the reach was `Clear`, the plain restore
+  ran, nothing was summoned and the auto-hiding dock was never held; with the game focused it reads `0,0,2560,1440`: the game
+  probably leaves a pixel for an auto-hiding taskbar when it loses the focus). Each monitor's `FullscreenState` remembers
+  the window last judged fullscreen there (`Candidate::hwnd`, `FullscreenState::game`). That window, **as the front window
+  only** (`Source::FrontNear`), may be up to `SLACK_PX` = 2 px short per edge (`fullscreen/judge.rs`). Any other window, and
+  the foreground test, keep the exact cover, so a borderless window that leaves a pixel on purpose is never taken for a game.
+  The memory is forgotten when no verdict is made and the monitor's front window is another one or none (the game closed or
+  went behind another window); a shell surface over the game does not forget it. The restore timer uses it too
+  (`App::known_games`).
+- **A transient focus starts nothing** (`Focus::Ours` against `Focus::Keep`). `Focus::Ours` is a real, visible window of ours
+  (a bar, a menu, a popover, the panel): it counts like another app for the cursor (`Reach::Ours`). `Focus::Keep` is a
+  transient reading: no foreground window for a moment, the Alt+Tab or Task View host, `ForegroundStaging`, a window of ours
+  that is hidden, minimised or cloaked but still the foreground one. It gives `Reach::Unsure`: no hover starts, no hover or
+  held summon ends because of it (the cursor leaving still ends a hover, the hook wakes for it), and the mouse hook is kept as
+  it was (`App::watching` is not recomputed from it). The open panel still summons.
+- **No hook, no hover.** If the mouse hook could not be installed (`mouse::failed`) a hover never starts (`Input::hook_failed`):
+  nothing would end it. The hook sees a move before `GetCursorPos` reflects it, so on a crossing it stores the point
+  (`mouse::take_crossing`); a judging uses it as the cursor while it is at most 100 ms old (`pick_cursor`).
+- **The same function judges and is tested.** `fullscreen::judge_monitor` (reading + panel/mouse facts + state, giving the
+  verdict, `Reach`, `Input` and `Step`) is what `App::judge_fullscreen_with` calls for each monitor and what the chain tests
+  (`fullscreen/panel_tests.rs`, with the real frames, among them the `0,0,2560,1439` one) call.
+- **The panel's judging is logged** (`launcher open, judged: <device>: focus ..., front (<hwnd>: frame style ex), reach,
+  remembered <hwnd>, slack used <bool>, here, summon, bars`): one line each time what it found changes while the panel is
+  open (`App::note_panel_judging`), so a summon that does not come can be traced to the window the rule read
+  (`Reading::describe`). The dock's own line says why it comes up (`dock autohide <device>: revealing: the launcher is open`,
+  `... the cursor is on a game monitor`, or Start's reason).
 - **The bars' motion** (owner, 2026-12-09: "animate in and out instead of popping"; `fullscreen/presence.rs` is the pure
   rule, `app/bars_anim.rs` the app's side; unit-tested, not yet seen on the desktop). Only what a summon does is animated; a
   game that starts, Start over a game and the 500 ms restore stay instant, as before.

@@ -218,6 +218,8 @@ struct View {
     fullscreen: bool,
     /// Start (or search) is open on the dock's monitor: an auto-hiding dock is up (`autohide::Machine::start_open`).
     start_here: bool,
+    /// Why the dock is held up for [`View::start_here`] (Start, the launcher, the cursor on a game monitor), for the log.
+    start_why: &'static str,
 }
 
 #[cfg(test)]
