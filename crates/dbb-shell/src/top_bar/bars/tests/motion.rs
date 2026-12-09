@@ -1,11 +1,12 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use dbb_win::frame_clock::Frame as ClockFrame;
 use windows::Win32::Foundation::LPARAM;
 
 use super::*;
 use crate::anim::ClockControl;
-use crate::top_bar::bars::tray_anim::{BarMotion, Tick};
+use crate::top_bar::bars::tray_anim::{fresh_frame, BarMotion, Tick};
 use crate::top_bar::tray_motion::{Elem, Layout, Slot, LIST_DURATION, TOGGLE_DURATION};
 use crate::top_bar::tray_row::TrayRow;
 
@@ -108,6 +109,47 @@ fn nothing_asks_for_frames_at_rest() {
     assert_eq!((clock.0.starts.get(), clock.0.holds.get()), (0, 0));
     assert_eq!(m.tick(0), Tick::Idle);
     assert_eq!(m.tick(FRAME), Tick::Idle);
+}
+
+/// A clock that says whether the frame is the latest and counts the acknowledgements.
+struct Acks {
+    fresh: bool,
+    acks: Cell<u32>,
+}
+
+impl ClockControl for Acks {
+    fn acquire(&self) {}
+    fn release(&self) {}
+    fn ack(&self, _: LPARAM) -> bool {
+        self.acks.set(self.acks.get() + 1);
+        self.fresh
+    }
+}
+
+#[test]
+fn a_frame_is_acknowledged_once_and_comes_back_only_when_it_is_the_latest() {
+    let frame = ClockFrame {
+        target: 12_345,
+        period: FRAME,
+        from_timeout: false,
+    };
+    let (wp, lp) = frame.to_message_generation(7);
+    let clock = Acks {
+        fresh: true,
+        acks: Cell::new(0),
+    };
+    let got = fresh_frame(&clock, wp.0, lp.0).expect("the latest frame");
+    assert_eq!(
+        (got.target, got.period, got.from_timeout),
+        (12_345, FRAME, false)
+    );
+    assert_eq!(clock.acks.get(), 1, "one acknowledgement");
+    let stale = Acks {
+        fresh: false,
+        acks: Cell::new(0),
+    };
+    assert!(fresh_frame(&stale, wp.0, lp.0).is_none(), "an older frame");
+    assert_eq!(stale.acks.get(), 1);
 }
 
 #[test]

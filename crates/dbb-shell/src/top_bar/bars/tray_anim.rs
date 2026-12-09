@@ -268,21 +268,16 @@ impl TopBars {
 
     /// One frame of the top bars' clock ([`WM_APP_TRAY_FRAME`]): acknowledged once, then every bar whose run is on advances
     /// and draws; the others do nothing. When a run ended the pointer is looked up again (the icons were out of its reach).
+    /// Returns the frame when it is the latest posted (the app hands it to the bars' motion over a fullscreen app, which
+    /// shares the clock and must not acknowledge it again), `None` for a stale one or without a clock.
     pub(super) fn on_tray_frame(
         &mut self,
         wp: usize,
         lp: isize,
         bars: &mut [BarWindow],
         settings: &Settings,
-    ) {
-        let Some(clock) = self.motion_clock.clone() else {
-            return;
-        };
-        if !clock.ack(LPARAM(lp)) {
-            // An older frame than the latest posted, arriving late: the newer one draws.
-            return;
-        }
-        let frame = Frame::from_message(WPARAM(wp), LPARAM(lp));
+    ) -> Option<Frame> {
+        let frame = fresh_frame(self.motion_clock.as_ref()?, wp, lp)?;
         let mut ended = false;
         for bar in bars.iter_mut() {
             let Some(st) = self.states.get_mut(&bar.device) else {
@@ -312,5 +307,14 @@ impl TopBars {
         if ended {
             self.rehover(bars, settings);
         }
+        Some(frame)
     }
+}
+
+/// The frame a message of the clock carries, acknowledged: `None` for an older frame than the latest posted, arriving
+/// late (the newer one draws).
+pub(super) fn fresh_frame(clock: &impl ClockControl, wp: usize, lp: isize) -> Option<Frame> {
+    clock
+        .ack(LPARAM(lp))
+        .then(|| Frame::from_message(WPARAM(wp), LPARAM(lp)))
 }

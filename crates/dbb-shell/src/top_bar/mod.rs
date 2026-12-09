@@ -34,12 +34,14 @@ mod tray_write;
 pub(crate) use bars::TrayClock;
 pub use bars::{
     close_start, open_power_menu, open_start, open_windows_start, owns_message, set_launcher_start,
-    set_press_through, start_is_front, start_monitor, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK, WM_APP_TRAY_FRAME,
+    set_press_through, start_is_front, start_monitor, TopBars, WALLPAPER_CHANGED, WM_APP_CLOCK,
     WM_APP_WALLPAPER,
 };
 /// The ids `msgs::APP_MESSAGES` and `APP_TIMERS` list.
 #[cfg(test)]
-pub(crate) use bars::{TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER};
+pub(crate) use bars::{
+    TIMER_CLOCK, TIMER_START, TIMER_TRAY_DWELL, TIMER_WALLPAPER, WM_APP_TRAY_FRAME,
+};
 /// What the dock's start gate tests read Start's state from (the pure classifier of the foreground window).
 #[cfg(test)]
 pub(crate) use system::{start_front_of, StartFront};

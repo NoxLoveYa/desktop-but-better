@@ -1,6 +1,6 @@
 use super::super::link;
 use super::super::testutil::{Fixture, Spec, DPI, DPI_B, WORK, WORK_B};
-use crate::popup::{Content, Event};
+use crate::popup::{CloseReason, Content, Event};
 
 /// A cursor on the first monitor, and on the second.
 const ON_A: (i32, i32) = (100, 100);
@@ -162,6 +162,22 @@ fn the_one_dpi_change_a_move_brings_is_the_moves_own_and_nothing_else_is() {
         !f.panel.expects_system_change(Some(DPI_B)),
         "used up: a later change closes the panel"
     );
+}
+
+#[test]
+fn a_dpi_change_that_never_came_is_forgotten_at_the_next_move_and_when_the_panel_closes() {
+    let mut f = animated();
+    // An earlier move expected a change that never came; a new move starts afresh (while it plays the close run, no
+    // change is expected yet).
+    f.panel.expected_dpi = Some(DPI);
+    f.panel.follow(ON_B);
+    assert!(f.panel.animating() && f.panel.work == WORK, "still leaving");
+    assert_eq!(f.panel.expected_dpi, None);
+    assert!(!f.panel.expects_system_change(Some(DPI)));
+    // Closing drops it too.
+    f.panel.expected_dpi = Some(DPI_B);
+    f.panel.closed(CloseReason::Dismissed);
+    assert_eq!(f.panel.expected_dpi, None);
 }
 
 #[test]

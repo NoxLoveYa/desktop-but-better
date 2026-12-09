@@ -338,6 +338,8 @@ impl Content for Panel {
     }
 
     fn closed(&mut self, reason: CloseReason) {
+        // A change the last move expected and that never came must not swallow a real one later.
+        self.expected_dpi = None;
         (self.ports.panel_open)(false);
         crate::trace::launcher::end();
         // Told to the fullscreen rule: whether the bars of a monitor with a game stay (`launcher::summon`).

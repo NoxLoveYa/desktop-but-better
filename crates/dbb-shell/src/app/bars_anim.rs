@@ -10,27 +10,51 @@
 use std::collections::HashMap;
 
 use dbb_win::frame_clock::Frame;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 use super::App;
+use crate::anim::ClockControl;
 use crate::bar::window::{BarWindow, Kind};
 use crate::fullscreen::presence::{shift, Outcome};
 use crate::fullscreen::{Move, Presence};
 use crate::top_bar::TrayClock;
 
-/// The motion of every bar that has had a summon, and what the last judging decided.
-#[derive(Default)]
-pub(super) struct BarsAnim {
+/// The motion of every bar that has had a summon, and what the last judging decided. `C`: the frame clock (tests give
+/// it a counting one).
+pub(super) struct BarsAnim<C: ClockControl = TrayClock> {
     /// The summon's move of each monitor (by device) since the last z-order pass.
     moves: HashMap<String, Move>,
     /// By the bar's window.
-    bars: HashMap<isize, Presence<TrayClock>>,
+    bars: HashMap<isize, Presence<C>>,
     /// "Animation effects", from `sync_animations`, and `motion.speed`: for the bars made from now on.
     on: bool,
     speed: f32,
 }
 
-impl BarsAnim {
+impl<C: ClockControl> Default for BarsAnim<C> {
+    fn default() -> Self {
+        Self {
+            moves: HashMap::new(),
+            bars: HashMap::new(),
+            on: false,
+            speed: 0.0,
+        }
+    }
+}
+
+/// What a bar shows and whether it is topmost after the rule said `up` with the move `mv` of its monitor (the
+/// [`Presence::settle`] and the value it leaves): a summon-in is out of sight (0) before it goes on top, a summon-out
+/// keeps the topmost until the run arrives, and without motion (no clock, no move) it is all at once.
+fn settled<C: ClockControl>(
+    p: &mut Presence<C>,
+    up: bool,
+    mv: Option<Move>,
+    slides_in: bool,
+) -> (f32, bool) {
+    let topmost = p.settle(up, mv, slides_in);
+    (p.value(), topmost)
+}
+
+impl<C: ClockControl + Clone> BarsAnim<C> {
     /// The judging decided that the bars of `device` come or go with a summon.
     pub(super) fn note(&mut self, moves: Vec<(String, Move)>) {
         self.moves.extend(moves);
@@ -53,27 +77,31 @@ impl BarsAnim {
         bar: &mut BarWindow,
         up: bool,
         slides_in: bool,
-        clock: Option<&TrayClock>,
+        clock: Option<&C>,
     ) {
         let mv = self.moves.get(&bar.device).copied();
-        let (on, speed) = (self.on, self.speed);
-        let presence = match (self.bars.contains_key(&bar.hwnd()), clock) {
-            (true, _) => self.bars.get_mut(&bar.hwnd()),
-            (false, Some(clock)) if mv.is_some() => Some(
-                self.bars
-                    .entry(bar.hwnd())
-                    .or_insert_with(|| Presence::new(clock.clone(), on, speed)),
-            ),
-            _ => None,
-        };
-        let Some(p) = presence else {
+        let Some(p) = self.presence(bar.hwnd(), mv.is_some(), clock) else {
             bar.set_topmost(up);
             return;
         };
-        let topmost = p.settle(up, mv, slides_in);
+        let (value, topmost) = settled(p, up, mv, slides_in);
         // Out of sight before it goes on top: a bar that comes never shows at full for a frame.
-        show(bar, p.value());
+        show(bar, value);
         bar.set_topmost(topmost);
+    }
+
+    /// The motion of `bar`: the one it has, or a new one for a bar that has a move and a clock to run on.
+    fn presence(&mut self, bar: isize, moves: bool, clock: Option<&C>) -> Option<&mut Presence<C>> {
+        let (on, speed) = (self.on, self.speed);
+        match (self.bars.contains_key(&bar), clock) {
+            (true, _) => self.bars.get_mut(&bar),
+            (false, Some(clock)) if moves => Some(
+                self.bars
+                    .entry(bar)
+                    .or_insert_with(|| Presence::new(clock.clone(), on, speed)),
+            ),
+            _ => None,
+        }
     }
 
     /// The z-order pass is done: the moves are taken, and a bar that is gone is forgotten (its run gives the clock back).
@@ -109,23 +137,13 @@ impl App {
         self.bars_anim.note(moves);
     }
 
-    /// One frame of the top bars' clock for the bars' runs (the top bars' own handler has the message too and
-    /// acknowledged it): the runs advance and the bars that the frame limit allows draw.
-    pub(super) fn on_bars_frame(&mut self, wp: usize, lp: isize) {
+    /// One frame of the top bars' clock for the bars' runs: the top bars' handler of the same message acknowledged it
+    /// and found it the latest (it is not acknowledged again here: a tick between the two would skip frames of a tray
+    /// run). The runs advance and the bars that the frame limit allows draw.
+    pub(super) fn on_bars_frame(&mut self, frame: Frame) {
         if !self.bars_anim.bars.values().any(Presence::is_running) {
             return;
         }
-        // A frame that is not the latest posted: the newer one draws.
-        if self
-            .bars_anim
-            .bars
-            .values()
-            .next()
-            .is_some_and(|p| !p.ack(LPARAM(lp)))
-        {
-            return;
-        }
-        let frame = Frame::from_message(WPARAM(wp), LPARAM(lp));
         let mut dropped = false;
         for bar in self.top_bars.iter_mut().chain(self.docks.iter_mut()) {
             let Some(p) = self.bars_anim.bars.get_mut(&bar.hwnd()) else {
@@ -174,3 +192,6 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

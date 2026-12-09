@@ -11,12 +11,11 @@ use super::GlassWindow;
 
 impl GlassWindow {
     /// Shifts what the window shows by `dy` pixels down (negative: up) and fades it to `opacity` (0 to 1). `(0, 1)` is
-    /// the window as it always is. Only a change is applied.
+    /// the window as it always is. Only a change is applied; one that failed is tried again by the next call.
     pub fn set_presence(&mut self, dy: f32, opacity: f32) {
         if self.presence == (dy, opacity) {
             return;
         }
-        self.presence = (dy, opacity);
         let glass = self.target.as_ref().map(|t| {
             t.set_presence(dy, opacity)
                 .and_then(|()| t.commit())
@@ -27,12 +26,18 @@ impl GlassWindow {
                 .and_then(|()| o.commit())
                 .map_err(|e| format!("overlay presence: {e}"))
         });
+        let mut failed = false;
         for e in [glass, overlay]
             .into_iter()
             .flatten()
             .filter_map(Result::err)
         {
+            failed = true;
             self.report(e);
+        }
+        // Remembered only when it is on screen: a failed final `(0, 1)` is asked for again, not taken for done.
+        if !failed {
+            self.presence = (dy, opacity);
         }
     }
 }

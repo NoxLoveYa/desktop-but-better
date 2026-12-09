@@ -52,6 +52,8 @@ impl Panel {
             // Nothing to start: the run that plays (if one does) ends at the right place.
             return Reply::IDLE;
         }
+        // A new move: a change the last one expected and that never came is not waited for any more.
+        self.expected_dpi = None;
         if self.motion.leave() {
             self.drag.cancel();
             self.pressed = None;

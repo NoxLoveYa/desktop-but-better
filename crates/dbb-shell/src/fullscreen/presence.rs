@@ -108,11 +108,6 @@ impl<C: ClockControl> Presence<C> {
         self.limit.set(ratio, refresh_hz);
     }
 
-    /// Acknowledges a frame of the clock; `false`: an older one than the latest posted, to skip.
-    pub fn ack(&self, lparam: windows::Win32::Foundation::LPARAM) -> bool {
-        self.anim.clock().ack(lparam)
-    }
-
     /// A run is on (the clock is held).
     pub fn is_running(&self) -> bool {
         self.phase != Phase::Rest

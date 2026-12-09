@@ -55,6 +55,9 @@ impl OverlayTarget {
                 .map_err(CompError::at("target.SetRoot"))?;
             device.Commit().map_err(CompError::at("Commit"))?;
             let opacity = visual.cast::<IDCompositionVisual3>().ok();
+            if opacity.is_none() {
+                log::info!("overlay visual has no opacity interface: a bar's presence slides without fading");
+            }
             Ok(Self {
                 device,
                 _target: target,
@@ -67,7 +70,7 @@ impl OverlayTarget {
     /// The window-level presence of the overlay: the whole visual (the swap chain with the text, the icons and, in
     /// refraction, the glass) moves `dy` pixels down (negative: up) and takes `opacity` (0 to 1). Two property sets, no
     /// redraw of the swap chain; the caller commits ([`OverlayTarget::commit`]). Without the opacity interface only the
-    /// move is made ([`OverlayTarget::fades`]).
+    /// move is made (logged once when the overlay is made).
     pub fn set_presence(&self, dy: f32, opacity: f32) -> Result<(), CompError> {
         // SAFETY: plain calls on the live visual.
         unsafe {
@@ -80,11 +83,6 @@ impl OverlayTarget {
             }
         }
         Ok(())
-    }
-
-    /// The visual can take an opacity ([`OverlayTarget::set_presence`] fades it).
-    pub fn fades(&self) -> bool {
-        self.opacity.is_some()
     }
 
     /// The visual that holds the swap chain.
