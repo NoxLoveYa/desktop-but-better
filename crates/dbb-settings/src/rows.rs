@@ -82,6 +82,8 @@ pub struct Row {
     pub hint: &'static str,
     pub control: Control,
     pub gate: Option<Gate>,
+    /// A second gate: the row is usable while `gate` or this one is open (`gate` is set too).
+    pub gate_or: Option<Gate>,
 }
 
 const fn row(
@@ -100,6 +102,7 @@ const fn row(
         hint,
         control,
         gate: None,
+        gate_or: None,
     }
 }
 
@@ -118,6 +121,17 @@ const fn when(key: &'static str, name: &'static str, r: Row) -> Row {
     Row {
         gate: Some(Gate { key, name }),
         ..r
+    }
+}
+
+/// The row is usable while either switch is on (`"true"`): `key` or `other`.
+const fn when_either(key: &'static str, other: &'static str, r: Row) -> Row {
+    Row {
+        gate_or: Some(Gate {
+            key: other,
+            name: "true",
+        }),
+        ..when(key, "true", r)
     }
 }
 
@@ -149,15 +163,16 @@ pub fn clamp_num(num: &Num, v: f64, integer: bool) -> f64 {
     }
 }
 
-/// True while the row's gate (if any) is open in `s`.
+/// True while the row's gate (if any) is open in `s`: the first gate, or the second one when the row has two.
 pub fn is_enabled(row: &Row, s: &Settings) -> bool {
+    let open = |g: Gate| match get(s, g.key) {
+        Some(Value::Name(n)) => n == g.name,
+        Some(Value::Bool(b)) => g.name == if b { "true" } else { "false" },
+        _ => false,
+    };
     match row.gate {
         None => true,
-        Some(g) => match get(s, g.key) {
-            Some(Value::Name(n)) => n == g.name,
-            Some(Value::Bool(b)) => g.name == if b { "true" } else { "false" },
-            _ => false,
-        },
+        Some(g) => open(g) || row.gate_or.is_some_and(open),
     }
 }
 

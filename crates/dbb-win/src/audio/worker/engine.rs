@@ -257,7 +257,8 @@ impl Core {
             console.as_deref(),
             self.default_id(eCommunications).as_deref(),
         );
-        match self.policy.as_ref().map(|p| p.set_default(id, roles)) {
+        let steps = roles.steps(|r| self.default_id(r));
+        match self.policy.as_ref().map(|p| p.set_default(id, &steps)) {
             None => {}
             Some(Ok(())) => self.tracker.begin(id, Instant::now()),
             Some(Err(e)) => {

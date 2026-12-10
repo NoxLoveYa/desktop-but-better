@@ -4,6 +4,7 @@ use crate::apps::Tracker;
 use crate::bar::Rect;
 use crate::guard::GuardLink;
 use crate::msgs;
+use crate::top_bar::compose::Item;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::{App, DevPopover};
@@ -160,6 +161,10 @@ impl App {
             return;
         };
         let strip = bar.glass().rect();
+        let device = bar.device.clone();
+        // The items that sit left of the microphone move with it (it comes and goes): their real slot, else the guess.
+        let slot =
+            |item: Item, guess: (i32, i32)| self.top.item_span(&device, item).unwrap_or(guess);
         let (left, right) = match kind {
             DevPopover::Calendar => (strip.right - 140, strip.right - 10),
             DevPopover::About => (strip.left + 10, strip.left + 50),
@@ -169,11 +174,13 @@ impl App {
             DevPopover::Battery => (strip.right - 264, strip.right - 232),
             DevPopover::Tray => (strip.right - 296, strip.right - 264),
             // The microphone is left of the speaker, the display item left of the microphone; the tray row and the media
-            // item are left of them.
-            DevPopover::Microphone => (strip.right - 328, strip.right - 296),
-            DevPopover::Display => (strip.right - 360, strip.right - 328),
+            // item are left of them. The guesses assume the microphone is shown.
+            DevPopover::Microphone => {
+                slot(Item::Microphone, (strip.right - 328, strip.right - 296))
+            }
+            DevPopover::Display => slot(Item::Display, (strip.right - 360, strip.right - 328)),
             // The media item is the innermost of the right group, left of the tray row.
-            DevPopover::Media => (strip.right - 484, strip.right - 368),
+            DevPopover::Media => slot(Item::MediaInfo, (strip.right - 484, strip.right - 368)),
         };
         let item = Rect {
             left,

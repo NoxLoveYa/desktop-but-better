@@ -162,7 +162,9 @@ fn is_system(k: &RowKey) -> bool {
 
 /// The order the rows keep (6.3): `old` is what the popover shows, `new` the order of a fresh read. A row that is still
 /// there keeps its place; a new one goes at the end (before the system sounds); a row that is gone stays while the
-/// pointer is in the section and closes up once it is not. With no `old` the order is the fresh one.
+/// pointer is in the section and closes up once it is not. The system sounds row follows the current output (its key
+/// holds the device): a new one takes the place of the old one, there are never two. With no `old` the order is the
+/// fresh one.
 pub fn merge(old: &[RowKey], new: &[RowKey], pointer_in_section: bool) -> Vec<RowKey> {
     if old.is_empty() {
         return new.to_vec();
@@ -173,6 +175,12 @@ pub fn merge(old: &[RowKey], new: &[RowKey], pointer_in_section: bool) -> Vec<Ro
         .cloned()
         .collect();
     for k in new.iter().filter(|k| !old.contains(k)) {
+        if is_system(k) {
+            if let Some(shown) = out.iter_mut().find(|o| is_system(o)) {
+                *shown = k.clone();
+                continue;
+            }
+        }
         let at = if !is_system(k) && out.last().is_some_and(is_system) {
             out.len() - 1
         } else {
