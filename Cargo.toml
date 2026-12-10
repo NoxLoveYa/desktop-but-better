@@ -107,6 +107,10 @@ windows = { version = "=0.62.2", features = [
     "Win32_NetworkManagement_NetManagement",
     # dbb-win search_index (the 2 s command timeout: DBPROP and ICommandProperties::SetProperties are gated by it).
     "Win32_Storage_IndexServer",
+    # Status items (docs/status-items-extra.md 3.4, W0): TSF for the keyboard layout item, Bluetooth radio and devices,
+    # the Bluetooth audio KS reconnect, D3DKMT for GPU load and temperature. Added up front for the wave 1 packages.
+    "Win32_UI_TextServices", "Devices_Radios", "Devices_Bluetooth", "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Enumeration", "Win32_Media_KernelStreaming", "Wdk_Graphics_Direct3D",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;
