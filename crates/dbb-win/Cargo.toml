@@ -23,3 +23,5 @@ windows-core = { workspace = true }
 windows-numerics = { workspace = true }
 # `IAsyncOperation` for the media module's async calls (the `windows` crate does not re-export it).
 windows-future = { workspace = true }
+# `IIterable<HSTRING>` for the Bluetooth device watchers' property lists.
+windows-collections = { workspace = true }

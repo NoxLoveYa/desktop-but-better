@@ -460,6 +460,7 @@ dependencies = [
  "serde_json",
  "wgpu",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-future",
  "windows-numerics",
