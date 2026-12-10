@@ -59,7 +59,8 @@ pub fn flag(mode: Topology) -> SET_DISPLAY_CONFIG_FLAGS {
 }
 
 /// The mode of one `SDC_TOPOLOGY_*` flag; `None` for anything else (and for a combination).
-pub fn from_flag(flag: SET_DISPLAY_CONFIG_FLAGS) -> Option<Topology> {
+#[cfg(test)]
+fn from_flag(flag: SET_DISPLAY_CONFIG_FLAGS) -> Option<Topology> {
     MODES.into_iter().find(|&m| self::flag(m) == flag)
 }
 

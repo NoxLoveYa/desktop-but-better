@@ -159,12 +159,16 @@ fn the_mode_rows_need_two_valid_modes_and_follow_the_pending_revert() {
 #[test]
 fn the_error_line_names_the_mode_and_the_code() {
     assert_eq!(
-        mode_error_text(Topology::Extend, Win32Error(1610)),
+        mode_error_text(ModeFailure::Switch(Topology::Extend), Win32Error(1610)),
         "Windows could not switch to Extend (error 1610)"
     );
     assert_eq!(
-        mode_error_text(Topology::External, Win32Error(31)),
+        mode_error_text(ModeFailure::Switch(Topology::External), Win32Error(31)),
         "Windows could not switch to Second screen only (error 31)"
+    );
+    assert_eq!(
+        mode_error_text(ModeFailure::Revert, Win32Error(1610)),
+        "Windows could not restore the previous display mode (error 1610)"
     );
 }
 
@@ -239,7 +243,7 @@ fn the_mode_line_is_the_pending_revert_or_the_last_failure() {
     let all = valid(&[Topology::Clone, Topology::Extend]);
     let mut i = inputs(&b, &[None], &[false]);
     i.modes = Some(all);
-    i.mode_error = Some((Topology::Clone, Win32Error(1610)));
+    i.mode_error = Some((ModeFailure::Switch(Topology::Clone), Win32Error(1610)));
     let m = Model::build(&snap, &i);
     assert_eq!(
         m.mode_line.as_deref(),

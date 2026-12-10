@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 
 use dbb_win::display::{
     topology::{Modes, Outcome, Win32Error},
-    TargetId, Topology,
+    TargetId,
 };
+
+use crate::display::ModeFailure;
 
 /// How long after the worker reported an HDR write the popover still expects display changes (5.4).
 pub const HDR_GRACE: Duration = Duration::from_secs(3);
@@ -74,8 +76,8 @@ impl HdrBusy {
 /// Failures to show once: the popover takes them when it reads ([`take_news`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct News {
-    /// The mode that could not be set and why ("Windows could not switch to Extend (error 1610)").
-    pub mode_error: Option<(Topology, Win32Error)>,
+    /// The mode change that did not work and why ("Windows could not switch to Extend (error 1610)").
+    pub mode_error: Option<(ModeFailure, Win32Error)>,
     /// Displays whose HDR write failed ("Could not switch HDR").
     pub hdr_failed: Vec<TargetId>,
 }

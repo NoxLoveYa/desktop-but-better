@@ -6,16 +6,22 @@ use std::time::{Duration, Instant};
 
 use dbb_win::display::topology::{self, Outcome};
 use dbb_win::display::{ddc, Job};
+use windows::Win32::{
+    Foundation::{HANDLE, WAIT_FAILED},
+    UI::WindowsAndMessaging::{
+        MsgWaitForMultipleObjects, PeekMessageW, MSG, PM_NOREMOVE, PM_QS_SENDMESSAGE,
+        QS_SENDMESSAGE,
+    },
+};
 
-use crate::display::{self, Applied, QuitStep, Stage};
+use crate::display::{self, Applied, ModeFailure, QuitStep, Stage};
 use crate::msgs::{self, Confirm};
 
 use super::App;
 
-/// How long the quit path waits for the screens to be back as they were: the revert is a mode set (a second or two).
-const QUIT_WAIT: Duration = Duration::from_secs(3);
-/// The pause between two looks at the worker's outcomes while quitting. Only a quit with a change pending ever waits.
-const QUIT_STEP: Duration = Duration::from_millis(10);
+/// How long the quit path waits for the screens to be back as they were: the revert is a mode set, which a slow monitor
+/// or a busy driver may take several seconds over.
+const QUIT_WAIT: Duration = Duration::from_secs(6);
 
 impl App {
     /// `top_bar.display` changed, or the app started: the item comes or goes, an open display popover closes when it is
@@ -30,8 +36,7 @@ impl App {
     /// Nothing runs for the item while it is off and no mode change is pending. While it is on the workers start with the
     /// popover's first job (`display::send`, `ddc::read`) and end on their own after their idle time.
     fn sync_display_service(&self) {
-        let busy = display::pending().busy();
-        if !display::service_wanted(display::item_on(), busy) {
+        if !display::service_running() {
             display::stop();
         }
     }
@@ -64,7 +69,7 @@ impl App {
                         self.open_confirm(false);
                     }
                     (Applied::Failed, Err(e)) => {
-                        display::set_mode_error(mode, e);
+                        display::set_mode_error(ModeFailure::Switch(mode), e);
                         self.sync_display_service();
                     }
                     _ => {}
@@ -72,7 +77,10 @@ impl App {
             }
             Outcome::Reverted(result) => {
                 if let Err(e) = result {
+                    // Both restores failed (the worker tried the saved configuration, then the old mode): the new mode
+                    // stays, and the popover says so the next time it opens.
                     log::warn!("display: the revert failed: {e}");
+                    display::set_mode_error(ModeFailure::Revert, e);
                 }
                 display::with_pending(|p| p.reverted());
                 self.sync_display_service();
@@ -87,6 +95,8 @@ impl App {
             Confirm::Keep => {
                 if display::with_pending(|p| p.keep()) {
                     msgs::kill_timer(msgs::TIMER_DISPLAY_REVERT);
+                    // The worker keeps the saved configuration until it is told; it sends no outcome back.
+                    let _ = topology::send(Job::Keep);
                     self.close_confirm();
                     self.sync_display_service();
                 }
@@ -144,26 +154,30 @@ impl App {
         self.open_popover_as(request, pinned);
     }
 
-    /// Closes the confirmation, pinned or not (its own close answers nothing: the token is stale then).
+    /// Closes the confirmation, pinned or not (its own close answers nothing: the token is stale then). Never another
+    /// popup: the active one is closed only when it is the confirmation (the user may have opened a popover since).
     fn close_confirm(&mut self) {
         display::next_confirm_token();
         if display::confirm_pinned() {
             crate::popup::close_pinned(display::CONFIRM_ID);
         } else {
-            crate::popup::dismiss();
+            crate::popup::dismiss_widget(display::CONFIRM_ID);
         }
         display::set_confirm_pinned(false);
     }
 
     /// The monitors changed (`changed`: a display change or a monitor that came, went or moved; a mere scale refresh of a
     /// bar is not one). A display change ends every DDC worker (the handles of a changed topology are not trusted
-    /// again). The confirmation of a pending mode is made again on a monitor that exists: the change it waits for is the
-    /// one that moved the monitors.
+    /// again), so an open display popover is told: it takes a new snapshot and reads its monitors again. The
+    /// confirmation of a pending mode is made again on a monitor that exists: the change it waits for is the one that
+    /// moved the monitors.
     pub(super) fn display_monitors_changed(&mut self, changed: bool) {
         if !changed {
             return;
         }
         ddc::stop_all();
+        display::mark_snapshot_stale();
+        crate::popup::content_changed();
         if matches!(display::pending().stage(), Stage::Pending { .. }) {
             let pinned = display::confirm_pinned();
             self.close_confirm();
@@ -173,8 +187,17 @@ impl App {
 
     /// Before the app quits: a mode that waits for its answer goes back first (`docs/display-item.md` 9), so the user is
     /// not left with a screen they did not keep. Waits for the worker's outcomes, at most [`QUIT_WAIT`]; only a quit with a
-    /// change in progress ever waits. A normal exit only: a crash leaves the new mode, as Win+P would.
+    /// change in progress ever waits, and it blocks on the worker's wake-up ([`wait_for_news`]), never on a timer tick. A
+    /// normal exit only: a crash, a logoff or a shutdown leaves the new mode, as Win+P would.
     pub(super) fn revert_before_quit(&mut self) {
+        if display::pending().quit_step() == QuitStep::Done {
+            return;
+        }
+        // Made before the first look at the outcomes: a notification after it sets the event, one before it is in them.
+        let Some(wake) = msgs::wake_event() else {
+            log::warn!("display: no event to wait on; the display mode is not reverted");
+            return;
+        };
         let end = Instant::now() + QUIT_WAIT;
         loop {
             match display::pending().quit_step() {
@@ -196,11 +219,36 @@ impl App {
             for outcome in topology::take() {
                 display::with_pending(|p| display::settle(p, &outcome, now));
             }
+            if display::pending().quit_step() == QuitStep::Done {
+                return;
+            }
             if now >= end {
                 log::warn!("display: the display mode was not reverted in time; leaving");
                 return;
             }
-            std::thread::sleep(QUIT_STEP);
+            if !wait_for_news(wake, end - now) {
+                log::warn!("display: waiting for the display worker failed; leaving");
+                return;
+            }
         }
     }
+}
+
+/// Blocks until the worker's wake-up event is set, a message is sent to this thread or `timeout` passes. `false` when the
+/// wait itself failed. The messages sent to the thread (explorer's, other windows') are handled here so the senders do
+/// not stall for the length of the wait; posted ones stay in the queue, where nothing reads them any more.
+fn wait_for_news(wake: HANDLE, timeout: Duration) -> bool {
+    let ms = u32::try_from(timeout.as_millis())
+        .unwrap_or(u32::MAX)
+        .max(1);
+    // SAFETY: plain calls; `wake` is an event that is never closed, `msg` a local the call fills.
+    unsafe {
+        let r = MsgWaitForMultipleObjects(Some(&[wake]), false, ms, QS_SENDMESSAGE);
+        if r == WAIT_FAILED {
+            return false;
+        }
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+    true
 }

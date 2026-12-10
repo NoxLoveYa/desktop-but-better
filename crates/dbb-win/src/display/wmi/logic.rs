@@ -115,14 +115,20 @@ impl State {
 
     /// A write of `value` succeeded: its event will follow.
     pub(super) fn sent(&mut self, value: u8) {
+        self.sent_superseded(value);
+        if self.brightness != Brightness::NotResponding {
+            self.brightness = Brightness::Level { percent: value };
+        }
+    }
+
+    /// A write of `value` succeeded while a newer value waits to be sent: its echo is expected, but the row does not
+    /// show it (the newer value is the one the user sees).
+    pub(super) fn sent_superseded(&mut self, value: u8) {
         if self.pending.len() == MAX_PENDING_ECHOES {
             self.pending.pop_front();
         }
         self.pending.push_back(value);
         self.failures = 0;
-        if self.brightness != Brightness::NotResponding {
-            self.brightness = Brightness::Level { percent: value };
-        }
     }
 
     /// A write failed; `true` once it failed too often (the row turns to `NotResponding`).

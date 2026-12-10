@@ -81,11 +81,6 @@ impl Watch {
     pub fn is_empty(&self) -> bool {
         self.subscriptions.is_empty()
     }
-
-    /// How many monitors are subscribed.
-    pub fn len(&self) -> usize {
-        self.subscriptions.len()
-    }
 }
 
 fn subscribe(monitor: isize, notify: &Notify) -> Result<Subscription> {

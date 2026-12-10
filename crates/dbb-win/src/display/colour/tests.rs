@@ -34,5 +34,4 @@ fn no_monitors_make_an_empty_watch() {
     let notify: Notify = std::sync::Arc::new(|| {});
     let w = watch(&[], &notify);
     assert!(w.is_empty());
-    assert_eq!(w.len(), 0);
 }

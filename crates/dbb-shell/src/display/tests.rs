@@ -32,6 +32,41 @@ fn the_setting_does_not_touch_a_pending_change() {
 }
 
 #[test]
+fn the_snapshot_is_stale_once_after_a_display_change_or_a_colour_event() {
+    take_snapshot_stale();
+    assert!(
+        !take_snapshot_stale(),
+        "a brightness notification marks nothing"
+    );
+    mark_snapshot_stale();
+    assert!(take_snapshot_stale());
+    assert!(!take_snapshot_stale(), "once");
+    // The colour event's notify marks it and posts (no app window in a test: the post fails quietly).
+    colour_notify()();
+    assert!(take_snapshot_stale());
+    notify()();
+    assert!(!take_snapshot_stale(), "the plain notify does not");
+}
+
+#[test]
+fn a_mode_failure_is_taken_once() {
+    take_mode_error();
+    set_mode_error(ModeFailure::Revert, Win32Error(1610));
+    assert_eq!(
+        take_mode_error(),
+        Some((ModeFailure::Revert, Win32Error(1610)))
+    );
+    assert_eq!(take_mode_error(), None);
+    set_mode_error(ModeFailure::Switch(Topology::Extend), Win32Error(31));
+    set_mode_error(ModeFailure::Revert, Win32Error(5));
+    assert_eq!(
+        take_mode_error(),
+        Some((ModeFailure::Revert, Win32Error(5))),
+        "the latest one"
+    );
+}
+
+#[test]
 fn a_new_confirmation_makes_the_old_ones_token_stale() {
     let first = next_confirm_token();
     assert_eq!(confirm_token(), first);

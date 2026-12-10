@@ -13,7 +13,8 @@ use windows::Win32::{
 mod display;
 pub use display::post_confirm;
 pub use display::{
-    post_display, take_confirms, take_display, Confirm, TIMER_DISPLAY_REVERT, WM_APP_DISPLAY,
+    post_display, take_confirms, take_display, wake_event, Confirm, TIMER_DISPLAY_REVERT,
+    WM_APP_DISPLAY,
 };
 
 /// `uCallbackMessage` of every bar's app-bar registration: explorer sends it to the bar window. `wParam` is the

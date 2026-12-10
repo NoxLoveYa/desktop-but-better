@@ -4,9 +4,12 @@
 //! It follows `dbb_win::network`: a `Job` channel, a generation counter (`stop` never waits, so a hung mode-set call can
 //! neither block the UI nor publish late), the results behind a mutex ([`take`]) and a `notify` that only posts a
 //! message. It is MTA and runs the laptop panel's jobs too (`Read`, `Write`, `Watch`: `super::panel`). It ends on its own
-//! 5 s after its last job, unless it holds a saved configuration (kept for [`SAVED_KEPT`]: the app's revert timer is
-//! 15 s, and there is no "keep" job, so an idle worker cannot lose a pending revert) or the panel's event query runs
-//! (`Job::Watch(true)` until `Job::Watch(false)`). The next [`send`] starts it again.
+//! 5 s after its last job, unless it holds a saved configuration or the panel's event query runs (`Job::Watch(true)`
+//! until `Job::Watch(false)`). The next [`send`] starts it again.
+//!
+//! The saved configuration stays until the app answers: `Job::Keep` drops it, `Job::Revert` uses it. The app's 15 s
+//! timer runs from the `Applied` outcome, so the worker counts its own limit ([`SAVED_KEPT`], a safety net for a lost
+//! answer) from the moment the mode set returned, never from before it: a mode set may take seconds.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,8 +31,9 @@ const IDLE: Duration = Duration::from_secs(5);
 /// How long a worker that holds the panel's event query blocks for a job: the popover that wants the events is open, so
 /// the worker stays (the app's `Job::Watch(false)` ends the wait for it). Not a poll: it only bounds one block.
 const WATCHING: Duration = Duration::from_secs(3600);
-/// How long a saved configuration is kept: the app's revert deadline (15 s) and a margin.
-const SAVED_KEPT: Duration = Duration::from_secs(20);
+/// How long a saved configuration is kept at most, counted from the end of the mode set. The app answers long before
+/// (`Job::Keep` or `Job::Revert`, 15 s); this only frees it when no answer ever comes.
+const SAVED_KEPT: Duration = Duration::from_secs(60);
 
 /// What a job produced; [`take`] hands them to the UI in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +63,8 @@ pub(super) trait Ccd {
     fn hdr_write(&mut self, target: TargetId, on: bool) -> Result<(), Win32Error>;
     /// Runs `Read`, `Write` or `Watch` on the laptop panel. `true` while its event query runs.
     fn panel(&mut self, job: Job) -> bool;
+    /// The time now; read after a mode set returns, which stamps the saved configuration.
+    fn now(&mut self) -> Instant;
 }
 
 struct System {
@@ -81,9 +87,13 @@ impl Ccd for System {
     fn hdr_write(&mut self, target: TargetId, on: bool) -> Result<(), Win32Error> {
         hdr::hdr_write(target, on)
     }
+    fn now(&mut self) -> Instant {
+        Instant::now()
+    }
 }
 
-/// The worker's state: the configuration `Job::Topology` saved, and when; whether the panel's event query runs.
+/// The worker's state: the configuration `Job::Topology` saved, and when its mode set returned; whether the panel's
+/// event query runs.
 #[derive(Default)]
 pub(super) struct Core {
     saved: Option<(Saved, Instant)>,
@@ -92,18 +102,14 @@ pub(super) struct Core {
 
 impl Core {
     /// Runs one job. The CCD jobs return their outcome; the panel jobs (`Read`, `Write`, `Watch`) publish through the
-    /// panel itself and return `None`, as does `Stop`.
-    pub(super) fn handle(
-        &mut self,
-        job: Job,
-        system: &mut impl Ccd,
-        now: Instant,
-    ) -> Option<Outcome> {
+    /// panel itself and return `None`, as do `Keep` and `Stop`.
+    pub(super) fn handle(&mut self, job: Job, system: &mut impl Ccd) -> Option<Outcome> {
         match job {
             Job::Validate => Some(Outcome::Validated(system.validate_all())),
             Job::Topology(mode) => {
                 let result = system.apply(mode).map(|saved| {
-                    self.saved = Some((saved, now));
+                    // After the call: it may have taken seconds, and the app's timer starts at its outcome.
+                    self.saved = Some((saved, system.now()));
                 });
                 if let Err(e) = result {
                     log::warn!("display: switching to {mode:?} failed: {e}");
@@ -119,6 +125,10 @@ impl Core {
                     log::warn!("display: revert failed: {e}");
                 }
                 Some(Outcome::Reverted(result))
+            }
+            Job::Keep => {
+                self.saved = None;
+                None
             }
             Job::Hdr { target, on } => Some(Outcome::Hdr {
                 target,
@@ -301,7 +311,7 @@ fn worker(generation: u64, queue: Receiver<Job>, notify: Notify) {
         if job == Job::Stop {
             break;
         }
-        if let Some(outcome) = core.handle(job, &mut system, Instant::now()) {
+        if let Some(outcome) = core.handle(job, &mut system) {
             if !publish(generation, outcome, &notify) {
                 break;
             }

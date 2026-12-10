@@ -2,7 +2,7 @@ use super::bridge::News;
 use super::keys::focus_order;
 use super::model::Pill;
 use super::*;
-use dbb_win::display::{topology::Modes, Brightness, Hdr};
+use dbb_win::display::{topology::Modes, Brightness, Hdr, Topology};
 use dbb_win::text::TextStyle;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,15 +22,36 @@ struct World {
     switching: Vec<TargetId>,
     expects: bool,
     log: Vec<String>,
+    /// A display change, a colour event or an HDR outcome came: the next read takes a new snapshot.
+    stale: bool,
+    /// How many snapshots were taken.
+    snapshots: usize,
+    /// Displays whose DDC worker a display change ended (`ddc::stop_all`); a read starts it again.
+    untracked: Vec<TargetId>,
 }
 
 type Shared = Rc<RefCell<World>>;
 
 struct Fake(Shared);
 
+impl World {
+    /// What the app does on a display change: the snapshot is stale and every DDC worker is gone.
+    fn display_change(&mut self) {
+        self.stale = true;
+        self.untracked = self.displays.iter().map(|d| d.target).collect();
+    }
+}
+
 impl Host for Fake {
+    fn snapshot_stale(&self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().stale)
+    }
+    fn tracked(&self, d: &Monitor) -> bool {
+        !self.0.borrow().untracked.contains(&d.target)
+    }
     fn snapshot(&self, bar: Option<isize>) -> Snapshot {
-        let w = self.0.borrow();
+        let mut w = self.0.borrow_mut();
+        w.snapshots += 1;
         let mut displays = w.displays.clone();
         model::bar_first(&mut displays, bar);
         Snapshot {
@@ -41,13 +62,19 @@ impl Host for Fake {
     }
     fn brightness(&self, d: &Monitor) -> Brightness {
         let w = self.0.borrow();
+        if w.untracked.contains(&d.target) {
+            // No worker: the row has nothing to show but the cached level.
+            return Brightness::Checking { cached: None };
+        }
         w.brightness
             .iter()
             .find(|(p, _)| *p == d.path)
             .map_or(Brightness::Checking { cached: None }, |(_, b)| *b)
     }
     fn read(&self, d: &Monitor) {
-        self.0.borrow_mut().log.push(format!("read {}", d.name));
+        let mut w = self.0.borrow_mut();
+        w.untracked.retain(|t| *t != d.target);
+        w.log.push(format!("read {}", d.name));
     }
     fn write(&self, d: &Monitor, percent: u8) -> bool {
         let mut w = self.0.borrow_mut();

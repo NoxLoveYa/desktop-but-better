@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use dbb_win::display::{
     colour, ddc, snapshot,
-    topology::{self, Modes},
+    topology::{self, Modes, Outcome},
     Brightness, Display as Monitor, Job, Snapshot, Topology,
 };
 
@@ -26,8 +26,14 @@ pub trait Host {
     fn item_on(&self) -> bool;
     /// The active displays, `bar` (the `HMONITOR` of the bar that opened the popover) first.
     fn snapshot(&self, bar: Option<isize>) -> Snapshot;
+    /// A display change, a colour event or an HDR outcome came since the last call: the snapshot is out of date. Takes the
+    /// flag. A brightness notification does not set it.
+    fn snapshot_stale(&self) -> bool;
     /// What the brightness row of `display` shows, with the session's cached level filled in.
     fn brightness(&self, display: &Monitor) -> Brightness;
+    /// The brightness of `display` has a worker that [`Host::read`] started (or needs none: the laptop panel, a source
+    /// without a monitor). `false` after a display change ended the DDC workers.
+    fn tracked(&self, display: &Monitor) -> bool;
     /// Asks for a fresh read of the brightness of `display` (starts its worker).
     fn read(&self, display: &Monitor);
     /// Puts `percent` in the mailbox of `display`'s worker; `false` when nothing was queued.
@@ -78,6 +84,14 @@ impl Host for Live {
         snap
     }
 
+    fn snapshot_stale(&self) -> bool {
+        app::take_snapshot_stale()
+    }
+
+    fn tracked(&self, display: &Monitor) -> bool {
+        Self::panel(display) || display.monitor == 0 || ddc::state(display.monitor).is_some()
+    }
+
     fn brightness(&self, display: &Monitor) -> Brightness {
         let cached = bridge::cached(&display.path);
         let state = if Self::panel(display) {
@@ -124,6 +138,10 @@ impl Host for Live {
     fn news(&self) -> News {
         let now = Instant::now();
         for outcome in app::take_outcomes() {
+            // The HDR state of a display is in the snapshot.
+            if matches!(outcome, Outcome::Hdr { .. }) {
+                app::mark_snapshot_stale();
+            }
             bridge::absorb(&outcome, now);
         }
         News {
@@ -167,14 +185,15 @@ impl Host for Live {
 
     fn session(&self, open: bool, displays: &[Monitor]) {
         ddc::set_open(open);
-        // Only a laptop panel has a WMI event query to start or end (and the worker is started by a job).
-        if displays.iter().any(Self::panel) {
+        // Only a laptop panel has a WMI event query to start or end (and the worker is started by a job). With the item
+        // off (the popover closes because of it) the app stopped the worker: a job would start it again for nothing.
+        if displays.iter().any(Self::panel) && app::service_running() {
             app::send(Job::Watch(open));
         }
     }
 
     fn watch(&self, displays: &[Monitor]) -> Option<colour::Watch> {
-        let watch = colour::watch(&colour::monitors_of(displays), &app::notify());
+        let watch = colour::watch(&colour::monitors_of(displays), &app::colour_notify());
         (!watch.is_empty()).then_some(watch)
     }
 }

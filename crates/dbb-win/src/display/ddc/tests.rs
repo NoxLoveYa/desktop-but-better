@@ -14,7 +14,6 @@ fn nothing_is_known_of_a_monitor_without_a_worker() {
     let monitor = 0x7fff_0001;
     assert_eq!(state(monitor), None);
     assert!(!write(monitor, 50));
-    stop(monitor);
 }
 
 /// The `HMONITOR`s of the desktop.

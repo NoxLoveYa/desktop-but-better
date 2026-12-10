@@ -213,7 +213,7 @@ pub const ROWS: &[Row] = &[
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.media", "Media", "A plate behind the media item.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.window_title", "Window title", "Show the title of the front window after the app name.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.notification_icon", "Notification icon", "The icon right of the clock that opens the notification centre.", Control::Toggle),
-    row(Page::TopBar, "Items", "top_bar.display", "Display", "The display icon left of the speaker: a click opens brightness, HDR and the display mode; the mouse wheel changes this monitor's brightness.", Control::Toggle),
+    row(Page::TopBar, "Items", "top_bar.display", "Display", "The display icon left of the speaker: a click opens brightness, HDR and the display mode.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.volume", "Volume", "The speaker icon left of the clock: the mouse wheel changes the volume, a click opens the volume popover.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.network", "Network", "The Wi-Fi or Ethernet icon left of the clock: a click opens the connection and the Wi-Fi networks in range.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.battery", "Battery", "The battery icon and percentage left of the clock, on a PC that has a battery: a click opens the time left and the power mode.", Control::Toggle),

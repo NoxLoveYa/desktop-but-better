@@ -175,6 +175,11 @@ impl<B: Bus> Worker<'_, B> {
         }
     }
 
+    /// A newer wanted value waits, in the mailbox or in the coalescer.
+    fn newer_waits(&self) -> bool {
+        self.coalescer.has_pending() || self.cx.shared.mailbox().is_some()
+    }
+
     /// The mailbox waits for the probe: a value that came first is taken after it.
     fn take_mailbox(&mut self) {
         if !self.opened {
@@ -243,7 +248,11 @@ impl<B: Bus> Worker<'_, B> {
         self.busy(false);
         if taken {
             self.health.write_ok();
-            self.publish(Brightness::Level { percent });
+            // Only the newest value is the level: while a drag is ahead of the monitor, an older one that lands now
+            // would send the thumb back when the drag ends. The newer write publishes its own.
+            if !self.newer_waits() {
+                self.publish(Brightness::Level { percent });
+            }
             return;
         }
         match self.health.write_failed() {

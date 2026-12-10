@@ -8,7 +8,7 @@ use std::{
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
 use super::{
-    com,
+    com, lock,
     logic::{instance_matches, nearest_level, object_path, pair, State, MAX_WRITE_FAILURES},
     sink::{OnEvent, Subscription},
     Panel, Shared,
@@ -291,6 +291,85 @@ fn unsupported_clears_the_mailbox() {
     shared.set_unsupported();
     assert_eq!(shared.brightness(), Brightness::Unsupported);
     assert_eq!(shared.take(), None);
+}
+
+/// A shared state whose panel answered at `percent`.
+fn shared_at(percent: u8) -> Arc<Shared> {
+    let shared = Shared::new();
+    lock(&shared.state).read_done(percent, vec![0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
+    shared
+}
+
+#[test]
+fn a_write_that_is_the_newest_is_the_level_the_row_shows() {
+    let shared = shared_at(50);
+    shared.wrote(30);
+    assert_eq!(shared.brightness(), Brightness::Level { percent: 30 });
+}
+
+#[test]
+fn a_write_with_a_newer_value_waiting_leaves_the_row_alone() {
+    let shared = shared_at(50);
+    // The drag is ahead: 40 waits in the mailbox while 30 goes out.
+    assert!(shared.offer(40));
+    shared.wrote(30);
+    assert_eq!(
+        shared.brightness(),
+        Brightness::Level { percent: 50 },
+        "the row does not go back to 30"
+    );
+    // The newer one goes out and is the row.
+    assert_eq!(shared.take(), Some(40));
+    shared.wrote(40);
+    assert_eq!(shared.brightness(), Brightness::Level { percent: 40 });
+}
+
+#[test]
+fn the_echo_of_a_superseded_write_is_still_ours() {
+    let shared = shared_at(50);
+    shared.offer(40);
+    shared.wrote(30);
+    // Its event arrives: our own echo, not a change from elsewhere.
+    assert!(!lock(&shared.state).event(30));
+}
+
+#[test]
+fn a_superseded_write_still_resets_the_failure_count() {
+    let mut state = state_at(50);
+    for _ in 1..MAX_WRITE_FAILURES {
+        state.write_failed();
+    }
+    state.sent_superseded(40);
+    for _ in 1..MAX_WRITE_FAILURES {
+        assert!(!state.write_failed());
+    }
+    assert_eq!(state.brightness, Brightness::Level { percent: 50 });
+}
+
+#[test]
+fn clearing_the_mailbox_lets_the_next_offer_ask_for_a_job_again() {
+    // A `Job::Write` that found no panel left the value behind: `offer` said `false` for ever.
+    let shared = Shared::new();
+    assert!(shared.offer(30));
+    assert!(!shared.offer(40), "stuck: a write is believed to be queued");
+    shared.clear_mailbox();
+    assert!(shared.offer(50));
+}
+
+#[test]
+fn a_panel_that_opens_starts_checking_with_the_last_level_and_an_empty_mailbox() {
+    let shared = shared_at(70);
+    shared.offer(30);
+    shared.begin();
+    assert_eq!(
+        shared.brightness(),
+        Brightness::Checking { cached: Some(70) }
+    );
+    assert!(shared.offer(20), "no value from the old panel waits");
+    // Not responding or unsupported leaves no cache.
+    lock(&shared.state).brightness = Brightness::NotResponding;
+    shared.begin();
+    assert_eq!(shared.brightness(), Brightness::Checking { cached: None });
 }
 
 // ---- machine tests (`cargo test -p dbb-win display::wmi -- --ignored --nocapture`) ----

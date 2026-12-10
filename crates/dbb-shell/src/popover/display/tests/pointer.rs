@@ -103,6 +103,8 @@ fn a_click_on_the_hdr_pill_asks_the_worker_and_shows_the_pill_switching() {
     assert!(log(&w).is_empty());
     // The worker reported: HDR is on; a click now switches it off.
     w.borrow_mut().displays[0].hdr = Hdr::On { active: true };
+    // An HDR outcome makes the snapshot stale.
+    w.borrow_mut().stale = true;
     p.external_changed();
     assert_eq!(p.model.displays[0].pill, Some(Pill::On));
     click(&mut p, pill);

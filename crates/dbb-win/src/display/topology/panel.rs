@@ -28,8 +28,12 @@ pub(super) struct Holder {
 
 impl Holder {
     pub(super) fn new(notify: Notify) -> Self {
+        Self::with_shared(panel_shared(), notify)
+    }
+
+    fn with_shared(shared: Arc<Shared>, notify: Notify) -> Self {
         Self {
-            shared: panel_shared(),
+            shared,
             notify,
             panel: None,
             watching: false,
@@ -41,11 +45,12 @@ impl Holder {
     pub(super) fn run(&mut self, job: Job) -> bool {
         match job {
             Job::Read => self.read(),
-            Job::Write => {
-                if let Some(panel) = &mut self.panel {
-                    panel.write();
-                }
-            }
+            Job::Write => match &mut self.panel {
+                Some(panel) => panel.write(),
+                // No panel (never opened, or none paired): the value in the mailbox goes nowhere. Left there, the next
+                // `offer` would say "a write is queued" for the rest of the session and the slider would stay dead.
+                None => self.shared.clear_mailbox(),
+            },
             Job::Watch(on) => {
                 self.watching = on;
                 if let Some(panel) = &mut self.panel {
@@ -71,3 +76,6 @@ impl Holder {
         (self.notify)();
     }
 }
+
+#[cfg(test)]
+mod tests;

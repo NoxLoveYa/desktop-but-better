@@ -8,8 +8,8 @@
 //! * [`write`] from the slider or the wheel: puts the wanted percent in the worker's mailbox (the latest wins) and
 //!   returns at once; the worker sends it at most every [`MIN_GAP`] after the end of the last command.
 //! * [`set_open`] says whether the popover is open: a worker leaves 5 s after its last job while it is closed.
-//! * [`stop`] and [`stop_all`] (a display change: the handles of a changed topology are not trusted again). Neither
-//!   waits for a worker; a worker that was stopped publishes nothing any more.
+//! * [`stop_all`] (a display change: the handles of a changed topology are not trusted again). It does not wait for the
+//!   workers; a worker that was stopped publishes nothing any more. The caller reads the monitors again ([`read`]).
 //!
 //! The worker calls the `notify` given to [`read`] after each read or write that changed [`state`]. Nothing here runs
 //! on the UI thread but a lock and a channel send, and nothing polls: a worker blocks on its channel.
@@ -125,13 +125,6 @@ pub fn set_open(open: bool) {
     OPEN.store(open, Ordering::Release);
     for entry in all.iter().flat_map(HashMap::values) {
         let _ = entry.jobs.send(Job::Watch(open));
-    }
-}
-
-/// Stops the worker of `monitor` and forgets its state. Does not wait for it.
-pub fn stop(monitor: isize) {
-    if let Some(entry) = workers().as_mut().and_then(|all| all.remove(&monitor)) {
-        give_up(&entry);
     }
 }
 

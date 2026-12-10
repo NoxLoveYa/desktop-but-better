@@ -7,7 +7,7 @@
 //!
 //! * UI: [`Shared::offer`] (the slider and the wheel; send `Job::Write` only when it says `true`) and
 //!   [`Shared::brightness`] (the row, read in `external_changed`).
-//! * Worker, on its own thread: [`Panel::open`] when the first panel job arrives, then [`Panel::read`] for `Job::Read`,
+//! * Worker, on its own thread: [`Panel::open`] at each `Job::Read` (the old panel is dropped first), then
 //!   [`Panel::write`] for `Job::Write`, [`Panel::watch`] for `Job::Watch`; dropping the `Panel` cancels the event query.
 //!   Each of them calls `notify` after it changed what the UI reads.
 //!
@@ -45,7 +45,7 @@ use self::{
     logic::{pair, State},
     sink::Subscription,
 };
-use super::{Brightness, Display, Notify, TargetId};
+use super::{Brightness, Display, Notify};
 
 /// The namespace of the monitor brightness classes.
 const NAMESPACE: &str = "ROOT\\WMI";
@@ -89,6 +89,39 @@ impl Shared {
         lock(&self.mailbox).take()
     }
 
+    /// Drops a value nobody will send: the worker has no panel (or a new panel starts), and a value left in the mailbox
+    /// would make [`Shared::offer`] answer `false` for the rest of the session, so no `Job::Write` would ever follow.
+    pub(super) fn clear_mailbox(&self) {
+        self.take();
+    }
+
+    /// A write of `value` went through. It is the level the row shows only when nothing newer waits: a drag that is
+    /// ahead of the panel would otherwise see the thumb jump back to an older value when the write ends. The echo of
+    /// every written value is still dropped (`State::sent`).
+    fn wrote(&self, value: u8) {
+        let newest = lock(&self.mailbox).is_none();
+        let mut state = lock(&self.state);
+        if newest {
+            state.sent(value);
+        } else {
+            state.sent_superseded(value);
+        }
+    }
+
+    /// The state of a panel that is about to open: `Checking` with the last known level, and no value waiting from a
+    /// panel that is gone.
+    fn begin(&self) {
+        let mut state = lock(&self.state);
+        let cached = match state.brightness {
+            Brightness::Level { percent } => Some(percent),
+            Brightness::Checking { cached } => cached,
+            _ => None,
+        };
+        *state = State::new(cached);
+        drop(state);
+        self.clear_mailbox();
+    }
+
     /// Puts a value back for a retry, unless a newer one arrived meanwhile.
     fn put_back(&self, percent: u8) {
         lock(&self.mailbox).get_or_insert(percent);
@@ -110,7 +143,6 @@ pub struct Panel {
     shared: Arc<Shared>,
     notify: Notify,
     instance: String,
-    target: TargetId,
     setter: Option<Setter>,
     watch: Option<Subscription>,
 }
@@ -126,12 +158,7 @@ impl Panel {
         notify: &Notify,
         displays: &[Display],
     ) -> Result<Option<Self>> {
-        let cached = match lock(&shared.state).brightness {
-            Brightness::Level { percent } => Some(percent),
-            Brightness::Checking { cached } => cached,
-            _ => None,
-        };
-        *lock(&shared.state) = State::new(cached);
+        shared.begin();
         let panel = Self::bind(shared, notify, displays);
         match &panel {
             Ok(Some(_)) => {}
@@ -151,7 +178,7 @@ impl Panel {
         let services = com::connect(NAMESPACE)?;
         let instances = com::instances(&services)?;
         let names: Vec<&str> = instances.iter().map(|i| i.name.as_str()).collect();
-        let Some(&(instance, display)) = pair(&names, displays).first() else {
+        let Some(&(instance, _)) = pair(&names, displays).first() else {
             if !instances.is_empty() {
                 log::debug!(
                     "display: {} WMI brightness instance(s), none pairs with a display",
@@ -167,32 +194,9 @@ impl Panel {
             shared: Arc::clone(shared),
             notify: Arc::clone(notify),
             instance: found.name.clone(),
-            target: displays[display].target,
             setter: None,
             watch: None,
         }))
-    }
-
-    /// The display the panel was paired with.
-    pub fn target(&self) -> TargetId {
-        self.target
-    }
-
-    /// `Job::Read`: reads the current brightness again.
-    pub fn read(&mut self) {
-        match com::instances(&self.services) {
-            Ok(all) => match all
-                .iter()
-                .find(|i| i.name.eq_ignore_ascii_case(&self.instance))
-            {
-                Some(found) => {
-                    lock(&self.shared.state).read_done(found.current, found.levels.clone())
-                }
-                None => self.shared.set_unsupported(),
-            },
-            Err(e) => log::debug!("display: WMI brightness read: {e}"),
-        }
-        (self.notify)();
     }
 
     /// `Job::Write`: sends the percent in the mailbox, snapped to the nearest level; goes on while newer values arrive.
@@ -205,7 +209,7 @@ impl Panel {
             }
             let value = lock(&self.shared.state).snap(wanted);
             match self.send(value) {
-                Ok(()) => lock(&self.shared.state).sent(value),
+                Ok(()) => self.shared.wrote(value),
                 Err(e) => {
                     log::debug!("display: WmiSetBrightness({value}): {e}");
                     if !lock(&self.shared.state).write_failed() {

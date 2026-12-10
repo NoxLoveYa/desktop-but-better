@@ -169,7 +169,7 @@ fn a_hdr_failure_and_a_mode_failure_show_once() {
     let (mut p, w) = two_displays();
     let target = p.displays[0].target;
     w.borrow_mut().news = News {
-        mode_error: Some((Topology::Extend, Win32Error(1610))),
+        mode_error: Some((ModeFailure::Switch(Topology::Extend), Win32Error(1610))),
         hdr_failed: vec![target],
     };
     assert!(p.external_changed().redraw);
@@ -193,6 +193,7 @@ fn a_display_change_while_open_reads_the_new_displays() {
     w.borrow_mut()
         .brightness
         .push(("path-3".into(), Brightness::Level { percent: 10 }));
+    w.borrow_mut().stale = true;
     assert!(p.external_changed().redraw);
     assert_eq!(p.model.displays.len(), 3);
     assert_eq!(
@@ -210,8 +211,110 @@ fn a_display_change_while_open_reads_the_new_displays() {
     for n in 4..=6 {
         w.borrow_mut().displays.push(display(n, "More", Hdr::Off));
     }
+    w.borrow_mut().stale = true;
     p.external_changed();
     assert_eq!(p.model.displays.len(), model::MAX_DISPLAYS);
+}
+
+#[test]
+fn a_display_change_while_open_starts_the_ended_ddc_workers_again() {
+    let (mut p, w) = two_displays();
+    p.opened();
+    log(&w);
+    // An HDR toggle: the same monitors, but the app ended every DDC worker.
+    w.borrow_mut().display_change();
+    assert!(p.external_changed().redraw);
+    assert_eq!(log(&w), ["read Dell U2723QE", "read LG 27GL850"]);
+    assert!(
+        matches!(p.model.displays[0].slider, Slider::Busy { .. }),
+        "the rows wait for the new workers"
+    );
+    // The workers answered and posted: the sliders are alive again, and nothing is read twice.
+    assert!(p.external_changed().redraw);
+    assert_eq!(p.model.displays[0].slider, Slider::Level(50));
+    assert_eq!(p.model.displays[1].slider, Slider::Level(50));
+    assert!(log(&w).is_empty());
+    // A write reaches a worker now.
+    assert!(p.set_level(0, 70));
+    assert_eq!(log(&w), ["write Dell U2723QE 70"]);
+}
+
+#[test]
+fn a_display_change_that_ended_the_workers_reads_them_even_when_the_rows_looked_the_same() {
+    // The rows were still checking when the workers ended: the model does not change, the read must still happen.
+    let w = world(vec![display(1, "A", Hdr::Off)]);
+    w.borrow_mut().brightness[0].1 = Brightness::Checking { cached: None };
+    let mut p = popover_in(&w);
+    p.opened();
+    log(&w);
+    w.borrow_mut().display_change();
+    assert!(!p.external_changed().redraw);
+    assert_eq!(log(&w), ["read A"]);
+    assert_eq!(p.external_changed(), Reply::IDLE);
+    assert!(log(&w).is_empty());
+}
+
+#[test]
+fn a_closed_popover_reads_no_worker_on_a_display_change() {
+    let (mut p, w) = two_displays();
+    w.borrow_mut().display_change();
+    p.external_changed();
+    assert!(log(&w).is_empty(), "no session: no worker is started");
+}
+
+#[test]
+fn a_brightness_notification_takes_no_new_snapshot() {
+    let (mut p, w) = two_displays();
+    p.opened();
+    assert_eq!(w.borrow().snapshots, 1, "the open takes one");
+    for percent in [20, 30, 40] {
+        w.borrow_mut().brightness[0].1 = Brightness::Level { percent };
+        assert!(p.external_changed().redraw);
+        assert_eq!(p.model.displays[0].slider, Slider::Level(percent));
+    }
+    // The outcomes of the worker (an HDR failure, a mode error) fold into the model only.
+    let target = p.displays[0].target;
+    w.borrow_mut().news = News {
+        mode_error: None,
+        hdr_failed: vec![target],
+    };
+    assert!(p.external_changed().redraw);
+    assert_eq!(w.borrow().snapshots, 1);
+    // A display change, a colour event or an HDR outcome: one new snapshot, for that read only.
+    w.borrow_mut().stale = true;
+    p.external_changed();
+    assert_eq!(w.borrow().snapshots, 2);
+    p.external_changed();
+    assert_eq!(w.borrow().snapshots, 2);
+}
+
+#[test]
+fn a_stale_snapshot_during_a_drag_waits_for_the_release() {
+    let (mut p, w) = two_displays();
+    let (x, y) = at_slider(&p, 0, 80);
+    p.event(Event::MouseDown {
+        x,
+        y,
+        primary: true,
+    });
+    w.borrow_mut().stale = true;
+    assert_eq!(p.external_changed(), Reply::IDLE);
+    assert_eq!(
+        w.borrow().snapshots,
+        1,
+        "not looked at while the thumb is held"
+    );
+    p.event(Event::MouseUp {
+        x,
+        y,
+        primary: true,
+    });
+    p.external_changed();
+    assert_eq!(
+        w.borrow().snapshots,
+        2,
+        "the flag was kept for the next read"
+    );
 }
 
 #[test]

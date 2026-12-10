@@ -112,8 +112,8 @@ pub enum Brightness {
 
 /// What a worker is asked to do. The UI sends jobs; it never makes the call itself.
 ///
-/// The control worker (MTA) takes `Validate`, `Topology`, `Revert`, `Hdr` and, for the laptop panel, `Read`, `Write`
-/// and `Watch`. A DDC worker (one per `HMONITOR`) takes `Read` and `Write`. Every worker takes `Stop`.
+/// The control worker (MTA) takes `Validate`, `Topology`, `Revert`, `Keep`, `Hdr` and, for the laptop panel, `Read`,
+/// `Write` and `Watch`. A DDC worker (one per `HMONITOR`) takes `Read` and `Write`. Every worker takes `Stop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
     /// Try `SDC_VALIDATE` for the four modes; the result says which rows are enabled.
@@ -122,6 +122,8 @@ pub enum Job {
     Topology(Topology),
     /// Put back the configuration that `Topology` saved (then the old mode, when that fails).
     Revert,
+    /// The user kept the new mode: forget the configuration `Topology` saved. No outcome.
+    Keep,
     /// Switch HDR of a display.
     Hdr { target: TargetId, on: bool },
     /// Read the brightness (the first job of a DDC worker is the probe).

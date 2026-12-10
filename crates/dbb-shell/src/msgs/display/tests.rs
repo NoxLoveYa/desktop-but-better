@@ -1,3 +1,8 @@
+use windows::Win32::{
+    Foundation::{CloseHandle, WAIT_OBJECT_0},
+    System::Threading::WaitForSingleObject,
+};
+
 use super::*;
 
 #[test]
@@ -12,6 +17,34 @@ fn answers_queue_in_order_and_are_taken_once() {
         "in the order they came"
     );
     assert!(take_confirms().is_empty());
+}
+
+fn signalled(event: HANDLE) -> bool {
+    // SAFETY: a plain call on an event of this test.
+    unsafe { WaitForSingleObject(event, 0) == WAIT_OBJECT_0 }
+}
+
+#[test]
+fn a_notification_sets_the_event_the_quit_path_waits_on() {
+    // An event of this test: the process-wide one is set by every other test that posts.
+    // SAFETY: plain calls; the event is closed at the end.
+    let event = unsafe { CreateEventW(None, false, false, None) }.unwrap();
+    assert!(!signalled(event));
+    set_wake(Some(event.0 as isize));
+    assert!(signalled(event));
+    assert!(!signalled(event), "auto-reset: one wake per set");
+    // Nothing to set: no event made, or none that could be.
+    set_wake(None);
+    set_wake(Some(0));
+    assert!(!signalled(event));
+    // SAFETY: closes the event made above.
+    unsafe { CloseHandle(event).unwrap() };
+}
+
+#[test]
+fn the_process_event_is_made_once() {
+    let first = wake_event().expect("an event");
+    assert_eq!(wake_event(), Some(first));
 }
 
 #[test]

@@ -7,6 +7,8 @@ use dbb_win::display::{
     Brightness, Display as Monitor, Hdr, Snapshot, TargetId, Topology,
 };
 
+use crate::display::ModeFailure;
+
 /// More displays than this are left out (the popover would not fit a small screen).
 pub const MAX_DISPLAYS: usize = 4;
 
@@ -112,7 +114,7 @@ pub struct Inputs<'a> {
     pub hdr_failed: &'a [TargetId],
     pub modes: Option<Modes>,
     pub revert_pending: bool,
-    pub mode_error: Option<(Topology, Win32Error)>,
+    pub mode_error: Option<(ModeFailure, Win32Error)>,
 }
 
 /// The row label of a mode (Windows' Win+P names).
@@ -125,9 +127,17 @@ pub fn mode_label(mode: Topology) -> &'static str {
     }
 }
 
-/// "Windows could not switch to Extend (error 1610)".
-pub fn mode_error_text(mode: Topology, error: Win32Error) -> String {
-    format!("Windows could not switch to {} ({error})", mode_label(mode))
+/// "Windows could not switch to Extend (error 1610)", or "Windows could not restore the previous display mode (error
+/// 1610)".
+pub fn mode_error_text(failure: ModeFailure, error: Win32Error) -> String {
+    match failure {
+        ModeFailure::Switch(mode) => {
+            format!("Windows could not switch to {} ({error})", mode_label(mode))
+        }
+        ModeFailure::Revert => {
+            format!("Windows could not restore the previous display mode ({error})")
+        }
+    }
 }
 
 /// The pill of `hdr` while a write is (`switching`) or is not in flight.

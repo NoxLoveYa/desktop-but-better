@@ -3,8 +3,9 @@
 //! confirmation that follows a mode change is [`confirm`].
 //!
 //! The state comes from `dbb_win::display` and the app's end of the service (`crate::display`) through [`Host`]: the
-//! snapshot when the popover opens and again on every `external_changed` (the app calls it after each worker outcome and
-//! on `WM_DISPLAYCHANGE`); what the popover changes goes to the workers as jobs and mailbox writes, never a blocking call.
+//! snapshot when the popover opens and again when a display change, a colour event or an HDR outcome made it stale; every
+//! other `external_changed` (the app calls it after each worker outcome) reads the workers' state only. What the popover
+//! changes goes to the workers as jobs and mailbox writes, never a blocking call.
 //! While it is open the DDC workers stay, the panel's event query runs and `DisplayInformation` tells it about HDR
 //! changes made elsewhere ([`dbb_win::display::colour`]). The popover closes in `external_changed` when the item is off.
 //!
@@ -15,7 +16,7 @@
 use dbb_glass::{Alpha, RectF};
 use dbb_win::{
     backdrop::Rect,
-    display::{colour, topology::Win32Error, Display as Monitor, Snapshot, TargetId, Topology},
+    display::{colour, topology::Win32Error, Display as Monitor, Snapshot, TargetId},
     glyph::{self, Glyph},
 };
 
@@ -23,6 +24,7 @@ use super::{
     accent, measure, pin::Pinnable, plan as plan_of, IRect, Measurer, VK_DOWN, VK_END, VK_ESCAPE,
     VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
+use crate::display::ModeFailure;
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, faded, px, Hc};
 use crate::popup::{place, screen, Anchor, CloseReason, Content, Event, Plan, Reply, TimerRequest};
@@ -89,6 +91,8 @@ const TEXT_NOTE: usize = 5;
 
 pub struct Display {
     host: Box<dyn Host>,
+    /// The last snapshot (`snapshot`), cut to [`MAX_DISPLAYS`].
+    snap: Option<Snapshot>,
     /// The displays the rows show (the snapshot's, the bar's own monitor first).
     displays: Vec<Monitor>,
     model: Model,
@@ -110,7 +114,7 @@ pub struct Display {
     /// The level the user put on each slider (kept when a monitor stops answering).
     shown: Vec<(TargetId, u8)>,
     /// The failure of the last mode switch, shown once under the mode rows.
-    mode_error: Option<(Topology, Win32Error)>,
+    mode_error: Option<(ModeFailure, Win32Error)>,
     /// Displays whose HDR write failed, shown once.
     hdr_failed: Vec<TargetId>,
     /// The size the sun's image holds, and whether the check mark is uploaded.
@@ -133,6 +137,7 @@ impl Display {
         let (x, y) = screen::anchor_point(anchor);
         let mut me = Self {
             host,
+            snap: None,
             displays: Vec::new(),
             model: Model::default(),
             layout: Layout::new(dpi, Widths::default(), &Spec::default()),
@@ -162,8 +167,7 @@ impl Display {
 
     /// Reads the system again. `true` when what is shown changed (the layout and the place are made again).
     fn reload(&mut self) -> bool {
-        let mut snap = self.host.snapshot(self.bar);
-        snap.displays.truncate(MAX_DISPLAYS);
+        // The outcomes first: an HDR outcome makes the snapshot stale.
         let news = self.host.news();
         self.mode_error = news.mode_error.or(self.mode_error);
         for target in news.hdr_failed {
@@ -171,15 +175,20 @@ impl Display {
                 self.hdr_failed.push(target);
             }
         }
+        let mut snap = self.snapshot();
         let model = self.build_model(&snap);
         // A remote session has nothing to start: no displays are kept.
         if model.intro.is_some() {
             snap.displays.clear();
         }
+        let new_displays = monitors(&snap.displays) != monitors(&self.displays);
+        // A display change ended the DDC workers (`App::display_monitors_changed`): the monitors that stayed read again.
+        if self.session && !new_displays {
+            self.read_untracked();
+        }
         if model == self.model && snap.displays == self.displays {
             return false;
         }
-        let new_displays = monitors(&snap.displays) != monitors(&self.displays);
         self.displays = snap.displays;
         for row in &model.displays {
             if let Slider::Level(p) = row.slider {
@@ -199,6 +208,30 @@ impl Display {
             self.start_session();
         }
         true
+    }
+
+    /// The system's state: a new snapshot at the first read and when a display change, a colour event or an HDR outcome
+    /// made it stale; the one taken before otherwise. A brightness notification only changes the model, so it costs no
+    /// call into the display configuration.
+    fn snapshot(&mut self) -> Snapshot {
+        if self.host.snapshot_stale() {
+            self.snap = None;
+        }
+        let (host, bar) = (&self.host, self.bar);
+        self.snap
+            .get_or_insert_with(|| {
+                let mut snap = host.snapshot(bar);
+                snap.displays.truncate(MAX_DISPLAYS);
+                snap
+            })
+            .clone()
+    }
+
+    /// Reads again every display whose brightness has no worker.
+    fn read_untracked(&self) {
+        for d in self.displays.iter().filter(|d| !self.host.tracked(d)) {
+            self.host.read(d);
+        }
     }
 
     fn build_model(&self, snap: &Snapshot) -> Model {

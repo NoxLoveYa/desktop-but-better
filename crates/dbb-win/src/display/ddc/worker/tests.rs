@@ -290,6 +290,80 @@ fn a_worker_that_was_given_up_publishes_nothing() {
     assert!(notified.try_recv().is_err());
 }
 
+/// A worker that has probed one monitor (range 0 to 100) and shows 50, driven by hand: `send` runs on this thread.
+fn probed<'a>(shared: &'a Shared, notify: &'a dyn Fn()) -> Worker<'a, Fake> {
+    shared.slot().brightness = Brightness::Level { percent: 50 };
+    let (wrote, _) = channel();
+    Worker {
+        cx: Context {
+            generation: 7,
+            shared,
+            notify,
+            open: true,
+            idle: IDLE,
+        },
+        bus: Fake {
+            script: Arc::new(Script::default()),
+            wrote,
+        },
+        max: vec![100],
+        opened: true,
+        coalescer: Coalescer::default(),
+        health: Health::default(),
+        writes_off: false,
+    }
+}
+
+#[test]
+fn a_finished_write_is_the_level_when_nothing_newer_waits() {
+    let shared = Shared::new(7);
+    let told = AtomicUsize::new(0);
+    let notify = || {
+        told.fetch_add(1, Ordering::SeqCst);
+    };
+    let mut w = probed(&shared, &notify);
+    w.send(30);
+    assert_eq!(shared.slot().brightness, Brightness::Level { percent: 30 });
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_finished_write_with_a_newer_value_in_the_mailbox_is_not_published() {
+    let shared = Shared::new(7);
+    let told = AtomicUsize::new(0);
+    let notify = || {
+        told.fetch_add(1, Ordering::SeqCst);
+    };
+    let mut w = probed(&shared, &notify);
+    // The drag is ahead: 40 waits while 30 goes out.
+    *shared.mailbox() = Some(40);
+    w.send(30);
+    assert_eq!(
+        shared.slot().brightness,
+        Brightness::Level { percent: 50 },
+        "the thumb does not go back to 30"
+    );
+    assert_eq!(told.load(Ordering::SeqCst), 0);
+    // The newer value goes out next and is the level.
+    w.take_mailbox();
+    assert_eq!(w.coalescer.take(Instant::now() + MIN_GAP), Take::Send(40));
+    w.send(40);
+    assert_eq!(shared.slot().brightness, Brightness::Level { percent: 40 });
+    assert_eq!(told.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_finished_write_with_a_newer_value_in_the_coalescer_is_not_published() {
+    let shared = Shared::new(7);
+    let notify = || {};
+    let mut w = probed(&shared, &notify);
+    w.coalescer.offer(40);
+    w.send(30);
+    assert_eq!(shared.slot().brightness, Brightness::Level { percent: 50 });
+    // The write counted as a success all the same.
+    assert!(w.coalescer.has_pending());
+}
+
 #[test]
 fn stalled_after_two_seconds_in_one_call() {
     let shared = Shared::new(1);
