@@ -82,8 +82,7 @@ pub fn reserve(
 }
 
 /// One piece of glass of a bar window: a rounded rectangle in window pixels. The dock has one; the top bar has none, or
-/// a flat full-width strip while `top_bar.background` is on and a rounded plate per element with its own background
-/// (`BarWindow::place_flat`).
+/// a flat full-width strip while `top_bar.background` is on (`BarWindow::place_flat`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub rect: Rect,

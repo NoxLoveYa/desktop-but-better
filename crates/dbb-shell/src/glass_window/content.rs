@@ -62,9 +62,6 @@ pub(super) struct PieceData {
     /// A flat panel (the top bar's full-width strip): the body of the glass without its edge. No rim, no glow, no dark
     /// line, no shadow, no lens; in option B no overlay at all, so the piece may touch the window's edges.
     pub flat: bool,
-    /// Refraction: the glass reads the plain backdrop, not the pieces under it (`Scene::set_reads_backdrop`). The top
-    /// bar's plates over its strip, and plates beside each other, would otherwise each be a dependent glass.
-    pub reads_backdrop: bool,
 }
 
 /// A line of text above the glass.
@@ -125,7 +122,6 @@ impl Content {
                 radius: 0.0,
                 bounds: None,
                 flat: false,
-                reads_backdrop: false,
             };
             self.pieces.resize(i + 1, empty);
         }
@@ -145,18 +141,6 @@ impl Content {
         match self.pieces.get_mut(i) {
             Some(p) if p.flat != flat => {
                 p.flat = flat;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Piece `i` reads the plain backdrop in refraction, whatever pieces lie under it (see [`PieceData::reads_backdrop`]).
-    /// Returns `true` when something changed; a piece that does not exist yet is left alone.
-    pub fn set_piece_reads_backdrop(&mut self, i: usize, reads: bool) -> bool {
-        match self.pieces.get_mut(i) {
-            Some(p) if p.reads_backdrop != reads => {
-                p.reads_backdrop = reads;
                 true
             }
             _ => false,

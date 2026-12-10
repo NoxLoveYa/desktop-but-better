@@ -68,10 +68,9 @@ pub(super) fn grow_for<'a>(
     reach.div_ceil(GROW_STEP) * GROW_STEP
 }
 
-/// The window has glass for the mode machine: a piece with an area, or the piece it keeps its source for (`keep_glass`),
-/// which holds the source through the moments when no piece is drawn.
-pub(super) fn has_glass(pieces: &[PieceData], keep: Option<&PieceData>) -> bool {
-    keep.is_some() || pieces.iter().any(|p| p.rect.w >= 1.0 && p.rect.h >= 1.0)
+/// The window has glass for the mode machine: a piece with an area.
+pub(super) fn has_glass(pieces: &[PieceData]) -> bool {
+    pieces.iter().any(|p| p.rect.w >= 1.0 && p.rect.h >= 1.0)
 }
 
 /// The pieces whose backdrop the scheme is measured from: every piece but those that lie wholly inside a flat panel (the

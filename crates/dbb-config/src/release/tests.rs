@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     AccentColor, CornerAction, DockMonitor, DockSpace, GlassMode, HotCorners, HoverEffect,
-    IndicatorStyle, ItemBackground, KnownFolder, LabelStyle, LabelWeight, Monitors,
-    MultiWindowClick, Scheme, Stack, WebEngine,
+    IndicatorStyle, KnownFolder, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
+    Stack, WebEngine,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -53,10 +53,6 @@ fn owner() -> Settings {
     s.top_bar.tray = true;
     s.top_bar.background_opacity = 100;
     s.top_bar.tray_expanded.default = true;
-    s.top_bar.item_background = ItemBackground {
-        clock: false,
-        ..ItemBackground::default()
-    };
     s.dock.enabled = true;
     s.dock.height_px = 71;
     s.dock.icon_px = 43;
@@ -155,7 +151,6 @@ fn the_display_item_is_on_in_the_code_and_the_release_defaults_without_a_release
     // docs/display-item.md 12 (owner decision D1): on for every install, so the release file needs no key for it.
     assert!(Settings::default().top_bar.display);
     assert!(release_defaults().top_bar.display);
-    assert!(!release_defaults().top_bar.item_background.display);
     assert!(!RELEASE_DEFAULTS_JSON.contains("\"display\""));
 }
 

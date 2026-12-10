@@ -54,6 +54,10 @@ const CORNER_ACTIONS: &[ChoiceOpt] = &[
 ];
 const KEYBOARD_LABELS: &[ChoiceOpt] = &[opt("code", "Code (FR)"), opt("name", "Layout name")];
 const STATS_STYLES: &[ChoiceOpt] = &[opt("text", "Numbers"), opt("graph", "Graphs")];
+const STATS_TEMP_UNITS: &[ChoiceOpt] = &[
+    opt("celsius", "Celsius (\u{b0}C)"),
+    opt("fahrenheit", "Fahrenheit (\u{b0}F)"),
+];
 const MIC_SHOWS: &[ChoiceOpt] = &[
     opt("active", "While in use or muted"),
     opt("always", "Always"),
@@ -231,32 +235,22 @@ pub const ROWS: &[Row] = &[
         Page::TopBar,
         "Backgrounds",
         "top_bar.background",
-        "Whole bar",
+        "Glass background",
         "One square glass strip behind the whole bar with a line at its bottom, made the way Appearance > Glass says (Windows glass or refraction). Off: the text sits on the wallpaper.",
         Control::Toggle,
     ),
-    row(
-        Page::TopBar,
-        "Backgrounds",
-        "top_bar.background_opacity",
-        "Opacity",
-        "How strong the glass of the bar and of the plates below is: 0 shows nothing, 100 is the look of the dock.",
-        Control::Slider { num: range::TOP_BAR_BACKGROUND_OPACITY, integer: true, unit: " %", decimals: 0, ends: None },
+    when(
+        "top_bar.background",
+        "true",
+        row(
+            Page::TopBar,
+            "Backgrounds",
+            "top_bar.background_opacity",
+            "Opacity",
+            "How strong the glass of the bar is: 0 shows nothing, 100 is the look of the dock.",
+            Control::Slider { num: range::TOP_BAR_BACKGROUND_OPACITY, integer: true, unit: " %", decimals: 0, ends: None },
+        ),
     ),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.windows", "Windows button", "A rounded glass plate behind the Windows glyph.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.app", "App name and title", "One plate behind the app name and the window title.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.clock", "Clock", "A plate behind the date and time.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.tray", "Tray chevron", "A plate behind the chevron that opens the tray icons.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.display", "Display", "A plate behind the display icon.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.volume", "Volume", "A plate behind the speaker.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.network", "Network", "A plate behind the network icon.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.battery", "Battery", "A plate behind the battery icon and percentage.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.bell", "Notification icon", "A plate behind the bell.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.media", "Media", "A plate behind the media item.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.keyboard", "Keyboard layout", "A plate behind the input language.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.bluetooth", "Bluetooth", "A plate behind the Bluetooth icon.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.stats", "System stats", "A plate behind the CPU, GPU and temperature figures.", Control::Toggle),
-    row(Page::TopBar, "Backgrounds", "top_bar.item_background.microphone", "Microphone", "A plate behind the microphone icon.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.window_title", "Window title", "Show the title of the front window after the app name.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.notification_icon", "Notification icon", "The icon right of the clock that opens the notification centre.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.display", "Display", "The display icon left of the speaker: a click opens brightness, HDR and the display mode.", Control::Toggle),
@@ -274,6 +268,7 @@ pub const ROWS: &[Row] = &[
     when("top_bar.stats", "true", row(Page::TopBar, "Items", "top_bar.stats_gpu_temp", "Stats: GPU temperature", "Left out when the graphics driver does not report it.", Control::Toggle)),
     when("top_bar.stats", "true", row(Page::TopBar, "Items", "top_bar.stats_net", "Stats: network speed", "Download and upload speed.", Control::Toggle)),
     when("top_bar.stats", "true", row(Page::TopBar, "Items", "top_bar.stats_style", "Stats: show as", "Numbers, or small graphs of the last 20 seconds.", Control::Choice(STATS_STYLES))),
+    when("top_bar.stats", "true", row(Page::TopBar, "Items", "top_bar.stats_temp_unit", "Temperature unit", "Degrees Celsius or Fahrenheit for the temperatures of the stats item.", Control::Choice(STATS_TEMP_UNITS))),
     when(
         "top_bar.stats",
         "true",

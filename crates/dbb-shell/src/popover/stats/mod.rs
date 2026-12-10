@@ -63,7 +63,7 @@ struct Hooks {
     now: fn() -> Instant,
     /// The bar's sampling interval.
     interval: fn() -> Duration,
-    /// The temperatures are in °F.
+    /// The temperatures are in °F (`top_bar.stats_temp_unit`).
     fahrenheit: fn() -> bool,
     /// The stats service runs (the setting is on); the popover closes when it does not.
     running: fn() -> bool,
@@ -101,7 +101,7 @@ impl Stats {
             info: dbb_win::stats::info,
             now: Instant::now,
             interval: crate::stats::interval,
-            fahrenheit: crate::stats::fahrenheit_locale,
+            fahrenheit: crate::stats::fahrenheit,
             running: dbb_win::stats::running,
             open_task_manager,
         };

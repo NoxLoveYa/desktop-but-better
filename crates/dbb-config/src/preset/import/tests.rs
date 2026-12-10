@@ -156,6 +156,25 @@ fn local_and_unknown_keys_are_ignored_with_a_note_and_never_reach_apply() {
 }
 
 #[test]
+fn retired_keys_of_an_old_preset_are_dropped_without_a_note() {
+    let i = import_json(&preset_json(json!({
+        "top_bar": {
+            "background": true,
+            "item_background": { "mode": "plate", "opacity": 40 },
+            "item_backgrounds": 1
+        }
+    })))
+    .unwrap();
+    assert!(i.preset.settings().top_bar.background);
+    let notes: Vec<&str> = i.notes.iter().map(|n| n.key.as_str()).collect();
+    assert_eq!(
+        notes,
+        ["top_bar.item_backgrounds"],
+        "only a near name is still unknown"
+    );
+}
+
+#[test]
 fn out_of_range_numbers_are_clamped_with_a_note() {
     let i = import_json(&preset_json(json!({"dock": {"scale": 9}}))).unwrap();
     assert_eq!(i.preset.settings().dock.scale, 1.5);

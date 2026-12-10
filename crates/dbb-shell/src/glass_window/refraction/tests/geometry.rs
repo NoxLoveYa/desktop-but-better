@@ -1,4 +1,4 @@
-//! Blur pinning, the region the source delivers, popups and kept pieces, and the luma of several pieces.
+//! Blur pinning, the region the source delivers, popups, and the luma of several pieces.
 
 use super::*;
 use crate::glass_window::look::base_params;
@@ -234,7 +234,6 @@ fn flat_piece(w: f32, h: f32) -> PieceData {
         radius: 0.0,
         bounds: None,
         flat: true,
-        reads_backdrop: true,
     }
 }
 
@@ -261,30 +260,12 @@ fn a_plate_inside_the_strip_is_not_measured_twice() {
 }
 
 #[test]
-fn a_kept_piece_holds_the_source_while_the_only_plate_is_away_and_the_region_does_not_change_when_it_comes_back(
-) {
+fn the_source_runs_while_a_piece_has_an_area_and_stops_when_none_is_left() {
     let t0 = Instant::now();
     let plate = piece(120.0, 29.0, None);
-    let kept = PieceData {
-        rect: RectF {
-            x: 0.0,
-            y: 0.0,
-            w: 116.0,
-            h: 29.0,
-        },
-        ..plate
-    };
-    assert!(has_glass(&[plate], None));
-    assert!(
-        !has_glass(&[], None),
-        "nothing kept, nothing drawn: no glass, the source stops"
-    );
-    assert!(
-        has_glass(&[], Some(&kept)),
-        "nothing drawn, one kept: the source stays"
-    );
-    assert!(!has_glass(&[piece(0.0, 29.0, None)], None));
-    // The mode machine: the plate goes (the app plate with no window in front) and comes back.
+    assert!(has_glass(&[plate]));
+    assert!(!has_glass(&[]), "no piece, no glass: the source stops");
+    assert!(!has_glass(&[piece(0.0, 29.0, None)]));
     let mut r = Refraction {
         setting: true,
         env_ok: true,
@@ -300,72 +281,16 @@ fn a_kept_piece_holds_the_source_while_the_only_plate_is_away_and_the_region_doe
     };
     assert_eq!(
         r.machine
-            .set_inputs(r.inputs(has_glass(&[plate], Some(&kept)), true, true), t0),
+            .set_inputs(r.inputs(has_glass(&[plate]), true, true), t0),
         vec![Action::StartSource]
     );
     r.machine.first_frame();
     assert_eq!(
         r.machine
-            .set_inputs(r.inputs(has_glass(&[], Some(&kept)), true, true), t0),
-        vec![],
-        "the plate went: nothing happens"
-    );
-    assert!(r.live());
-    // The region follows the toggles, not the plate that is shown.
-    let look = Look::default();
-    assert_eq!(
-        grow_for(&look, [&plate, &kept], 96),
-        grow_for(&look, [&kept], 96)
-    );
-    assert_eq!(grow_for(&look, [&kept], 96), grow_for(&look, [&plate], 96));
-    // Without it the source would have stopped.
-    let mut r = Refraction {
-        setting: true,
-        env_ok: true,
-        monitor: r.monitor,
-        ..Refraction::default()
-    };
-    r.machine.set_inputs(r.inputs(true, true, true), t0);
-    r.machine.first_frame();
-    assert_eq!(
-        r.machine
-            .set_inputs(r.inputs(has_glass(&[], None), true, true), t0),
+            .set_inputs(r.inputs(has_glass(&[]), true, true), t0),
         vec![Action::ShowDwm, Action::StopSource]
     );
 }
-
-#[test]
-fn the_region_for_a_kept_plate_is_that_of_every_plate_the_bar_can_have() {
-    use crate::top_bar::compose::plate_reserve;
-    let look = Look::default();
-    for dpi in [96u32, 144, 192] {
-        let r = plate_reserve(crate::bar::scale(37, dpi), dpi);
-        let of_width = |w: f32| PieceData {
-            rect: RectF {
-                x: 8.0,
-                y: r.rect.top as f32,
-                w,
-                h: r.rect.height() as f32,
-            },
-            radius: r.radius as f32,
-            ..piece(1.0, 1.0, None)
-        };
-        let kept = of_width(r.rect.width() as f32);
-        let kept_grow = grow_for(&look, [&kept], dpi);
-        assert!(
-            kept_grow > 0,
-            "dpi {dpi}: a bar with plates on has a region even with none showing"
-        );
-        // A plate of any width the bar makes (a glyph's, the app name with its title) asks for no more.
-        for w in [r.rect.height() as f32, 60.0, 120.0, 400.0, 1200.0] {
-            assert!(
-                grow_for(&look, [&of_width(w)], dpi) <= kept_grow,
-                "dpi {dpi}, width {w}"
-            );
-        }
-    }
-}
-
 #[test]
 fn luma_of_several_pieces_is_weighted_by_area() {
     assert_eq!(combine_luma(&[]), None);

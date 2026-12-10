@@ -39,7 +39,6 @@ fn styled() -> Settings {
     s.top_bar.scale = 1.1;
     s.top_bar.window_title = false;
     s.top_bar.background = true;
-    s.top_bar.item_background.clock = true;
     s.dock.icon_px = 70;
     s.dock.hover_effect = HoverEffect::Lift;
     s.dock.label = false;
@@ -117,7 +116,6 @@ fn diff_names_the_keys_that_change_in_table_order() {
             "top_bar.scale",
             "top_bar.window_title",
             "top_bar.background",
-            "top_bar.item_background.clock",
             "dock.icon_px",
             "dock.hover_effect",
             "dock.label",
@@ -125,7 +123,7 @@ fn diff_names_the_keys_that_change_in_table_order() {
             "clock.seconds",
         ]
     );
-    let c = &diff(&current, &p)[6];
+    let c = &diff(&current, &p)[5];
     assert_eq!((c.from.clone(), c.to.clone()), (json!(56), json!(70)));
     let hover = diff(&current, &p)
         .into_iter()

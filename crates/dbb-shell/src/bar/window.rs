@@ -169,23 +169,20 @@ impl BarWindow {
         Ok(())
     }
 
-    /// The top bar: the pair at `rect`, with no glass or with glass pieces: the flat full-width `background` strip
-    /// (`top_bar.background`) and the `plates` behind single elements (`top_bar.item_background.*`), and the input window
-    /// takes the mouse only on `areas` (window pixels), never on the glass; everywhere else the mouse goes to what is
-    /// under the bar. Without a piece the window has no glass and no refraction source. Draws whatever changed and shows
-    /// the windows on the first call.
+    /// The top bar: the pair at `rect`, with no glass or with the flat full-width `background` strip
+    /// (`top_bar.background`), and the input window takes the mouse only on `areas` (window pixels), never on the glass;
+    /// everywhere else the mouse goes to what is under the bar. Without the strip the window has no glass and no refraction
+    /// source. Draws whatever changed and shows the windows on the first call.
     pub fn place_flat(
         &mut self,
         rect: Rect,
         background: Option<Piece>,
-        plates: &[Piece],
         areas: &[Rect],
     ) -> Result<(), String> {
         self.glass.move_to(rect)?;
         self.pieces.clear();
         self.pieces.extend(background);
-        self.pieces.extend_from_slice(plates);
-        render::set_top_bar_pieces(&mut self.glass, background, plates);
+        render::set_top_bar_pieces(&mut self.glass, background);
         let spans: Vec<Span> = areas
             .iter()
             .filter(|r| r.width() > 0 && r.height() > 0)

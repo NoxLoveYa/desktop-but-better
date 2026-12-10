@@ -157,14 +157,9 @@ fn the_dock_extras_keys_are_split_as_the_spec_says() {
 }
 
 #[test]
-fn the_part_1_keys_and_the_item_backgrounds_are_preset_keys() {
+fn the_part_1_keys_are_preset_keys() {
     for key in PART_1 {
         assert!(is_preset_key(key), "{key}");
-    }
-    for part in [
-        "windows", "app", "clock", "tray", "display", "volume", "network", "battery", "bell",
-    ] {
-        assert!(is_preset_key(&format!("top_bar.item_background.{part}")));
     }
     assert!(is_local_key("dock.pinned") && !is_local_key("dock.icon_px"));
 }
@@ -176,12 +171,11 @@ fn the_keyboard_bluetooth_and_stats_keys_are_preset_keys() {
         .filter(|k| {
             ["keyboard", "bluetooth", "stats"].iter().any(|item| {
                 let top = format!("top_bar.{item}");
-                let plate = format!("top_bar.item_background.{item}");
-                *k == top || *k == plate || k.starts_with(&format!("{top}_"))
+                *k == top || k.starts_with(&format!("{top}_"))
             })
         })
         .collect();
-    assert_eq!(keys.len(), 14, "{keys:?}");
+    assert_eq!(keys.len(), 12, "{keys:?}");
     for key in keys {
         assert!(is_preset_key(&key) && !is_local_key(&key), "{key}");
     }
@@ -193,7 +187,6 @@ fn the_audio_items_are_in_presets_and_what_is_local_to_a_pc_is_not() {
         "top_bar.volume_apps",
         "top_bar.microphone",
         "top_bar.microphone_show",
-        "top_bar.item_background.microphone",
     ] {
         assert!(is_preset_key(key) && !is_local_key(key), "{key}");
     }

@@ -9,7 +9,7 @@ fn the_bar_texts_are_short() {
 }
 
 #[test]
-fn the_us_system_counts_in_fahrenheit() {
+fn fahrenheit_counts_the_degrees_of_the_us_scale() {
     assert_eq!(temperature(62, true), "144°");
     assert_eq!(temperature(0, true), "32°");
     assert_eq!(temperature(100, true), "212°");
@@ -20,39 +20,9 @@ fn the_us_system_counts_in_fahrenheit() {
 }
 
 #[test]
-fn the_widest_temperature_is_the_widest_each_system_gives() {
+fn the_widest_temperature_is_the_widest_each_unit_gives() {
     assert_eq!(temperature_widest(false), "100°");
     assert_eq!(temperature_widest(true), "212°");
-}
-
-#[test]
-fn the_system_of_measurement_is_asked_once_until_the_settings_change() {
-    let cell = AtomicU8::new(UNASKED);
-    let asked = std::cell::Cell::new(0);
-    let ask = |us: bool| {
-        asked.set(asked.get() + 1);
-        us
-    };
-    assert!(!cached_us(&cell, || ask(false)));
-    assert!(
-        !cached_us(&cell, || ask(true)),
-        "kept: the system is not asked"
-    );
-    assert_eq!(asked.get(), 1);
-    // `forget_locale` empties the global cell the same way.
-    cell.store(UNASKED, Ordering::Relaxed);
-    assert!(cached_us(&cell, || ask(true)));
-    assert!(cached_us(&cell, || ask(false)));
-    assert_eq!(asked.get(), 2);
-}
-
-#[test]
-fn locale_measure_one_is_the_us_system() {
-    let text = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-    assert!(is_us_measure(&text("1")));
-    assert!(!is_us_measure(&text("0")));
-    assert!(!is_us_measure(&[]));
-    assert!(!is_us_measure(&text("10")));
 }
 
 #[test]

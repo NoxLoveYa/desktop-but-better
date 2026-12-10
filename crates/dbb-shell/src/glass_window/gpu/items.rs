@@ -95,7 +95,6 @@ impl Items {
             match (params, self.glass[i]) {
                 (Some(params), Some(id)) => {
                     scene.set_glass(id, &GlassItem { centre, params });
-                    scene.set_reads_backdrop(id, p.reads_backdrop);
                     scene.set_visible(id, true);
                     if let Some(reserve) = reserve {
                         scene.reserve_glass(id, reserve);
@@ -103,7 +102,6 @@ impl Items {
                 }
                 (Some(params), None) => {
                     let id = scene.insert(i as i32, ItemKind::Glass(GlassItem { centre, params }));
-                    scene.set_reads_backdrop(id, p.reads_backdrop);
                     if let Some(reserve) = reserve {
                         scene.reserve_glass(id, reserve);
                     }

@@ -424,7 +424,7 @@ fn a_preview_lists_the_changes_with_their_labels() {
     assert!(prev.can_apply());
     assert!(!prev.scrolls());
     let find = |label: &str| prev.rows.iter().find(|r| r.label.ends_with(label)).unwrap();
-    let toggle = find("Whole bar");
+    let toggle = find("Glass background");
     assert_eq!((toggle.from.as_str(), toggle.to.as_str()), ("Off", "On"));
     let slider = find("Blur");
     assert_eq!(

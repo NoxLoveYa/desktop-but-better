@@ -1,6 +1,4 @@
-//! Tests of the media item: its place in the right group, what it gives up on a narrow bar, and its plate.
-
-use dbb_config::ItemBackground;
+//! Tests of the media item: its place in the right group, and what it gives up on a narrow bar.
 
 use super::*;
 use crate::top_bar::media_row::MediaInputs;
@@ -258,70 +256,6 @@ fn an_item_that_does_not_fit_is_not_there_and_the_row_keeps_the_room() {
         narrow.media.is_none() && narrow.media_title.is_none() && narrow.media_artist.is_none()
     );
     assert!(narrow.area(Item::MediaPlay).is_none());
-}
-
-fn only_media() -> ItemBackground {
-    ItemBackground {
-        media: true,
-        ..ItemBackground::default()
-    }
-}
-
-#[test]
-fn the_plate_of_the_item_is_one_island_under_all_four_parts() {
-    let b = only_media();
-    for item in [
-        Item::MediaInfo,
-        Item::MediaPrev,
-        Item::MediaPlay,
-        Item::MediaNext,
-    ] {
-        assert!(has_plate(&b, item), "{item:?}");
-        assert!(!has_plate(&ItemBackground::default(), item), "{item:?}");
-        assert!(!has_plate(
-            &ItemBackground {
-                media: false,
-                ..only_media()
-            },
-            item
-        ));
-    }
-    let f = frame(&with_media(1920));
-    let pieces = plates(&f, &b, 37, 96);
-    assert_eq!(pieces.len(), 1, "one island, not a plate per part");
-    let (item, piece) = &pieces[0];
-    assert_eq!(*item, Item::MediaInfo);
-    // Drawn in by half the padding (3 px) on both sides; the height of every plate.
-    let island = f.media.unwrap().island;
-    assert_eq!(piece.rect.left, island.left + 3);
-    assert_eq!(piece.rect.right, island.right - 3);
-    assert_eq!((piece.rect.top, piece.rect.bottom), (2, 35));
-    assert_eq!(piece.radius, piece.rect.height() / 2);
-    // Off: no piece. And no item: no piece.
-    assert!(plates(&f, &ItemBackground::default(), 37, 96).is_empty());
-    let none = frame(&Inputs {
-        media: None,
-        ..with_media(1920)
-    });
-    assert!(plates(&none, &b, 37, 96).is_empty());
-}
-
-#[test]
-fn the_island_goes_with_the_other_plates_left_to_right() {
-    let all = ItemBackground {
-        media: true,
-        volume: true,
-        bell: true,
-        clock: true,
-        ..ItemBackground::default()
-    };
-    let f = frame(&with_media(1920));
-    let pieces = plates(&f, &all, 37, 96);
-    let items: Vec<Item> = pieces.iter().map(|(i, _)| *i).collect();
-    assert_eq!(
-        items,
-        [Item::Clock, Item::MediaInfo, Item::Volume, Item::Bell]
-    );
 }
 
 #[test]

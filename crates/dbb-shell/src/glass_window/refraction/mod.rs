@@ -363,7 +363,7 @@ impl GlassWindow {
     pub(super) fn refraction_sync(&mut self) {
         let now = Instant::now();
         let r = &self.refraction;
-        let has_glass = has_glass(&self.content.pieces, self.keep.as_ref());
+        let has_glass = has_glass(&self.content.pieces);
         let inputs = r.inputs(
             has_glass,
             self.look.paint == crate::glass_window::look::Paint::Glass,

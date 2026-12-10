@@ -88,41 +88,11 @@ fn the_top_bar_background_places_its_glass_and_both_keys_restyle() {
 }
 
 #[test]
-fn each_element_background_is_a_live_layout_change_and_no_look_change() {
-    for k in [
-        "windows",
-        "app",
-        "clock",
-        "tray",
-        "display",
-        "volume",
-        "network",
-        "battery",
-        "bell",
-        "keyboard",
-        "bluetooth",
-        "stats",
-    ] {
-        let key = format!("top_bar.item_background.{k}");
-        assert_eq!(
-            plan(&keys(&[key.as_str()])),
-            Apply {
-                layout: true,
-                ..Apply::default()
-            },
-            "{key}"
-        );
-    }
-}
-
-#[test]
 fn what_the_media_item_shows_is_a_live_layout_change_and_no_look_change() {
     for k in [
         "top_bar.media_artist",
         "top_bar.media_cover",
         "top_bar.media_volume",
-        "top_bar.item_background.media",
-        "top_bar.item_background.microphone",
     ] {
         assert_eq!(
             plan(&keys(&[k])),

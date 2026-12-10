@@ -1,7 +1,5 @@
 //! Tests of the media item's volume slider and of the divider between the item and the tray row.
 
-use dbb_config::ItemBackground;
-
 use super::media::{level, with_media};
 use super::*;
 use crate::top_bar::media_row::MediaInputs;
@@ -203,19 +201,4 @@ fn shifting_the_item_moves_the_slider_and_the_divider_with_it() {
     // Areas stay left to right, and a shift of nothing is the frame itself.
     assert!(g.areas.windows(2).all(|p| p[0].rect.left <= p[1].rect.left));
     assert_eq!(f.media_shifted(0), f);
-}
-
-#[test]
-fn the_island_plate_covers_the_slider() {
-    let b = ItemBackground {
-        media: true,
-        ..ItemBackground::default()
-    };
-    assert!(has_plate(&b, Item::MediaVolume));
-    assert!(!has_plate(&ItemBackground::default(), Item::MediaVolume));
-    let f = frame(&with_slider(1920));
-    let pieces = plates(&f, &b, 37, 96);
-    assert_eq!(pieces.len(), 1, "one island, no plate for the slider");
-    let island = f.media.unwrap().island;
-    assert_eq!(pieces[0].1.rect.right, island.right - 3);
 }

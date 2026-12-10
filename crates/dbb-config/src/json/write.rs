@@ -102,27 +102,12 @@ fn top_bar_value(s: &Settings) -> Value {
         "stats_gpu_temp": s.top_bar.stats_gpu_temp,
         "stats_net": s.top_bar.stats_net,
         "stats_style": s.top_bar.stats_style.name(),
+        "stats_temp_unit": s.top_bar.stats_temp_unit.name(),
         "stats_interval": s.top_bar.stats_interval,
         "tray": s.top_bar.tray,
         "tray_expanded": tray_expanded_value(&s.top_bar.tray_expanded),
         "background": s.top_bar.background,
         "background_opacity": s.top_bar.background_opacity,
-        "item_background": {
-            "windows": s.top_bar.item_background.windows,
-            "app": s.top_bar.item_background.app,
-            "clock": s.top_bar.item_background.clock,
-            "tray": s.top_bar.item_background.tray,
-            "display": s.top_bar.item_background.display,
-            "volume": s.top_bar.item_background.volume,
-            "network": s.top_bar.item_background.network,
-            "battery": s.top_bar.item_background.battery,
-            "bell": s.top_bar.item_background.bell,
-            "media": s.top_bar.item_background.media,
-            "keyboard": s.top_bar.item_background.keyboard,
-            "bluetooth": s.top_bar.item_background.bluetooth,
-            "stats": s.top_bar.item_background.stats,
-            "microphone": s.top_bar.item_background.microphone,
-        },
     })
 }
 

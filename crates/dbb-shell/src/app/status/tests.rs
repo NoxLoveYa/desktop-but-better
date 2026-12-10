@@ -37,7 +37,7 @@ fn each_setting_asks_for_its_own_item_only() {
 }
 
 #[test]
-fn every_stats_value_style_and_interval_remakes_the_stats_view() {
+fn every_stats_value_style_unit_and_interval_remakes_the_stats_view() {
     for key in [
         "top_bar.stats_cpu",
         "top_bar.stats_ram",
@@ -46,6 +46,7 @@ fn every_stats_value_style_and_interval_remakes_the_stats_view() {
         "top_bar.stats_net",
         "top_bar.stats_style",
         "top_bar.stats_interval",
+        "top_bar.stats_temp_unit",
     ] {
         assert_eq!(
             Touched::of(&keys(&[key])),
@@ -60,11 +61,8 @@ fn every_stats_value_style_and_interval_remakes_the_stats_view() {
 
 #[test]
 fn other_keys_touch_none_of_the_three_items() {
-    // The plates are laid out by `settings_watch::plan`; the other items have their own keys.
+    // The other items have their own keys.
     for key in [
-        "top_bar.item_background.keyboard",
-        "top_bar.item_background.bluetooth",
-        "top_bar.item_background.stats",
         "top_bar.battery",
         "top_bar.network",
         "top_bar.display",

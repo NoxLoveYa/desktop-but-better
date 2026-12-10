@@ -17,7 +17,6 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("top_bar.microphone_hotkey", json!("")),
         ("top_bar.microphone_hidden", json!([])),
         ("top_bar.microphone_ignore", json!(["nvcontainer.exe"])),
-        ("top_bar.item_background.microphone", json!(false)),
     ]
 }
 
@@ -32,7 +31,6 @@ fn changed() -> Vec<(&'static str, &'static str)> {
         ("top_bar.microphone_hotkey", r#""Ctrl+Alt+M""#),
         ("top_bar.microphone_hidden", r#"["{0.0.1.00000000}.{b}"]"#),
         ("top_bar.microphone_ignore", r#"["better-mic.exe"]"#),
-        ("top_bar.item_background.microphone", "true"),
     ]
 }
 
@@ -57,7 +55,7 @@ fn every_audio_key_is_written_with_its_default() {
     }
     let d = Settings::default().top_bar;
     assert_eq!(d.microphone_show, MicShow::Active);
-    assert!(d.volume_apps && d.volume_switch && d.microphone && !d.item_background.microphone);
+    assert!(d.volume_apps && d.volume_switch && d.microphone);
 }
 
 #[test]
@@ -124,7 +122,6 @@ fn a_bad_audio_value_takes_the_default_and_warns_under_its_key() {
         ("top_bar.microphone_hotkey", "42"),
         ("top_bar.microphone_hidden", r#""x""#),
         ("top_bar.microphone_ignore", "7"),
-        ("top_bar.item_background.microphone", r#""yes""#),
     ];
     for (key, text) in bad {
         let p = parse(&file_with(key, text)).unwrap();

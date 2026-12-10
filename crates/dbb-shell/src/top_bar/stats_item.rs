@@ -2,11 +2,11 @@
 //! (`crate::stats::Shown`, with the hysteresis) and what the GPU reports, the segments `compose` places.
 //!
 //! Text style: one segment per value in the order CPU, memory, GPU, GPU temperature, network, each with the widest text it can
-//! take (the cell's width, never the value's). The temperature is in °F when the system of measurement is the US one. Graph
+//! take (the cell's width, never the value's). The temperature is in °F when `top_bar.stats_temp_unit` says so. Graph
 //! style: the percentages become a row of [`SPARK_BARS`] small bars of the last samples; the temperature and the network stay
 //! text.
 
-use dbb_config::{StatsStyle, TopBar};
+use dbb_config::{StatsStyle, StatsTempUnit, TopBar};
 use dbb_win::stats::{Info, Sample, Support};
 
 use super::compose::{StatSegment, StatsInputs, SPARK_BARS};
@@ -27,20 +27,15 @@ pub fn inputs(top: &TopBar, shown: &Shown, info: &Info) -> Option<StatsInputs> {
     } else {
         Vec::new()
     };
-    segments(top, shown, info, stats::fahrenheit_locale(), &history)
+    segments(top, shown, info, &history)
 }
 
-/// [`inputs`] with the unit and the samples given (`history`: newest first, read only in graph style).
-fn segments(
-    top: &TopBar,
-    shown: &Shown,
-    info: &Info,
-    fahrenheit: bool,
-    history: &[Sample],
-) -> Option<StatsInputs> {
+/// [`inputs`] with the samples given (`history`: newest first, read only in graph style).
+fn segments(top: &TopBar, shown: &Shown, info: &Info, history: &[Sample]) -> Option<StatsInputs> {
     if !top.stats || !info.available {
         return None;
     }
+    let fahrenheit = top.stats_temp_unit == StatsTempUnit::Fahrenheit;
     let graph = top.stats_style == StatsStyle::Graph;
     let gpu = info.gpu_load != Support::No;
     let temp = info.gpu_temp != Support::No;

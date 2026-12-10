@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::keys::{is_local_key, is_preset_key};
 use super::tree::{flatten, flatten_limited, set_path, Limit};
 use super::{codec, Preset};
+use crate::json::is_retired_key;
 use crate::{parse, to_value, Settings};
 
 /// The version of the preset format (`"dbb_preset": 1`).
@@ -17,7 +18,7 @@ pub const FORMAT_VERSION: i64 = 1;
 pub const MAX_JSON_BYTES: usize = 16 * 1024;
 /// Longest name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
-/// Deepest key of `settings` (`top_bar.item_background.clock` is 3).
+/// Deepest key of `settings` that is read: a section and a key, with room for a sub-object.
 const MAX_DEPTH: usize = 4;
 /// Most values in `settings`.
 const MAX_LEAVES: usize = 200;
@@ -149,7 +150,7 @@ fn check_version(v: Option<&Value>) -> Result<(), ImportError> {
     }
 }
 
-/// The preset keys of `leaves`, and one note for each other key.
+/// The preset keys of `leaves`, and one note for each other key. Retired keys (an older preset's) are dropped without a note.
 fn split_keys(leaves: Vec<(String, Value)>) -> (Vec<(String, Value)>, Vec<Note>) {
     let known: Vec<String> = flatten(&to_value(&Settings::default()))
         .into_iter()
@@ -159,6 +160,9 @@ fn split_keys(leaves: Vec<(String, Value)>) -> (Vec<(String, Value)>, Vec<Note>)
     for (key, value) in leaves {
         if is_preset_key(&key) {
             kept.push((key, value));
+            continue;
+        }
+        if is_retired_key(&key) {
             continue;
         }
         let message = if is_local_key(&key) || known.contains(&key) {

@@ -13,7 +13,6 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("top_bar.media_artist", json!(true)),
         ("top_bar.media_cover", json!(true)),
         ("top_bar.media_volume", json!(true)),
-        ("top_bar.item_background.media", json!(false)),
         ("glass.blur", json!(1.0)),
         ("glass.refraction", json!(1.0)),
         ("dock.corner_radius", json!(0.375)),
@@ -63,7 +62,6 @@ fn a_file_without_the_new_keys_reads_as_before() {
     let s = p.settings;
     assert!(s.top_bar.media && s.top_bar.media_artist && s.top_bar.media_cover);
     assert!(s.top_bar.media_volume);
-    assert!(!s.top_bar.item_background.media);
     assert_eq!((s.glass.blur, s.glass.refraction), (1.0, 1.0));
     assert_eq!(s.dock.corner_radius, 0.375);
     assert_eq!(s.dock.magnify_spread, 2.5);
@@ -136,7 +134,7 @@ fn wrong_types_and_unknown_names_take_the_default_with_a_warning() {
     let p = parse(
         r#"{
             "top_bar": {"media": "yes", "media_artist": 1, "media_cover": null,
-                        "media_volume": "loud", "item_background": {"media": "on"}},
+                        "media_volume": "loud"},
             "glass": {"blur": "soft", "refraction": true},
             "dock": {"corner_radius": [], "indicator_style": "star", "indicator_color": 3,
                      "magnify_spread": "wide", "reveal_zone_px": "big", "bounce": "no", "multi_window_click": "cycle",
@@ -271,10 +269,6 @@ fn changed_keys_report_each_new_key() {
     assert_eq!(
         change(|s| s.top_bar.media_volume = false),
         ["top_bar.media_volume"]
-    );
-    assert_eq!(
-        change(|s| s.top_bar.item_background.media = true),
-        ["top_bar.item_background.media"]
     );
     assert_eq!(change(|s| s.glass.blur = 0.5), ["glass.blur"]);
     assert_eq!(change(|s| s.glass.refraction = 1.5), ["glass.refraction"]);

@@ -1,12 +1,12 @@
 use super::*;
 use dbb_win::text::Weight;
 
+mod background;
 mod cuts;
 mod display;
 mod measure;
 mod media;
 mod microphone;
-mod plates;
 mod slider;
 mod status;
 mod tray;

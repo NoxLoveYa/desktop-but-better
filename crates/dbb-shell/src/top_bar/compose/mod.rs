@@ -36,7 +36,6 @@ mod tray;
 pub use background::{background, background_shown, strip_line};
 pub use left::left_text;
 pub use media::{MediaBoxes, SliderBoxes, COVER_PX as MEDIA_COVER_PX};
-pub use plates::{has_plate, plate_reserve, plates};
 pub use stats::{SparkBox, StatSegment, StatsInputs, StatsPlaced, SPARK_BARS};
 
 use fit::Cursor;
@@ -93,9 +92,6 @@ const TRAY_PX: i32 = 16;
 const TRAY_ICON_PX: i32 = 18;
 /// The smallest gap between the clock and what is left of it (the logo, the left text) and right of it (the right group).
 const GROUP_GAP: i32 = 12;
-/// The room a glass plate behind one element keeps to the top and bottom of the window: the overlay's dark line needs
-/// 2 px around a normal glass piece (`look::overlay_params` refuses less).
-const PLATE_GLASS_ROOM: i32 = 2;
 /// A title narrower than this is dropped instead of cut; the same for the app name.
 const MIN_TITLE: i32 = 48;
 const MIN_NAME: i32 = 40;
@@ -237,9 +233,6 @@ pub struct Frame {
     pub battery_text: Option<Label>,
     /// The tray chevron's box (a square), window pixels.
     pub tray: Option<Rect>,
-    /// The plate of the app name widened to the window title, when one is shown (`top_bar.item_background.app`); the
-    /// click area stays the name's.
-    pub app_island: Option<Rect>,
     /// The chevron points right (the icons are shown, a click hides them); else left.
     pub tray_open: bool,
     /// The pictures of the tray icons drawn in the bar (squares), window pixels, left to right: icon `n` is the `n`-th of the
@@ -500,8 +493,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
 
     // --- the left text: name and title, cut before the clock (or the right group without one) ---------------------
     let limit = left_limit(i, &g, clock_plate, right_group, cur.right);
-    let (name, title, app_island) =
-        left_texts(i, measure, &g, &st, logo_plate.right, limit, &mut areas);
+    let (name, title) = left_texts(i, measure, &g, &st, logo_plate.right, limit, &mut areas);
 
     areas.sort_by_key(|a| a.rect.left);
     Frame {
@@ -520,7 +512,6 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         battery,
         battery_text,
         tray,
-        app_island,
         tray_open,
         tray_icons,
         tray_more,

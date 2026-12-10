@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use super::{Obj, ALL_MONITORS};
 use crate::{
-    check_date_format, clamp_ratio, default_stacks, range, AccentColor, Choice, FpsRatio,
-    ItemBackground, Num, Pin, Stack, TrayExpanded,
+    check_date_format, clamp_ratio, default_stacks, range, AccentColor, Choice, FpsRatio, Num, Pin,
+    Stack, TrayExpanded,
 };
 
 /// Reads one JSON object (the root or one section) and collects the warnings.
@@ -369,45 +369,5 @@ impl Reader<'_> {
                 own(default)
             }
         }
-    }
-}
-
-/// `top_bar.item_background`: an object of flags, all off when missing.
-pub(super) fn item_background(root: &Obj, warnings: &mut Vec<String>) -> ItemBackground {
-    let d = ItemBackground::default();
-    let map = match root
-        .get("top_bar")
-        .and_then(Value::as_object)
-        .and_then(|t| t.get("item_background"))
-    {
-        None => None,
-        Some(Value::Object(m)) => Some(m),
-        Some(_) => {
-            warnings.push(
-                "top_bar.item_background: expected an object, using the defaults".to_string(),
-            );
-            None
-        }
-    };
-    let mut r = Reader {
-        map,
-        section: "top_bar.item_background",
-        warnings,
-    };
-    ItemBackground {
-        windows: r.flag("windows", d.windows),
-        app: r.flag("app", d.app),
-        clock: r.flag("clock", d.clock),
-        tray: r.flag("tray", d.tray),
-        display: r.flag("display", d.display),
-        volume: r.flag("volume", d.volume),
-        network: r.flag("network", d.network),
-        battery: r.flag("battery", d.battery),
-        bell: r.flag("bell", d.bell),
-        media: r.flag("media", d.media),
-        keyboard: r.flag("keyboard", d.keyboard),
-        bluetooth: r.flag("bluetooth", d.bluetooth),
-        stats: r.flag("stats", d.stats),
-        microphone: r.flag("microphone", d.microphone),
     }
 }

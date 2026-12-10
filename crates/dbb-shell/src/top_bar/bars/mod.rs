@@ -16,7 +16,7 @@
 //! click does), `tray_state` (the tray row's state, the chevron's toggle and write), `tray_anim` (the row's motion: the
 //! animator and the frames of the top bars' clock), `media_state` (the media item: what it draws, its cover and icon),
 //! `present` (laying a bar out and placing it), `paint` (the content of a bar's window), `paint_tray` (the tray row's part
-//! of it), `paint_media` (the media item's), `paint_status` (the keyboard, Bluetooth and stats items'), `status_items` (what those three show), `volume_slider` (the media item's volume slider: its watcher, drag and wheel), `plates` (plates, ink and the strip's line), `platform` (timers, Start), `slots` (the numbers of the window's text,
+//! of it), `paint_media` (the media item's), `paint_status` (the keyboard, Bluetooth and stats items'), `status_items` (what those three show), `volume_slider` (the media item's volume slider: its watcher, drag and wheel), `plates` (the strip's line, the hover plates' quad and the window's placement), `platform` (timers, Start), `slots` (the numbers of the window's text,
 //! image and quad slots). This file holds the types they share.
 
 mod media_state;

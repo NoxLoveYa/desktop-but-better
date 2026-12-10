@@ -2,7 +2,7 @@ use super::*;
 use dbb_config::{
     range, to_value, CornerAction, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
     IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, MicShow, Monitors, MultiWindowClick,
-    Scheme, StatsStyle, WebEngine,
+    Scheme, StatsStyle, StatsTempUnit, WebEngine,
 };
 
 mod audio;
@@ -37,6 +37,7 @@ fn names_of(key: &str) -> &'static [&'static str] {
         | "hot_corners.bottom_right" => CornerAction::NAMES,
         "top_bar.keyboard_label" => KeyboardLabel::NAMES,
         "top_bar.stats_style" => StatsStyle::NAMES,
+        "top_bar.stats_temp_unit" => StatsTempUnit::NAMES,
         "top_bar.microphone_show" => MicShow::NAMES,
         "launcher.web_engine" => WebEngine::NAMES,
         other => panic!("no choice enum for {other}"),
@@ -328,9 +329,10 @@ fn the_top_bar_background_rows_are_a_toggle_and_a_percent_slider_in_the_backgrou
         Some(Value::Bool(false)),
         "off by default"
     );
-    // The opacity serves the plates too, so it never waits for the whole-bar switch.
-    assert!(is_enabled(toggle, &s) && is_enabled(slider, &s));
+    // The opacity waits for the glass background switch.
+    assert!(is_enabled(toggle, &s) && !is_enabled(slider, &s));
     assert!(set(&mut s, "top_bar.background", &Value::Bool(true)));
+    assert!(is_enabled(slider, &s));
     assert!(set(
         &mut s,
         "top_bar.background_opacity",
@@ -347,47 +349,6 @@ fn the_top_bar_background_rows_are_a_toggle_and_a_percent_slider_in_the_backgrou
         "top_bar.background_opacity",
         &Value::Bool(true)
     ));
-}
-
-#[test]
-fn every_element_has_its_own_background_toggle_that_starts_off() {
-    let keys = [
-        "windows", "app", "clock", "tray", "display", "volume", "network", "battery", "bell",
-    ]
-    .map(|k| format!("top_bar.item_background.{k}"));
-    let mut s = Settings::default();
-    for key in &keys {
-        let r = row_of(key).unwrap_or_else(|| panic!("{key} has no row"));
-        assert_eq!((r.page, r.card), (Page::TopBar, "Backgrounds"), "{key}");
-        assert!(
-            matches!(r.control, Control::Toggle) && r.gate.is_none(),
-            "{key}"
-        );
-        assert_eq!(
-            get(&s, key),
-            Some(Value::Bool(false)),
-            "{key} is off by default"
-        );
-    }
-    assert!(!s.top_bar.item_background.any());
-    // Each toggle writes its own field and no other.
-    for (i, key) in keys.iter().enumerate() {
-        assert!(set(&mut s, key, &Value::Bool(true)));
-        let on = keys
-            .iter()
-            .filter(|k| get(&s, k) == Some(Value::Bool(true)))
-            .count();
-        assert_eq!(on, i + 1, "{key}");
-    }
-    assert!(
-        s.top_bar.item_background.windows
-            && s.top_bar.item_background.bell
-            && !s.top_bar.background
-    );
-    assert!(
-        !set(&mut s, &keys[0], &Value::Num(1.0)),
-        "a wrong kind changes nothing"
-    );
 }
 
 #[test]
