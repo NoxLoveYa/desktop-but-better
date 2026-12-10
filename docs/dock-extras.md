@@ -788,6 +788,9 @@ time; §5.4 flag behaviour, dialog foreground; §6.3 top bar areas at the corner
 
 ## 12. Decisions for the owner
 
+**Answered (owner, 2026-12-10):** D1 yes, D2 no, D3 yes as a fallback, D4 accept, D5 folder icon, D6 ours (Windows'
+with Shift), D7 yes, **D8 leave the switcher out of the corner actions**, D9 yes.
+
 | # | Question | Recommendation |
 |---|---|---|
 | D1 | Do upgraded installs get the Downloads stack and the bin without asking (code default = release default)? | **Yes**: both are small and removable from the dock |
