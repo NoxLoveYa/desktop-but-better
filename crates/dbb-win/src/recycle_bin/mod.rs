@@ -3,6 +3,7 @@
 //!
 //! * [`query`] reads the item count and size of all drives' bins (read-only; it walks every bin, so call it on a worker).
 //! * [`notify`]: [`register`] and [`notification_event`] for the shell's change notifications.
+//! * [`icon_key`]: [`IconKeyWatch`], a registry watch on the key Explorer rewrites when the bin turns full or empty.
 //! * [`ops`]: [`recycle`] (`IFileOperation`), [`empty`] (`SHEmptyRecycleBinW`) and the pure [`op_flags`].
 //! * [`icon`]: [`default_icons`], the `empty` and `full` icon locations.
 //!
@@ -10,6 +11,7 @@
 //! apartment the caller initialised (the `dbb-recycle` STA worker).
 
 mod icon;
+mod icon_key;
 mod notify;
 mod ops;
 
@@ -22,6 +24,7 @@ use windows::{
 };
 
 pub use icon::{default_icons, parse_location, BinIcons, IconLocation};
+pub use icon_key::IconKeyWatch;
 pub use notify::{is_bin_event, notification_event, register, Registration};
 pub use ops::{empty, is_in_bin, op_flags, recycle, recycle_confirmation_off, RecycleOutcome};
 

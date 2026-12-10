@@ -29,8 +29,9 @@ impl Drop for Registration {
 }
 
 /// The events that can mean "the bin changed". `SHCNE_UPDATEIMAGE` is left out on purpose: the shell sends it for any
-/// icon update anywhere, so with it every icon refresh of the system would start a walk of all bins. Full to empty and
-/// back arrive as create and delete events inside the bin.
+/// icon update anywhere, so with it every icon refresh of the system would start a walk of all bins, and its item cannot
+/// be matched to the bin's icon reliably. A full/empty change that arrives as an icon update only is caught by the
+/// watch on the bin's icon key ([`super::IconKeyWatch`]), and by the queries on menu open and unlock.
 pub(super) fn event_mask() -> i32 {
     [
         SHCNE_CREATE,

@@ -15,7 +15,7 @@ use windows::Win32::{
 use crate::apps::{launch::Target, AppInfo};
 use crate::dock::jump::{
     wait::{now_ms, Begin, Timer, Waiter},
-    worker::{Answer, Worker},
+    worker::{Answer, SharedMemory, Worker},
 };
 use crate::menus::{self, Pending};
 use crate::msgs::{self, dock_extras::WM_APP_JUMP};
@@ -171,6 +171,8 @@ struct State {
     worker: Option<Worker>,
     /// The worker could not start: not tried again.
     failed: bool,
+    /// What the worker remembers; it stays here when its thread ends.
+    memory: SharedMemory,
 }
 
 thread_local! {
@@ -194,14 +196,16 @@ fn notify(ticket: u64) {
     }
 }
 
+/// Starts a worker thread on the shared memory (the cache and the log set, which outlive each thread).
+type Start<'a> = &'a mut dyn FnMut(&SharedMemory) -> Option<Worker>;
+
 impl State {
     /// The worker, started with the first ask and again after its idle exit (the answers the old one left in its mailbox
-    /// stay readable until it is replaced).
-    fn worker(&mut self) -> Option<&Worker> {
+    /// stay readable until it is replaced). Every thread gets the same [`SharedMemory`], so the cache survives the exit.
+    fn worker(&mut self, start: Start) -> Option<&Worker> {
         let ended = self.worker.as_ref().is_some_and(|w| !w.is_running());
         if (self.worker.is_none() || ended) && !self.failed {
-            let pick = Box::new(crate::actions::new_window_index);
-            self.worker = Worker::start(notify, pick);
+            self.worker = start(&self.memory);
             self.failed = self.worker.is_none();
         }
         self.worker.as_ref()
@@ -210,8 +214,19 @@ impl State {
     /// Sends `job` to the worker; one that ended between the check and the send is started again once. `false`: no
     /// worker took it.
     fn with_worker(&mut self, job: impl Fn(&Worker) -> bool) -> bool {
-        (0..2).any(|_| self.worker().is_some_and(&job))
+        self.send_with(&mut start_worker, job)
     }
+
+    /// [`State::with_worker`] with the way a thread is started (the tests start one with a short idle time).
+    fn send_with(&mut self, start: Start, job: impl Fn(&Worker) -> bool) -> bool {
+        (0..2).any(|_| self.worker(&mut *start).is_some_and(&job))
+    }
+}
+
+/// The real thread: `dbb-jump` on the system's jump lists.
+fn start_worker(memory: &SharedMemory) -> Option<Worker> {
+    let pick = Box::new(crate::actions::new_window_index);
+    Worker::start(notify, pick, memory.clone())
 }
 
 /// Applies `dock.jump_lists` and `dock.jump_list_items` (the app calls it at start and when they change).
@@ -281,3 +296,6 @@ pub fn remove_item(app_id: String, parsing_name: String) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests;

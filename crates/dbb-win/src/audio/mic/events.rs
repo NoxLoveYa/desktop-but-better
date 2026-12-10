@@ -97,6 +97,8 @@ impl IAudioSessionNotification_Impl for Created_Impl {
 #[implement(IAudioSessionEvents)]
 pub(super) struct SessionEvents {
     pub(super) jobs: Sender<Job>,
+    /// The key the worker watches this session under (`worker::Sessions`).
+    pub(super) key: String,
 }
 
 impl IAudioSessionEvents_Impl for SessionEvents_Impl {
@@ -120,7 +122,7 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
         Ok(())
     }
     fn OnSessionDisconnected(&self, _: AudioSessionDisconnectReason) -> Result<()> {
-        let _ = self.jobs.send(Job::Rescan { devices: false });
+        let _ = self.jobs.send(Job::Disconnected(self.key.clone()));
         Ok(())
     }
 }

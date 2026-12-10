@@ -18,6 +18,9 @@ pub const WM_APP_CORNER: u32 = WM_APP + 0x88;
 pub const WM_APP_DROP: u32 = WM_APP + 0x89;
 /// The stack popover closed for a drag: start `ole::drag_paths` on the next turn.
 pub const WM_APP_DRAG_OUT: u32 = WM_APP + 0x8A;
+/// The registry key where Explorer keeps the Recycle Bin's icon changed (a pool-thread wait posts it): the bin may have
+/// turned full or empty.
+pub const WM_APP_BIN_KEY: u32 = WM_APP + 0x8B;
 
 /// The icon menu stops waiting for the jump list (`docs/dock-extras.md` 3.8): a one-shot.
 pub const TIMER_JUMP_BUDGET: usize = 18;
@@ -36,6 +39,7 @@ pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
     ("dock_extras::WM_APP_CORNER", WM_APP_CORNER),
     ("dock_extras::WM_APP_DROP", WM_APP_DROP),
     ("dock_extras::WM_APP_DRAG_OUT", WM_APP_DRAG_OUT),
+    ("dock_extras::WM_APP_BIN_KEY", WM_APP_BIN_KEY),
 ];
 
 /// The timers above, for the test that compares every timer id of the app window (`msgs::APP_TIMERS` holds the rest).

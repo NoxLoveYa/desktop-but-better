@@ -47,13 +47,17 @@ pub fn channel<J>() -> (Outbox<J>, Inbox<J>) {
 }
 
 impl<J> Outbox<J> {
-    /// Hands `job` to the thread. `Err(job)`: the thread has ended (idle exit) or is going to take no more.
+    /// Hands `job` to the thread. `Err(job)`: the thread has ended (idle exit, or a panic that dropped its inbox) or is
+    /// going to take no more; the gate is closed then, so the owner starts a new thread.
     pub fn send(&self, job: J) -> Result<(), J> {
-        let gate = open(&self.gate);
+        let mut gate = open(&self.gate);
         if !*gate {
             return Err(job);
         }
-        self.jobs.send(job).map_err(|e| e.0)
+        self.jobs.send(job).map_err(|e| {
+            *gate = false;
+            e.0
+        })
     }
 
     /// The thread still takes jobs.

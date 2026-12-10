@@ -100,3 +100,46 @@ fn the_kept_lists_are_bounded() {
     assert_eq!(s.last.len(), before);
     assert_eq!(s.last[&again].total, Some(9));
 }
+
+#[test]
+fn a_request_after_the_idle_exit_starts_a_new_thread_and_is_served() {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    let request = |ticket| Request {
+        ticket,
+        folder: PathBuf::from(r"Z:\no\such\folder"),
+        sort: Sort::Modified,
+        items: 5,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let starts = Cell::new(0);
+    let mut start = || {
+        starts.set(starts.get() + 1);
+        Worker::spawn(|| {}, Duration::from_millis(30))
+    };
+    let mut s = Stacks::default();
+    s.send_with(request(1), &mut start);
+    assert_eq!(starts.get(), 1);
+    for _ in 0..500 {
+        if s.worker.as_ref().is_some_and(|w| !w.is_running()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        s.worker.as_ref().is_some_and(|w| !w.is_running()),
+        "ended by itself"
+    );
+    s.send_with(request(2), &mut start);
+    assert_eq!(starts.get(), 2, "the next request starts a thread");
+    let mut served = Vec::new();
+    for _ in 0..500 {
+        served = s.worker.as_ref().map(Worker::take).unwrap_or_default();
+        if !served.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(served.iter().map(|a| a.ticket).collect::<Vec<_>>(), [2]);
+}

@@ -92,7 +92,11 @@ fn request(ticket: u64, ids: &[&str]) -> JumpRequest {
 }
 
 fn engine(fake: &Rc<Fake>) -> Engine<Shared> {
-    Engine::new(Shared(fake.clone()), Box::new(|_, _, _| None))
+    Engine::new(
+        Shared(fake.clone()),
+        Box::new(|_, _, _| None),
+        SharedMemory::default(),
+    )
 }
 
 fn labels(answer: &Answer, at: usize) -> Vec<&str> {
@@ -133,7 +137,7 @@ fn the_same_write_times_answer_from_the_cache() {
         whole: true,
     });
     *fake.recent.borrow_mut() = vec![doc("r")];
-    let mut engine = engine(&fake);
+    let engine = engine(&fake);
     let first = engine.answer(&request(1, &["a"]));
     let reads = (fake.pinned_reads.get(), fake.document_reads.get());
     assert_eq!(reads, (1, 1));
@@ -148,7 +152,7 @@ fn a_changed_write_time_reads_again() {
     let fake = Rc::new(Fake::default());
     fake.set_stamp("a", Some(1), None);
     *fake.recent.borrow_mut() = vec![doc("old")];
-    let mut engine = engine(&fake);
+    let engine = engine(&fake);
     assert_eq!(labels(&engine.answer(&request(1, &["a"])), 0), ["old"]);
     *fake.recent.borrow_mut() = vec![doc("new")];
     fake.set_stamp("a", Some(2), None);
@@ -162,7 +166,7 @@ fn tracking_and_row_count_shape_the_answer_without_a_new_read() {
     let fake = Rc::new(Fake::default());
     fake.set_stamp("a", Some(1), None);
     *fake.recent.borrow_mut() = vec![doc("a"), doc("b"), doc("c")];
-    let mut engine = engine(&fake);
+    let engine = engine(&fake);
     let mut req = request(1, &["a"]);
     req.per_section = 2;
     assert_eq!(labels(&engine.answer(&req), 0), ["a", "b"]);
@@ -232,7 +236,7 @@ fn the_pick_gets_the_app_and_the_tasks() {
         assert_eq!((aumid, image), (Some("Pkg!App"), Some(r"C:\app.exe")));
         tasks.iter().position(|t| t.label == "two")
     });
-    let mut engine = Engine::new(Shared(fake), pick);
+    let engine = Engine::new(Shared(fake), pick, SharedMemory::default());
     let mut req = request(1, &["a"]);
     req.aumid = Some("Pkg!App".into());
     req.image = Some(r"C:\app.exe".into());
@@ -244,7 +248,7 @@ fn remove_calls_the_source_and_drops_the_cache_entry() {
     let fake = Rc::new(Fake::default());
     fake.set_stamp("a", Some(1), None);
     *fake.recent.borrow_mut() = vec![doc("r")];
-    let mut engine = engine(&fake);
+    let engine = engine(&fake);
     engine.answer(&request(1, &["a"]));
     assert!(engine.remove("a", r"C:\r.txt"));
     assert_eq!(*fake.removed.borrow(), [r"C:\r.txt"]);
@@ -304,11 +308,13 @@ fn nothing_asked(ticket: u64) -> JumpRequest {
 fn the_thread_ends_after_the_idle_time_and_a_later_request_is_refused() {
     let (told, heard) = std::sync::mpsc::channel();
     let worker = Worker::spawn(
+        System,
         move |ticket| {
             let _ = told.send(ticket);
         },
         Box::new(|_, _, _| None),
         Duration::from_millis(40),
+        SharedMemory::default(),
     )
     .expect("the thread starts");
     assert!(worker.is_running());

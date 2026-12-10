@@ -162,6 +162,7 @@ impl Run<'_> {
                     core.rescan(true);
                 }
             }
+            Job::Disconnected(key) => core.session_disconnected(&key),
             Job::SetMuted(m) => {
                 core.set_muted(m);
                 self.link.applied(1);

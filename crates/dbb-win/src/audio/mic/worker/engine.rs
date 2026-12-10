@@ -161,6 +161,13 @@ impl Core {
         self.sessions.sync();
     }
 
+    /// The session `key` disconnected: its watch is dropped now (the object is dead, and a new session may come with the
+    /// same key), then the sessions are listed again.
+    pub(super) fn session_disconnected(&mut self, key: &str) {
+        self.sessions.forget(key);
+        self.sessions.sync();
+    }
+
     fn open_target(&self, id: &str) -> Option<Target> {
         let device = device_by_id(&self.enumerator, id)?;
         // SAFETY: plain COM calls; the callback stays registered until `Target::release`.

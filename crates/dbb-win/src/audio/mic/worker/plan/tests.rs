@@ -122,3 +122,41 @@ fn the_cache_starts_over_at_its_limit() {
     cache.get(1000, Some(1), |p| process(p, "x.exe"));
     assert_eq!(cache.0.len(), 1);
 }
+
+#[test]
+fn a_disconnect_lets_go_of_the_watch_of_that_key_only() {
+    assert_eq!(forget(&ids(&["a", "b", "c"]), &"b".to_string()), vec![1]);
+    assert_eq!(forget(&ids(&["a"]), &"z".to_string()), Vec::<usize>::new());
+}
+
+#[test]
+fn a_new_session_under_the_key_of_a_disconnected_one_is_watched_afresh() {
+    // `k` disconnected and a new session came under the same key: with the dead watch kept, the plan would see no
+    // difference and the new session would never be watched.
+    let have = ids(&["a", "k"]);
+    let now = ids(&["a", "k"]);
+    assert_eq!(plan(&have, &now), Plan::default(), "the bug: no difference");
+    let dropped = forget(&have, &"k".to_string());
+    let kept: Vec<String> = have
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !dropped.contains(i))
+        .map(|(_, k)| k.clone())
+        .collect();
+    assert_eq!(
+        plan(&kept, &now),
+        Plan {
+            drop: vec![],
+            add: vec![1]
+        }
+    );
+}
+
+#[test]
+fn two_sessions_of_one_process_have_two_fallback_keys() {
+    let (a, b) = (fallback_key("dev", 7, 0), fallback_key("dev", 7, 1));
+    assert_ne!(a, b);
+    assert_eq!(a, fallback_key("dev", 7, 0), "the same place, the same key");
+    assert_ne!(a, fallback_key("dev", 8, 0));
+    assert_ne!(a, fallback_key("other", 7, 0));
+}

@@ -182,7 +182,7 @@ fn the_dock_extras_ids_are_the_reserved_block_and_the_timers_of_the_spec() {
     // docs/dock-extras.md 2.4: `WM_APP + 0x84..=0x8F` is reserved; the timers are 18, 16 and 17 (15 is the display's
     // revert timer).
     let block = (WM_APP + 0x84)..=(WM_APP + 0x8F);
-    assert_eq!(dock_extras::APP_MESSAGES.len(), 7);
+    assert_eq!(dock_extras::APP_MESSAGES.len(), 8);
     for &(name, id) in dock_extras::APP_MESSAGES {
         assert!(block.contains(&id), "{name} is outside the reserved block");
         assert!(
@@ -192,6 +192,7 @@ fn the_dock_extras_ids_are_the_reserved_block_and_the_timers_of_the_spec() {
     }
     assert_eq!(dock_extras::WM_APP_JUMP, WM_APP + 0x84);
     assert_eq!(dock_extras::WM_APP_DRAG_OUT, WM_APP + 0x8A);
+    assert_eq!(dock_extras::WM_APP_BIN_KEY, WM_APP + 0x8B);
     assert_eq!(
         dock_extras::APP_TIMERS
             .iter()

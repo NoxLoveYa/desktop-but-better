@@ -21,6 +21,7 @@ fn every_dock_extras_message_and_timer_is_routed() {
         WM_APP_DRAG_OUT,
         WM_APP_DROP,
         WM_APP_BIN_NOTIFY,
+        WM_APP_BIN_KEY,
         WM_APP_BIN,
         WM_APP_CORNER,
     ] {
