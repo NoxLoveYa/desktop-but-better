@@ -443,6 +443,16 @@ fn left_limit(
     }
 }
 
+/// The right group's cursor: it starts at the screen edge and never goes below the clock (or the logo when there is no
+/// clock).
+fn right_cursor(i: &Inputs, g: &Geo, clock_plate: Option<Rect>, logo_plate: Rect) -> Cursor {
+    Cursor {
+        right: i.window_w - g.edge,
+        floor: clock_plate.map_or(logo_plate.right, |r| r.right) + g.gap,
+        open: true,
+    }
+}
+
 /// Lays out the strip: the logo and the left text, the clock in the middle, the right group (status items, bell).
 pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let st = styles(i.dpi);
@@ -458,12 +468,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     // stats, then the tray row ----------------------------------------------------------------------------------------
     // It never reaches the clock (or the logo when there is no clock): an item that does not fit, and every item after
     // it, is left out.
-    let floor = clock_plate.map_or(logo_plate.right, |r| r.right) + g.gap;
-    let mut cur = Cursor {
-        right: i.window_w - g.edge,
-        floor,
-        open: true,
-    };
+    let mut cur = right_cursor(i, &g, clock_plate, logo_plate);
     let status = status::items(i, measure, &g, st.text, &mut cur, &mut areas);
     let any_status = status.any();
     let StatusItems {
