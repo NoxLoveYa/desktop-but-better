@@ -2,9 +2,9 @@
 //! `None` for a key that is not its own, so `get` and `set` try the sections in turn.
 
 use dbb_config::{
-    check_date_format, AccentColor, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
-    IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
-    Settings,
+    check_date_format, AccentColor, CornerAction, DockMonitor, DockSpace, FpsRatio, GlassMode,
+    HoverEffect, IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight, Monitors,
+    MultiWindowClick, Scheme, Settings,
 };
 
 use super::{choice, name, num_of, Value};
@@ -33,6 +33,7 @@ pub fn get(s: &Settings, key: &str) -> Option<Value> {
         .or_else(|| get_clock(s, key))
         .or_else(|| get_dock(s, key))
         .or_else(|| get_look(s, key))
+        .or_else(|| get_hot_corners(s, key))
 }
 
 fn get_root(s: &Settings, key: &str) -> Option<Value> {
@@ -128,6 +129,23 @@ fn get_dock(s: &Settings, key: &str) -> Option<Value> {
         "dock.show_running" => Value::Bool(d.show_running),
         "dock.start_button" => Value::Bool(d.start_button),
         "dock.pinned" => Value::Pins(d.pinned.clone()),
+        "dock.jump_lists" => Value::Bool(d.jump_lists),
+        "dock.jump_list_items" => Value::Num(f64::from(d.jump_list_items)),
+        "dock.stack_items" => Value::Num(f64::from(d.stack_items)),
+        "dock.recycle_bin" => Value::Bool(d.recycle_bin),
+        _ => return None,
+    })
+}
+
+/// `hot_corners.*`.
+fn get_hot_corners(s: &Settings, key: &str) -> Option<Value> {
+    let h = &s.hot_corners;
+    Some(match key {
+        "hot_corners.top_left" => name(h.top_left),
+        "hot_corners.top_right" => name(h.top_right),
+        "hot_corners.bottom_left" => name(h.bottom_left),
+        "hot_corners.bottom_right" => name(h.bottom_right),
+        "hot_corners.delay_ms" => Value::Num(f64::from(h.delay_ms)),
         _ => return None,
     })
 }
@@ -174,6 +192,7 @@ pub fn set(s: &mut Settings, key: &str, v: &Value) -> bool {
         .or_else(|| set_clock(s, key, v))
         .or_else(|| set_dock(s, key, v))
         .or_else(|| set_look(s, key, v))
+        .or_else(|| set_hot_corners(s, key, v))
         .unwrap_or(false)
 }
 
@@ -296,6 +315,22 @@ fn set_dock(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
             }
             _ => None,
         }),
+        "dock.jump_lists" => done(flag(v).map(|b| d.jump_lists = b)),
+        "dock.jump_list_items" => done(num_of(key, v).map(|n| d.jump_list_items = n as u32)),
+        "dock.stack_items" => done(num_of(key, v).map(|n| d.stack_items = n as u32)),
+        "dock.recycle_bin" => done(flag(v).map(|b| d.recycle_bin = b)),
+        _ => None,
+    }
+}
+
+fn set_hot_corners(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
+    let h = &mut s.hot_corners;
+    match key {
+        "hot_corners.top_left" => done(choice::<CornerAction>(v).map(|c| h.top_left = c)),
+        "hot_corners.top_right" => done(choice::<CornerAction>(v).map(|c| h.top_right = c)),
+        "hot_corners.bottom_left" => done(choice::<CornerAction>(v).map(|c| h.bottom_left = c)),
+        "hot_corners.bottom_right" => done(choice::<CornerAction>(v).map(|c| h.bottom_right = c)),
+        "hot_corners.delay_ms" => done(num_of(key, v).map(|n| h.delay_ms = n as u32)),
         _ => None,
     }
 }

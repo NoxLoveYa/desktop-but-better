@@ -51,7 +51,12 @@
     "hover_previews": true,
     "indicator_style": "bar",
     "start_button": true,
-    "corner_radius": 0.375
+    "corner_radius": 0.375,
+    "jump_lists": true,
+    "jump_list_items": 8,
+    "stacks": [{ "known": "downloads" }],
+    "stack_items": 20,
+    "recycle_bin": true
   },
   "clock": {
     "format": "system",
@@ -73,5 +78,12 @@
     "file_search": true,
     "recent_files": true,
     "history": true
+  },
+  "hot_corners": {
+    "top_left": "none",
+    "top_right": "none",
+    "bottom_left": "none",
+    "bottom_right": "none",
+    "delay_ms": 300
   }
 }

@@ -107,9 +107,44 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         "launcher.pinned",
         // docs/window-switching.md 2.8: a preset never turns the administrator helper on.
         "apps.admin_windows",
+        // docs/dock-extras.md 7.1: folder paths and corner bindings stay on this PC.
+        "dock.stacks",
+        "hot_corners.top_left",
+        "hot_corners.top_right",
+        "hot_corners.bottom_left",
+        "hot_corners.bottom_right",
+        "hot_corners.delay_ms",
     ];
     spec.sort_unstable();
     assert_eq!(local, spec);
+}
+
+#[test]
+fn the_dock_extras_keys_are_split_as_the_spec_says() {
+    // docs/dock-extras.md 7.1: four preset keys; the stacks (paths) and every hot corner key are local.
+    for key in [
+        "dock.jump_lists",
+        "dock.jump_list_items",
+        "dock.stack_items",
+        "dock.recycle_bin",
+    ] {
+        assert!(is_preset_key(key) && !is_local_key(key), "{key}");
+    }
+    let leaves = leaf_keys(&busy());
+    for key in leaves
+        .iter()
+        .filter(|k| k.starts_with("hot_corners.") || *k == "dock.stacks")
+    {
+        assert!(is_local_key(key) && !is_preset_key(key), "{key}");
+    }
+    assert_eq!(
+        leaves
+            .iter()
+            .filter(|k| k.starts_with("hot_corners."))
+            .count(),
+        5
+    );
+    assert!(leaves.iter().any(|k| k == "dock.stacks"));
 }
 
 #[test]

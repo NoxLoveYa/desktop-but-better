@@ -107,6 +107,9 @@ windows = { version = "=0.62.2", features = [
     "Win32_NetworkManagement_NetManagement",
     # dbb-win search_index (the 2 s command timeout: DBPROP and ICommandProperties::SetProperties are gated by it).
     "Win32_Storage_IndexServer",
+    # Dock extras (docs/dock-extras.md 9.1 X0): OLE drag and drop (`Win32_System_Ole` is above), jump list compound files
+    # and the shell's common types (SIGDN, COMDLG_FILTERSPEC).
+    "Win32_System_SystemServices", "Win32_Storage_StructuredStorage", "Win32_UI_Shell_Common",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

@@ -36,6 +36,7 @@ pub mod calendar;
 pub mod media;
 pub mod network;
 pub mod pin;
+pub mod stack;
 pub mod tray;
 pub mod volume;
 pub mod window_list;

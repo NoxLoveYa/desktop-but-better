@@ -1,9 +1,10 @@
 use super::*;
 use dbb_config::{
-    range, to_value, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
+    range, to_value, CornerAction, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
     IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
 };
 
+mod extras;
 mod fps;
 mod keys;
 mod launcher;
@@ -27,6 +28,10 @@ fn names_of(key: &str) -> &'static [&'static str] {
         "dock.indicator_style" => IndicatorStyle::NAMES,
         "dock.indicator_color" => IndicatorColor::NAMES,
         "dock.multi_window_click" => MultiWindowClick::NAMES,
+        "hot_corners.top_left"
+        | "hot_corners.top_right"
+        | "hot_corners.bottom_left"
+        | "hot_corners.bottom_right" => CornerAction::NAMES,
         other => panic!("no choice enum for {other}"),
     }
 }

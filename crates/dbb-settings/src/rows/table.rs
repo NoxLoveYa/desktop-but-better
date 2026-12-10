@@ -43,6 +43,15 @@ const MULTI_WINDOW_CLICKS: &[ChoiceOpt] = &[
     opt("list", "Shows its windows"),
     opt("recent", "Brings the last one forward"),
 ];
+const CORNER_ACTIONS: &[ChoiceOpt] = &[
+    opt("none", "Nothing"),
+    opt("launcher", "Open the launcher"),
+    opt("task_view", "Task View"),
+    opt("show_desktop", "Show the desktop"),
+    opt("lock", "Lock the PC"),
+    opt("screensaver", "Start the screen saver"),
+    opt("action_center", "Notification centre"),
+];
 const ACCENT_COLORS: &[(&str, &str)] = &[("default", "dbb blue"), ("system", "Windows accent")];
 const DATE_FORMATS: &[(&str, &str)] = &[
     ("ddd d MMM", "Fri 4 Dec"),
@@ -89,6 +98,19 @@ pub const ROWS: &[Row] = &[
         "Control admin windows (such as Task Manager)",
         "Windows stops a normal program from bringing the window of an administrator program to the front or minimising it, so the dock and Alt+Tab cannot toggle Task Manager. This installs a small helper that runs as administrator (it asks for your approval once when you switch this on, and once when you switch it off). The helper only brings those windows to the front (when Windows refuses, it joins the input of the window in front or sends a short Alt key tap), minimises and restores them, only when dbb asks, and it ends when dbb ends. While it is on, any program that runs as you can also bring an administrator window, such as an admin console, to the front while you type.",
         Control::Toggle,
+    ),
+    // Hot corners (docs/dock-extras.md 6, 7.1). The corner windows exist only for the corners that have an action.
+    row(Page::General, "Hot corners", "hot_corners.top_left", "Top left", "What the cursor does when it rests in this corner of a monitor. Each corner fires once per visit.", Control::Choice(CORNER_ACTIONS)),
+    row(Page::General, "Hot corners", "hot_corners.top_right", "Top right", "", Control::Choice(CORNER_ACTIONS)),
+    row(Page::General, "Hot corners", "hot_corners.bottom_left", "Bottom left", "", Control::Choice(CORNER_ACTIONS)),
+    row(Page::General, "Hot corners", "hot_corners.bottom_right", "Bottom right", "", Control::Choice(CORNER_ACTIONS)),
+    row(
+        Page::General,
+        "Hot corners",
+        "hot_corners.delay_ms",
+        "Delay",
+        "How long the cursor rests in a corner before it fires. 0 fires on arrival. Nothing fires while a mouse button is held or a full-screen app is in front.",
+        Control::Slider { num: range::HOT_CORNER_DELAY_MS, integer: true, unit: " ms", decimals: 0, ends: None },
     ),
     // Appearance (the live preview strip is W15b)
     row(Page::Appearance, "Glass", "glass.mode", "Glass", "How the glass is made.", Control::Choice(MODES)),
@@ -307,7 +329,29 @@ pub const ROWS: &[Row] = &[
     row(Page::Dock, "Icons", "dock.hover_previews", "Window previews on hover", "Rest the pointer on a running app to see its windows as live thumbnails above the icon.", Control::Toggle),
     row(Page::Dock, "Icons", "dock.show_running", "Unpinned running apps", "Show running apps that are not pinned.", Control::Toggle),
     row(Page::Dock, "Icons", "dock.start_button", "Start button", "Show a Start button first in the dock, like the Windows taskbar's.", Control::Toggle),
+    row(Page::Dock, "Icons", "dock.recycle_bin", "Recycle Bin", "Show the Recycle Bin after the stacks: drop files on it to recycle them, click to open it.", Control::Toggle),
     row(Page::Dock, "Icons", "dock.bounce", "Bounce on launch", "Starting apps bounce until their window appears.", Control::Toggle),
+    row(Page::Dock, "Menus", "dock.jump_lists", "Recent files and tasks in icon menus", "The right-click menu of an app also lists its pinned and recent items and its tasks, as Windows' jump list does.", Control::Toggle),
+    when(
+        "dock.jump_lists",
+        "true",
+        row(
+            Page::Dock,
+            "Menus",
+            "dock.jump_list_items",
+            "Items per section",
+            "How many rows each section of an icon menu shows at most.",
+            Control::Slider { num: range::DOCK_JUMP_LIST_ITEMS, integer: true, unit: "", decimals: 0, ends: None },
+        ),
+    ),
+    row(
+        Page::Dock,
+        "Stacks",
+        "dock.stack_items",
+        "Items shown",
+        "How many of the newest items a folder stack's popover lists. The rest is behind its Open in Explorer link.",
+        Control::Slider { num: range::DOCK_STACK_ITEMS, integer: true, unit: "", decimals: 0, ends: None },
+    ),
     row(Page::Dock, "Indicators", "dock.indicator_style", "Style", "The mark under apps that are running.", Control::Choice(INDICATOR_STYLES)),
     row(Page::Dock, "Indicators", "dock.indicator_color", "Colour", "Apps that need attention stay orange.", Control::Choice(INDICATOR_COLORS)),
     row(Page::Dock, "Name label", "dock.label", "Show", "Show the app name above the icon under the cursor.", Control::Toggle),

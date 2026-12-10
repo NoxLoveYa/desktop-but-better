@@ -9,7 +9,9 @@
 //! warning.
 
 mod accent;
+#[macro_use]
 mod choices;
+mod extras;
 mod fps_ratio;
 mod json;
 mod launcher;
@@ -19,6 +21,7 @@ mod store;
 
 pub use accent::AccentColor;
 pub use choices::*;
+pub use extras::{default_stacks, CornerAction, HotCorners, KnownFolder, Stack, StackSort};
 pub use fps_ratio::{
     clamp_ratio, effective_ratio, refresh_or_assumed, target_fps, FpsRatio, ASSUMED_REFRESH_HZ,
     MIN_FPS,
@@ -100,6 +103,13 @@ pub mod range {
     pub const MOTION_SPEED: Num = Num::new(0.5, 2.0, 1.0);
     /// Share of a monitor's refresh rate the animations may draw (`motion.fps_ratio`, per monitor); 1 is one frame per refresh of that monitor, the default is half.
     pub const MOTION_FPS_RATIO: Num = Num::new(0.25, 1.0, 0.5);
+    /// Rows per section of a jump list in the dock icon menu (`dock.jump_list_items`); 0 shows no section.
+    pub const DOCK_JUMP_LIST_ITEMS: Num = Num::new(0.0, 20.0, 8.0);
+    /// Items a folder stack's popover lists (`dock.stack_items`).
+    pub const DOCK_STACK_ITEMS: Num = Num::new(4.0, 60.0, 20.0);
+    /// How long the cursor rests in a hot corner before it fires, in ms (`hot_corners.delay_ms`); 0 fires on arrival. The
+    /// settings window moves in steps of 50.
+    pub const HOT_CORNER_DELAY_MS: Num = Num::new(0.0, 1500.0, 300.0);
 }
 
 /// The longest `clock.date_format`, in characters.
@@ -301,6 +311,16 @@ pub struct Dock {
     /// Keys of Windows taskbar pins the user removed from the dock: the sync does not add them again while Windows
     /// still pins them.
     pub unpinned: Vec<String>,
+    /// Recent files, pinned items and tasks of an app in its dock icon menu (`docs/dock-extras.md` 3).
+    pub jump_lists: bool,
+    /// Rows per jump list section (`range::DOCK_JUMP_LIST_ITEMS`).
+    pub jump_list_items: u32,
+    /// Folder stacks at the right of the dock, in order (`docs/dock-extras.md` 4). Stays on this machine: paths.
+    pub stacks: Vec<Stack>,
+    /// Items a stack lists (`range::DOCK_STACK_ITEMS`).
+    pub stack_items: u32,
+    /// The Recycle Bin after the stacks (`docs/dock-extras.md` 5).
+    pub recycle_bin: bool,
 }
 
 /// `clock.*`
@@ -363,6 +383,7 @@ pub struct Settings {
     pub switcher: Switcher,
     pub launcher: Launcher,
     pub apps: Apps,
+    pub hot_corners: HotCorners,
     pub monitors: Monitors,
     /// Stored by the guard in `Run`, mirrored here.
     pub start_at_signin: bool,
@@ -440,6 +461,11 @@ impl Default for Dock {
             pins_imported: false,
             windows_pins: Vec::new(),
             unpinned: Vec::new(),
+            jump_lists: true,
+            jump_list_items: range::DOCK_JUMP_LIST_ITEMS.default as u32,
+            stacks: default_stacks(),
+            stack_items: range::DOCK_STACK_ITEMS.default as u32,
+            recycle_bin: true,
         }
     }
 }

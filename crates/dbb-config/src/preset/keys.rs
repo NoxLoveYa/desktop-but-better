@@ -58,6 +58,10 @@ pub const PRESET_KEYS: &[&str] = &[
     "dock.indicator_color",
     "dock.multi_window_click",
     "dock.hover_previews",
+    "dock.jump_lists",
+    "dock.jump_list_items",
+    "dock.stack_items",
+    "dock.recycle_bin",
     "clock.format",
     "clock.date_format",
     "clock.seconds",
@@ -97,6 +101,14 @@ pub const LOCAL_KEYS: &[&str] = &[
     "launcher.pinned",
     // A pasted preset must never ask for an administrator helper (`docs/window-switching.md` 2.8).
     "apps.admin_windows",
+    // Folder paths of this PC (`docs/dock-extras.md` 7.1), and input bindings like `switcher.*`: a pasted preset must never
+    // bind a corner to an action.
+    "dock.stacks",
+    "hot_corners.top_left",
+    "hot_corners.top_right",
+    "hot_corners.bottom_left",
+    "hot_corners.bottom_right",
+    "hot_corners.delay_ms",
 ];
 
 /// Whether `key` is a preset key.

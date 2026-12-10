@@ -9,6 +9,7 @@
 //! `AppRef` and `WindowRef` are the minimal view of the W5 model this package needs. They are defined here because
 //! `apps/mod.rs` did not exist when this was written; W14 builds them from `apps::Model` (a few field copies).
 
+mod desktop;
 mod exec;
 mod force_quit;
 mod jumplist;

@@ -61,7 +61,11 @@ mod compositor_wait;
 pub mod control_panel;
 pub mod cursor_monitor;
 pub mod desktop_layer;
+/// A change notification on one folder for the stack popover (`docs/dock-extras.md` 4.7).
+pub mod dir_watch;
 pub mod dpi;
+/// The newest items of a folder for the stack popover (`docs/dock-extras.md` 4.4).
+pub mod folder_list;
 pub mod frame_clock;
 pub mod glyph;
 pub mod gpu_pick;
@@ -69,16 +73,22 @@ pub mod gpu_watch;
 pub mod hit_test;
 pub mod hotkey;
 pub mod input;
+/// Jump lists: the destination lists and custom categories of an app (`docs/dock-extras.md` 3).
+pub mod jumplist;
 pub mod media;
 pub mod monitor;
 pub mod network;
 /// Unicode normalisation for the Start launcher's search.
 pub mod nls;
+/// OLE drag and drop on the UI thread: the dock's drop target and the stack popover's drag source (`docs/dock-extras.md` 2.2).
+pub mod ole;
 /// The system places (Recycle Bin, This PC, the user's folders) for the Start launcher.
 pub mod places;
 pub mod power;
 /// The Recent folder for the Start launcher.
 pub mod recent;
+/// The Recycle Bin: state, change notification, recycling, emptying and the icon (`docs/dock-extras.md` 5).
+pub mod recycle_bin;
 /// The Windows Search index worker for the Start launcher.
 pub mod search_index;
 /// Power, account and pending updates for the Start launcher.

@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::store::Error;
 use crate::{
-    range, Accent, Apps, Clock, Dock, Glass, ItemBackground, Launcher, Motion, Num, Settings,
-    Switcher, TopBar,
+    range, Accent, Apps, Clock, Dock, Glass, HotCorners, ItemBackground, Launcher, Motion, Num,
+    Settings, Switcher, TopBar,
 };
 use reader::{item_background, Reader};
 
@@ -49,6 +49,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
     let switcher = read_switcher(root, &mut w);
     let launcher = read_launcher(root, &mut w);
     let apps = read_apps(root, &mut w);
+    let hot_corners = read_hot_corners(root, &mut w);
 
     let mut r = Reader::root(root, &mut w);
     let monitors = r.choice("monitors");
@@ -64,6 +65,7 @@ pub fn parse(text: &str) -> Result<Parsed, Error> {
         switcher,
         launcher,
         apps,
+        hot_corners,
         monitors,
         start_at_signin,
     };
@@ -166,6 +168,11 @@ fn read_dock(root: &Obj, w: &mut Vec<String>) -> Dock {
         pins_imported: r.flag("pins_imported", d.pins_imported),
         windows_pins: r.strings("windows_pins"),
         unpinned: r.strings("unpinned"),
+        jump_lists: r.flag("jump_lists", d.jump_lists),
+        jump_list_items: r.px("jump_list_items", &range::DOCK_JUMP_LIST_ITEMS),
+        stacks: r.stacks("stacks"),
+        stack_items: r.px("stack_items", &range::DOCK_STACK_ITEMS),
+        recycle_bin: r.flag("recycle_bin", d.recycle_bin),
     }
 }
 
@@ -222,6 +229,18 @@ fn read_launcher(root: &Obj, w: &mut Vec<String>) -> Launcher {
         recent_files: r.flag("recent_files", d.recent_files),
         history: r.flag("history", d.history),
         pinned: r.pins_opt("pinned"),
+    }
+}
+
+/// The `hot_corners` section.
+fn read_hot_corners(root: &Obj, w: &mut Vec<String>) -> HotCorners {
+    let mut r = Reader::section(root, "hot_corners", w);
+    HotCorners {
+        top_left: r.choice("top_left"),
+        top_right: r.choice("top_right"),
+        bottom_left: r.choice("bottom_left"),
+        bottom_right: r.choice("bottom_right"),
+        delay_ms: r.px("delay_ms", &range::HOT_CORNER_DELAY_MS),
     }
 }
 

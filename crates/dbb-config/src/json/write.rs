@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 
 use super::{Obj, ALL_MONITORS};
-use crate::{Choice, FpsRatio, Pin, Settings, TrayExpanded, FILE_VERSION};
+use crate::{Choice, FpsRatio, Pin, Settings, Stack, TrayExpanded, FILE_VERSION};
 
 /// Five decimals, so the file shows `0.25`, not `0.25000000298`, and a value does not drift on a round trip.
 fn float(v: f32) -> Value {
@@ -135,6 +135,11 @@ fn dock_value(s: &Settings) -> Value {
         "pins_imported": s.dock.pins_imported,
         "windows_pins": s.dock.windows_pins,
         "unpinned": s.dock.unpinned,
+        "jump_lists": s.dock.jump_lists,
+        "jump_list_items": s.dock.jump_list_items,
+        "stacks": s.dock.stacks.iter().map(Stack::to_value).collect::<Vec<_>>(),
+        "stack_items": s.dock.stack_items,
+        "recycle_bin": s.dock.recycle_bin,
     })
 }
 
@@ -185,6 +190,13 @@ pub fn to_value(s: &Settings) -> Value {
         "launcher": launcher_value(s),
         "apps": {
             "admin_windows": s.apps.admin_windows,
+        },
+        "hot_corners": {
+            "top_left": s.hot_corners.top_left.name(),
+            "top_right": s.hot_corners.top_right.name(),
+            "bottom_left": s.hot_corners.bottom_left.name(),
+            "bottom_right": s.hot_corners.bottom_right.name(),
+            "delay_ms": s.hot_corners.delay_ms,
         },
         "monitors": s.monitors.name(),
         "start_at_signin": s.start_at_signin,
