@@ -173,5 +173,16 @@ pub(super) fn click(v: &mut impl Content, at: (i32, i32)) -> Reply {
     })
 }
 
+#[test]
+fn the_app_is_told_the_popover_is_open_from_opened_to_closed() {
+    // `on_keyboard` wakes the popup only while this holds.
+    let mut v = popover(three(), Some(FR));
+    assert!(!crate::keyboard::popover_open());
+    v.opened();
+    assert!(crate::keyboard::popover_open());
+    v.closed(CloseReason::Dismissed);
+    assert!(!crate::keyboard::popover_open());
+}
+
 mod keys;
 mod layout;

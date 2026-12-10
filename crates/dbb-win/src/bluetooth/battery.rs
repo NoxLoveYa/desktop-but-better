@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use windows::{
     core::{IInspectable, HSTRING},
-    Devices::Bluetooth::GenericAttributeProfile::{GattCharacteristicUuids, GattServiceUuids},
+    Devices::Bluetooth::GenericAttributeProfile::{
+        GattCharacteristicUuids, GattDeviceService, GattServiceUuids,
+    },
     Devices::Bluetooth::{BluetoothCacheMode, BluetoothLEDevice},
     Devices::Enumeration::{
         DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher,
@@ -89,6 +91,11 @@ impl BatteryWatch {
                 Ok(())
             }),
         )?;
+        // Registered although nothing is done with it: a watcher is meant to have its three handlers, and a devnode of the
+        // container that leaves has no level to report.
+        watcher.Removed(
+            &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(|_, _| Ok(())),
+        )?;
         watcher.Start()?;
         Ok(Self { watcher, live })
     }
@@ -120,29 +127,38 @@ fn read_level(device: &BluetoothLEDevice) -> Option<u8> {
         )
         .and_then(|op| op.join())
         .ok()?;
+    let mut found = None;
     for service in services.Services().ok()? {
-        let found = service
-            .GetCharacteristicsForUuidWithCacheModeAsync(
-                GattCharacteristicUuids::BatteryLevel().ok()?,
-                BluetoothCacheMode::Cached,
-            )
+        found = found.or_else(|| service_level(&service));
+        // A service holds the device's GATT session open until it is closed.
+        let _ = service.Close();
+    }
+    found
+}
+
+/// The battery level one Battery Service has cached.
+fn service_level(service: &GattDeviceService) -> Option<u8> {
+    let found = service
+        .GetCharacteristicsForUuidWithCacheModeAsync(
+            GattCharacteristicUuids::BatteryLevel().ok()?,
+            BluetoothCacheMode::Cached,
+        )
+        .and_then(|op| op.join())
+        .ok();
+    for characteristic in found
+        .and_then(|c| c.Characteristics().ok())
+        .into_iter()
+        .flatten()
+    {
+        let read = characteristic
+            .ReadValueWithCacheModeAsync(BluetoothCacheMode::Cached)
             .and_then(|op| op.join())
-            .ok();
-        for characteristic in found
-            .and_then(|c| c.Characteristics().ok())
-            .into_iter()
-            .flatten()
-        {
-            let read = characteristic
-                .ReadValueWithCacheModeAsync(BluetoothCacheMode::Cached)
-                .and_then(|op| op.join())
-                .ok()?;
-            let byte = DataReader::FromBuffer(&read.Value().ok()?)
-                .and_then(|reader| reader.ReadByte())
-                .ok()?;
-            if let Some(level) = battery_of(u32::from(byte)) {
-                return Some(level);
-            }
+            .ok()?;
+        let byte = DataReader::FromBuffer(&read.Value().ok()?)
+            .and_then(|reader| reader.ReadByte())
+            .ok()?;
+        if let Some(level) = battery_of(u32::from(byte)) {
+            return Some(level);
         }
     }
     None

@@ -71,6 +71,9 @@ const SPI_SETHIGHCONTRAST: usize = 0x43;
 const SPI_SETDESKWALLPAPER: usize = 0x14;
 /// `SPI_SETSTICKYKEYS`: Sticky Keys was switched on or off; the launcher's Win key gate reads it again.
 const SPI_SETSTICKYKEYS: usize = 0x3B;
+/// `SPI_SETTHREADLOCALINPUTSETTINGS`: "a different input method for each app window" was switched; the keyboard list's
+/// `per_window` mode is read again (`docs/status-items-extra.md` 4.2).
+const SPI_SETTHREADLOCALINPUTSETTINGS: usize = 0x104F;
 /// How long logoff waits for explorer to take our reservations back (3.4).
 const END_SESSION_WAIT_MS: u64 = 500;
 

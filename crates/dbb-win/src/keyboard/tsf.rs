@@ -136,17 +136,18 @@ pub(super) fn activate(entry: &Entry) -> Result<(), String> {
 
 // --- the language bar event sink ----------------------------------------------------------------------------------
 
-/// The language bar manager's events: a thread's input item changed, or a thread got the focus. Each one only asks the
-/// worker to tell the UI to read the layout again; nothing is trusted from the callback's arguments.
+/// The language bar manager's events: a thread's input item changed. It only asks the worker to tell the UI to read the
+/// layout again; nothing is trusted from the callback's arguments. `OnSetFocus` is ignored: it fires on every focus change
+/// in any app, which would wake the UI for nothing (a foreground change is already followed, and `HSHELL_LANGUAGE` and
+/// `OnThreadItemChange` report a switch).
 #[implement(ITfLangBarEventSink)]
-struct Sink {
-    jobs: Sender<Job>,
+pub(super) struct Sink {
+    pub(super) jobs: Sender<Job>,
 }
 
 #[allow(non_snake_case)]
 impl ITfLangBarEventSink_Impl for Sink_Impl {
     fn OnSetFocus(&self, _thread: u32) -> windows_core::Result<()> {
-        let _ = self.jobs.send(Job::Layout);
         Ok(())
     }
 

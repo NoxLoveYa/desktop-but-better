@@ -68,6 +68,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The regional settings changed (`WM_SETTINGCHANGE` "intl"): the unit of the temperature is asked again, and the app is
+/// woken so the item and the popover show it without waiting for the next tick.
+pub fn locale_changed() {
+    format::forget_locale();
+    crate::msgs::post_stats();
+}
+
 /// Starts the stats service with its timer off ([`apply`] arms it). Harmless when it runs already.
 pub fn start() {
     *lock(&LIVE) = Live::new();
@@ -127,9 +134,24 @@ pub fn interval() -> Duration {
 /// Tells the worker the rate and values the gate `g` asks for (`bar`: the values the bar shows; `graph`: it draws graphs).
 /// Sent only when it differs from what the worker has; nothing while the worker does not run.
 pub fn apply(g: &Gate, bar: Wanted, graph: bool) {
+    apply_with(
+        g,
+        (bar, graph),
+        dbb_win::stats::running(),
+        dbb_win::stats::set_rate,
+    );
+}
+
+/// [`apply`] over a worker that runs or not (`running`) and the way to tell it (`send`): a fake in the tests.
+fn apply_with(
+    g: &Gate,
+    (bar, graph): (Wanted, bool),
+    running: bool,
+    send: impl FnOnce(Rate, Wanted),
+) {
     let millis = u32::try_from(g.interval.as_millis()).unwrap_or(u32::MAX);
     INTERVAL_MS.store(millis, Ordering::Relaxed);
-    if !dbb_win::stats::running() {
+    if !running {
         return;
     }
     let rate = rate(g);
@@ -147,7 +169,7 @@ pub fn apply(g: &Gate, bar: Wanted, graph: bool) {
     let mut sent = lock(&SENT);
     if *sent != Some((rate, wanted)) {
         *sent = Some((rate, wanted));
-        dbb_win::stats::set_rate(rate, wanted);
+        send(rate, wanted);
     }
 }
 

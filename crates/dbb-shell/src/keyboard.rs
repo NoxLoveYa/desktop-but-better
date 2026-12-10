@@ -29,6 +29,10 @@ const FIRST_READ_MS: u64 = 60;
 const SECOND_READ_MS: u64 = 250;
 
 thread_local! {
+    /// The keyboard popover is open (set by its `opened` and `closed`): the app wakes the popup on a keyboard change only
+    /// then (UI thread).
+    static POPOVER: Cell<bool> = const { Cell::new(false) };
+
     /// The last foreground window that is not ours, as [`last_foreground`] saw it (UI thread).
     static FRONT: Cell<isize> = const { Cell::new(0) };
 }
@@ -46,6 +50,16 @@ pub fn stop() {
     dbb_win::keyboard::stop();
 }
 
+/// The keyboard popover opened or closed. UI thread.
+pub fn set_popover(open: bool) {
+    POPOVER.set(open);
+}
+
+/// The keyboard popover is open: a layout or list change has something to redraw. UI thread.
+pub fn popover_open() -> bool {
+    POPOVER.get()
+}
+
 /// The shell hook's `HSHELL_LANGUAGE`: a layout was switched or loaded. The list is read again shortly (a layout was
 /// loaded) and the app reads the layout of the front app. Nothing while the service does not run.
 pub fn language_changed() {
@@ -53,6 +67,13 @@ pub fn language_changed() {
         dbb_win::keyboard::refresh_soon();
         crate::msgs::post_keyboard();
     }
+}
+
+/// `WM_SETTINGCHANGE` with `SPI_SETTHREADLOCALINPUTSETTINGS`: the mode (per window or global) is read again, with the list
+/// (it is part of the published state, so a change reaches the app through `WM_APP_KEYBOARD`). Nothing while the service does
+/// not run.
+pub fn input_settings_changed() {
+    dbb_win::keyboard::refresh_soon();
 }
 
 /// The window the layout is read from after a foreground event: `foreground` when it is a window of another program,
@@ -176,9 +197,29 @@ struct Followed {
     how: (Method, bool, bool),
 }
 
-/// Switches the app of window `target` (the one the user came from) to `entry`. A target that is gone is replaced by the
-/// window in front now. The switch is handed over now (`switch::apply`); the re-reads at 60 and 250 ms run on a
-/// one-shot thread of their own, each posting `WM_APP_KEYBOARD` so the app reads the layout again (no timer, no polling).
+/// Hands the pick over with `apply`: the method of the first try, and when that fails for an elevated target in global
+/// mode (UIPI refuses the post at once, `ERROR_ACCESS_DENIED`) `switch::retry`'s method right away. Gives the method
+/// that was handed over, or the error of the last try.
+pub fn hand_over(
+    mut apply: impl FnMut(Method) -> Result<(), String>,
+    (first, per_window, elevated): (Method, bool, bool),
+) -> Result<Method, String> {
+    match apply(first) {
+        Ok(()) => Ok(first),
+        Err(e) => match switch::retry(first, per_window, elevated) {
+            Some(next) => {
+                log::debug!("keyboard: {first:?} refused ({e}); trying {next:?}");
+                apply(next).map(|()| next)
+            }
+            None => Err(e),
+        },
+    }
+}
+
+/// Switches the app of window `target` (the one the user came from, never one of ours) to `entry`. A target that is
+/// gone is replaced by the window in front now. The switch is handed over now ([`hand_over`]); the re-reads at 60 and
+/// 250 ms run on a one-shot thread of their own, each posting `WM_APP_KEYBOARD` so the app reads the layout again (no
+/// timer, no polling).
 pub fn pick(target: isize, entry: &Entry, per_window: bool) {
     // SAFETY: a plain call; a null or stale handle answers false.
     let gone = target == 0 || !unsafe { IsWindow(Some(HWND(target as *mut _))) }.as_bool();
@@ -188,19 +229,16 @@ pub fn pick(target: isize, entry: &Entry, per_window: bool) {
         return;
     }
     let window = HWND(target as *mut _);
-    let ours = is_ours(window);
-    let first = switch::choose(entry.kind, per_window, ours);
-    let before = dbb_win::keyboard::current(window);
-    if let Err(e) = switch::apply(window, entry, first) {
-        log::warn!("keyboard: {} not switched: {e}", entry.code);
-        return;
-    }
-    if ours {
-        // Applied on this thread: the app reads it at once.
-        crate::msgs::post_keyboard();
-        return;
-    }
     let elevated = crate::apps::admin::is_elevated_window(target);
+    let before = dbb_win::keyboard::current(window);
+    let how = (switch::choose(entry.kind, per_window), per_window, elevated);
+    let first = match hand_over(|m| switch::apply(window, entry, m), how) {
+        Ok(applied) => applied,
+        Err(e) => {
+            log::warn!("keyboard: {} not switched: {e}", entry.code);
+            return;
+        }
+    };
     let followed = Followed {
         target,
         entry: entry.clone(),

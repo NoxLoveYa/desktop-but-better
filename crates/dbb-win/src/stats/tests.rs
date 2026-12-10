@@ -203,6 +203,21 @@ fn control_a_period_shorter_than_the_resume_delay_waits_one_period() {
 }
 
 #[test]
+fn control_ignores_a_tick_that_fired_before_the_cancel() {
+    let (mut c, mut t) = (Control::new(), FakeTimer::default());
+    assert!(!c.ticking(), "nothing runs before the first rate");
+    c.apply(every(2), &mut t);
+    assert!(c.ticking());
+    c.apply(every(1), &mut t);
+    assert!(c.ticking(), "a new period keeps ticking");
+    // The timer fired and the worker was busy: the tick is read after the cancel and must not sample.
+    c.apply(Rate::Off, &mut t);
+    assert!(!c.ticking());
+    c.apply(every(2), &mut t);
+    assert!(c.ticking());
+}
+
+#[test]
 fn control_a_zero_period_is_raised() {
     let (mut c, mut t) = (Control::new(), FakeTimer::default());
     c.apply(Rate::Every(Duration::ZERO), &mut t);

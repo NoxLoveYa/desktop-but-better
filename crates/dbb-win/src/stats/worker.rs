@@ -143,6 +143,12 @@ impl Control {
         Self { rate: Rate::Off }
     }
 
+    /// Whether a tick of the timer is still wanted. `false` after `Off`: a tick that fired just before the cancel stays
+    /// signalled (`CancelWaitableTimer` does not clear it) and would read once while sampling is paused.
+    pub fn ticking(&self) -> bool {
+        self.rate != Rate::Off
+    }
+
     pub fn apply(&mut self, rate: Rate, timer: &mut impl Timer) -> Action {
         let rate = match rate {
             Rate::Every(i) => Rate::Every(i.max(MIN_INTERVAL)),
@@ -437,6 +443,7 @@ fn run(generation: u64, jobs: &Jobs, mut timer: WaitableTimer, notify: &Notify) 
     loop {
         match wait(&jobs.event, &timer) {
             Wake::Failed => return false,
+            Wake::Tick if !control.ticking() => {}
             Wake::Tick => {
                 let sample = sampler.sample(wanted, Instant::now());
                 if !publish_tick(generation, &sampler, Some(sample), &mut shown, notify) {

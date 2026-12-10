@@ -366,6 +366,7 @@ impl Content for Keyboard {
     }
 
     fn opened(&mut self) -> TimerRequest {
+        crate::keyboard::set_popover(true);
         // The list may have changed since the worker read it (a layout added in Settings): read it again.
         (self.hooks.refresh)();
         TimerRequest::Keep
@@ -373,6 +374,7 @@ impl Content for Keyboard {
 
     /// The popover is gone and the foreground is back with the window the user came from: the switch is handed over.
     fn closed(&mut self, _: CloseReason) {
+        crate::keyboard::set_popover(false);
         self.switch_to(self.target);
     }
 }

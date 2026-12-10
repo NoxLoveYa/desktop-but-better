@@ -18,7 +18,7 @@ use super::launch::LAUNCHER_ENV_CHANGED;
 use super::{
     arm_relayout, post_clock, post_wallpaper_changed, setting_is, wake_app, with_app, Quit,
     END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SPI_SETSTICKYKEYS,
-    SPI_SETWORKAREA, TASKBAR_CREATED,
+    SPI_SETTHREADLOCALINPUTSETTINGS, SPI_SETWORKAREA, TASKBAR_CREATED,
 };
 
 pub(super) unsafe extern "system" fn app_proc(
@@ -76,9 +76,15 @@ fn os_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             } else if wp.0 == SPI_SETSTICKYKEYS {
                 // The launcher's Win key gate: Sticky Keys on keeps Windows' Start (sent message: a post).
                 msgs::post_sticky_keys();
+            } else if wp.0 == SPI_SETTHREADLOCALINPUTSETTINGS {
+                // Per-window or global input methods changed: the keyboard state reads the mode again (a request to
+                // the worker's queue, nothing here).
+                crate::keyboard::input_settings_changed();
             } else if setting_is(lp, "intl") {
-                // The user's date and time formats changed: the clock text is made again.
+                // The user's date and time formats changed: the clock text is made again. The system of measurement may
+                // have too: the stats item asks it again.
                 post_clock();
+                crate::stats::locale_changed();
             } else if setting_is(lp, "Environment") {
                 // PATH may have changed: the launcher drops the program names of `>` (a post: sent message).
                 msgs::post(

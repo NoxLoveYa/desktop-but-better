@@ -162,7 +162,7 @@ thread reports the console's layout].
 
 **Per-window or global input.** Windows 8 and later share one input method across all apps unless the user turned on
 "Let me use a different input method for each app window"
-(`SystemParametersInfoW(SPI_GETTHREADLOCALINPUTSETTINGS = 0x104E)`). It is read at start and on `WM_SETTINGCHANGE` with
+(`SystemParametersInfoW(SPI_GETTHREADLOCALINPUTSETTINGS = 0x104E)`). It is read at start, with every read of the list (so each time the popover opens) and on `WM_SETTINGCHANGE` with
 `wParam == SPI_SETTHREADLOCALINPUTSETTINGS (0x104F)` [U: that this message comes]. The reading rule is the same in both
 modes. The mode only changes how a pick is applied (§4.5).
 
@@ -174,7 +174,7 @@ No timer. Five sources, all [U] until the spike S1 (§8) records which ones fire
 |---|---|---|---|
 | 1 | `WM_APP_FOREGROUND` (the fullscreen watcher's `EVENT_SYSTEM_FOREGROUND` hook, already running) | Switching apps (per-window mode, or an app that kept another layout) | Works. Re-read on every foreground change, but only while the item is shown |
 | 2 | `HSHELL_LANGUAGE` (8) on the app's existing shell hook window (`apps/hook/tracker.rs`, `RegisterShellHookWindow`); `lParam` is the HKL | Alt+Shift, Win+Ctrl+Space and the like in any app | [U]. Windows documents it as "keyboard language was changed or a new keyboard layout was loaded". The `KLF_NOTELLSHELL` note ("prior to Windows 8") suggests its delivery changed in Windows 8. S1 checks it on build 26300 for a switch in another process |
-| 3 | TSF language bar manager: `CoCreateInstance(CLSID_TF_LangBarMgr)` → `ITfLangBarMgr::AdviseEventSink(ITfLangBarEventSink)`; `OnThreadItemChange(threadId)` and `OnSetFocus(threadId)` | Same as 2, through TSF's cross-process language bar | [U]. This is the interface the old floating language bar listened on. Windows 8 replaced the language bar with the input indicator, so S1 checks that the sink still fires. It needs an STA thread with a message loop (§4.8) |
+| 3 | TSF language bar manager: `CoCreateInstance(CLSID_TF_LangBarMgr)` → `ITfLangBarMgr::AdviseEventSink(ITfLangBarEventSink)`; `OnThreadItemChange(threadId)` (`OnSetFocus` is not used: it fires on every focus change in any app) | Same as 2, through TSF's cross-process language bar | [U]. This is the interface the old floating language bar listened on. Windows 8 replaced the language bar with the input indicator, so S1 checks that the sink still fires. It needs an STA thread with a message loop (§4.8) |
 | 4 | `WM_INPUTLANGCHANGE` to a hidden top-level window of ours | Global mode only, if Windows tells every thread | [U]. Expected not to fire: this message goes to the focus window of the thread that changed. S1 records it anyway |
 | 5 | Our own pick | The popover | Works. A one-shot 60 ms after the switch re-reads (the target thread applies it asynchronously); a second one at 250 ms if the first saw no change |
 
@@ -237,10 +237,12 @@ The popover takes the foreground, so the pick must reach the window that was in 
   **Recommendation: A for layouts, B for TIPs.** A has been used by layout switchers for decades and leaves the
   decision to the app. S1 tries both on Notepad, Arc, Windows Terminal, Settings (UWP), an elevated Task Manager and a
   fullscreen-capable game. If A fails in global mode for a common class of window, B becomes the layout method too.
-- **Elevated target:** UIPI may drop the post from our medium-integrity process [U]. When the re-read at 250 ms shows
-  no change and the target is elevated (`dbb_win::session::privilege` already tells), B is tried once in global mode.
-  In per-window mode nothing more is tried (one `debug` line).
-- **Target is ours** (our launcher had focus): `ActivateKeyboardLayout(hkl, 0)` on the UI thread.
+- **Elevated target:** UIPI may drop the post from our medium-integrity process [U]. When the post is refused at once
+  (`ERROR_ACCESS_DENIED`), or the re-read at 250 ms shows no change, and the target is elevated
+  (`dbb_win::session::privilege` already tells), B is tried once in global mode. In per-window mode nothing more is
+  tried (one `debug` line).
+- **Target is ours:** cannot happen. The target is `keyboard::front`, the last foreground window that is not ours
+  (§4.2), so a method for the calling thread (`ActivateKeyboardLayout` on the UI thread) was not built.
 - **Target gone** (closed meanwhile): the pick is applied to the new foreground window with the same rules.
 
 ### 4.6 Visibility
@@ -483,7 +485,7 @@ Width 300 at scale 1.0. Layout rules as in the network popover.
 | Memory | `GlobalMemoryStatusEx` | used = `ullTotalPhys − ullAvailPhys`; percent = used / total | ~1 µs | Close to Task Manager's "In use" [U] |
 | GPU % | `D3DKMTQueryStatistics` | Once per adapter: `Type = D3DKMT_QUERYSTATISTICS_ADAPTER` → `QueryResult.AdapterInformation.NodeCount`. Per sample, per node `i`: `Type = D3DKMT_QUERYSTATISTICS_NODE`, `QueryNode.NodeId = i` → `QueryResult.NodeInformation.GlobalInformation.RunningTime` (100 ns units). Node load = ΔRunningTime / Δwall. **GPU % = the busiest node**, clamped to 0..100 (Task Manager's overall GPU figure is the busiest engine) | (1 + nodes) kernel calls, nodes about 6 to 12 [U] | Vendor-neutral, no admin. A counter that goes backwards (driver reset) restarts the baseline. **Measured: about 90 µs per node call whatever the node, and 13 of an RTX 5080's 16 nodes stay under 0.5 % load at idle**, so only the *active* nodes are read per tick; all nodes are read at the first reads and every 20 s, and the busiest node and the nodes that ran at least 5 % of the time since the previous full scan are the next active set. A node that starts working is seen within 20 s |
 | GPU temperature | `D3DKMTOpenAdapterFromLuid` once → `D3DKMTQueryAdapterInfo(hAdapter, KMTQAITYPE_ADAPTERPERFDATA = 62, &D3DKMT_ADAPTER_PERFDATA { PhysicalAdapterIndex: 0, .. })` | `Temperature / 10` °C (deci-Celsius). 0 means "not reported" | 1 call | WDDM 2.4+, filled by the driver. It is the value Task Manager shows for dedicated GPUs [U: the RTX 5080 driver reports it]. `KMTQAITYPE_ADAPTERPERFDATA_CAPS = 63` gives `TemperatureMax`, used as the top of the popover graph (else 100 °C). The enum values come from the WDK header; check them against `windows` 0.62.2 |
-| Network ↓/↑ | Sum `InOctets`/`OutOctets` over interfaces where `InterfaceAndOperStatusFlags.HardwareInterface` is set, `FilterInterface` is not, and `OperStatus == IfOperStatusUp`. **`GetIfTable2` (about 0.7 ms) only builds the list of those interfaces**; each tick reads just them with `GetIfEntry2` (one per interface). The list is rebuilt on a `NotifyIpInterfaceChange` notice or when a listed interface is gone or no longer up, never on a timer | Δ bytes / Δs | about 70 µs with one interface up | Only while `stats_net` is on or the popover is shown |
+| Network ↓/↑ | Sum `InOctets`/`OutOctets` over interfaces where `InterfaceAndOperStatusFlags.HardwareInterface` is set, `FilterInterface` is not, and `OperStatus == IfOperStatusUp`. **`GetIfTable2` (about 0.7 ms) only builds the list of those interfaces**; each tick reads just them with `GetIfEntry2` (one per interface). The list is rebuilt on a `NotifyIpInterfaceChange` notice or when a listed interface is gone or no longer up, never on a timer. The rate is not the sum's delta: each interface's growth since its own previous read is added to a running total, so an interface that joins the list (its counters hold what it moved since the boot) or leaves it never makes a spike or a drop | Δ bytes / Δs | about 70 µs with one interface up | Only while `stats_net` is on or the popover is shown |
 | CPU temperature | **out** | | | There is no clean way: real sensors need a kernel driver (WinRing0 is flagged by Defender). WMI `MSAcpi_ThermalZoneTemperature` needs admin and reports an ACPI zone that is often fixed or wrong |
 
 - **NVML is not used.** D3DKMT gives both GPU values vendor-neutrally, without loading `nvml.dll` (several MB, about
@@ -626,22 +628,25 @@ The keyboard and stats items use text in the bar. No `Cpu`/`Gpu` glyphs are need
 
 ## 8. Unverified behaviour and the checks that settle it
 
-| # | Claim | Settled by |
-|---|---|---|
-| K1 | `HSHELL_LANGUAGE` reaches a `RegisterShellHookWindow` window on build 26300 when another process switches layout, with the HKL in `lParam` | S1 |
-| K2 | `ITfLangBarEventSink::OnThreadItemChange` / `OnSetFocus` fire for another process's switch | S1 |
-| K3 | `WM_INPUTLANGCHANGE` reaches a hidden top-level window of ours in global mode (expected: no) | S1 |
-| K4 | `PostMessageW(focus, WM_INPUTLANGCHANGEREQUEST, 0, hkl)` switches Notepad, Arc, Windows Terminal, Settings (UWP), a game; in global mode the switch becomes global; it is dropped for an elevated window | S1 |
-| K5 | `ActivateProfile(.., TF_IPPMF_FORSESSION)` switches the foreground app from our background thread | S1 |
-| K6 | `GetGUIThreadInfo().hwndFocus` gives the right input thread for a UWP frame and a console | S1 |
-| K7 | TSF list order equals Settings order; read cost (budget 5 ms) | S1 |
-| K8 | `WM_SETTINGCHANGE` with `SPI_SETTHREADLOCALINPUTSETTINGS` comes when the per-window switch changes | S1 |
-| B1 | Radio enumeration, `RequestAccessAsync` = `Allowed`, `SetStateAsync` work from dbb (unpackaged x64) | S2 |
-| B2 | The paired-filter AEP watcher triggers no inquiry, no audio stutter, and fewer than 1 raw event a minute at idle | S2 |
-| B3 | `IsConnected` changes arrive as `Updated` | S2 |
-| B4 | The battery property exists for the owner's headset (HFP), and for LE devices | S2 |
-| B5 | Cached GATT battery read works on the owner's LE mouse and controller; Xbox controller appearance value | S2 |
-| B6 | `KSPROPSETID_BtAudio` reconnect and disconnect work without admin rights (GUID, request type) | S2 |
+The last column is the state after the builds and the audit of 2026-12-10. What a spike measured or a build now relies on is
+stated plainly; `[U]` is what only the owner's PC can settle (the owner runs it; nothing here is checked by a desktop test).
+
+| # | Claim | Settled by | State |
+|---|---|---|---|
+| K1 | `HSHELL_LANGUAGE` reaches a `RegisterShellHookWindow` window on build 26300 when another process switches layout, with the HKL in `lParam` | S1 | Built on: `keyboard::language_changed` re-reads the layout and refreshes the list after 300 ms (the HKL is not trusted, the layout is read). `[U]` the owner switches with Alt+Shift in Notepad and sees the bar change within 100 ms |
+| K2 | `ITfLangBarEventSink::OnThreadItemChange` / `OnSetFocus` fire for another process's switch | S1 | `OnThreadItemChange` is the sink's signal. `OnSetFocus` fires on **every** focus change in any app, so the sink ignores it (it woke the UI, a layout read and a popup update, for nothing; a foreground change is followed by `WM_APP_FOREGROUND`). The app wakes the popup only while the keyboard popover is open (`keyboard::popover_open`). Tested on the sink object |
+| K3 | `WM_INPUTLANGCHANGE` reaches a hidden top-level window of ours in global mode (expected: no) | S1 | Not relied on: no window of ours listens for it |
+| K4 | `PostMessageW(focus, WM_INPUTLANGCHANGEREQUEST, 0, hkl)` switches Notepad, Arc, Windows Terminal, Settings (UWP), a game; in global mode the switch becomes global; it is dropped for an elevated window | S1 | Built: A for layouts. A post an elevated window refuses (`ERROR_ACCESS_DENIED`) goes to B at once in global mode (`keyboard::hand_over`, tested with a fake `apply`); a post that was accepted but had no effect gets B after the 250 ms re-read. `[U]` which classes take A (Notepad, Arc, Windows Terminal, Settings, a game, an elevated Task Manager) |
+| K5 | `ActivateProfile(.., TF_IPPMF_FORSESSION)` switches the foreground app from our background thread | S1 | Built (`tsf::activate` on the keyboard thread). `[U]` the effect on a TIP in a running app |
+| K6 | `GetGUIThreadInfo().hwndFocus` gives the right input thread for a UWP frame and a console | S1 | Built (`input_thread`, `focus_of_thread`). A target without a thread (the window is gone) is refused, not read as the foreground thread. `[U]` a UWP frame and a console |
+| K7 | TSF list order equals Settings order; read cost (budget 5 ms) | S1 | Measured: about 2 ms cold, 0.3 ms warm, inside the budget. The list needs the filter of §4.4 ("Touch Input Correction" is enabled with `langid 0`). `[U]` that the order equals Settings' |
+| K8 | `WM_SETTINGCHANGE` with `SPI_SETTHREADLOCALINPUTSETTINGS` comes when the per-window switch changes | S1 | Built on: the app reads the mode again on that message (`keyboard::input_settings_changed`, the list refresh). The mode is also read each time the popover opens, so a missed message costs at most one pick. `[U]` that Windows sends it |
+| B1 | Radio enumeration, `RequestAccessAsync` = `Allowed`, `SetStateAsync` work from dbb (unpackaged x64) | S2 | Built (`bluetooth/radio.rs`). `[U]` the access status and a switch of the radio on the owner's PC |
+| B2 | The paired-filter AEP watcher triggers no inquiry, no audio stutter, and fewer than 1 raw event a minute at idle | S2 | Measured: no inquiry with `IssueInquiry:=False` (16 ms against 30 s without). The radio and battery watchers have all their handlers now (`Updated` for the radio, `Removed` for the battery). `[U]` no stutter, and 0 `bluetooth-posts` in 10 idle minutes with `DBB_TRACE` |
+| B3 | `IsConnected` changes arrive as `Updated` | S2 | Built on (`devices.rs`). `[U]` a headset connect and disconnect |
+| B4 | The battery property exists for the owner's headset (HFP), and for LE devices | S2 | Built (`battery.rs`, the property `{104EA319-…} 2`). `[U]` the owner's headset and LE devices |
+| B5 | Cached GATT battery read works on the owner's LE mouse and controller; Xbox controller appearance value | S2 | Built (cached reads only; each `GattDeviceService` is closed after its read, so no GATT session stays open). `[U]` the owner's mouse and controller |
+| B6 | `KSPROPSETID_BtAudio` reconnect and disconnect work without admin rights (GUID, request type) | S2 | Built (`audio.rs`). `[U]` a headset connect and disconnect from the popover without admin rights |
 | T1 | Per-sample cost of each source, and the node count, on the owner's PC | T1 example |
 | T2 | D3DKMT temperature equals Task Manager's on the RTX 5080 | T1 example, owner |
 | T3 | UI cost of a tick | T3 trace |

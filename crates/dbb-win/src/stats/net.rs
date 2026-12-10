@@ -32,21 +32,13 @@ impl Row {
     }
 }
 
-/// The summed counters of the interfaces.
+/// The octets the listed interfaces moved since they were first read: a running sum of per-interface growth. An
+/// interface that joins the list (it came up, or was plugged in) counts from its first read on, not from the boot
+/// (its counters hold gigabytes), and one that leaves takes nothing with it, so the sum never jumps or drops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct NetCounters {
     pub down: u64,
     pub up: u64,
-}
-
-/// Sums the rows that are hardware interfaces, not filter interfaces, and up.
-pub(super) fn sum(rows: impl IntoIterator<Item = Row>) -> NetCounters {
-    rows.into_iter()
-        .filter(|r| r.up && r.is_physical())
-        .fold(NetCounters::default(), |acc, r| NetCounters {
-            down: acc.down.wrapping_add(r.in_octets),
-            up: acc.up.wrapping_add(r.out_octets),
-        })
 }
 
 /// The rate over time: the previous sum and the last value, in bytes per second as `(down, up)`.
@@ -98,6 +90,10 @@ pub(super) trait Interfaces {
 pub(super) struct NetReader<I> {
     pub(super) source: I,
     indexes: Vec<u32>,
+    /// The counters each listed interface had at its last read (`None` before the first one), parallel to `indexes`.
+    seen: Vec<Option<(u64, u64)>>,
+    /// The growth of every interface so far.
+    total: NetCounters,
     loaded: bool,
     /// A listed interface could not be read: rebuild before the next read.
     stale: bool,
@@ -108,6 +104,8 @@ impl<I: Interfaces> NetReader<I> {
         Self {
             source,
             indexes: Vec::new(),
+            seen: Vec::new(),
+            total: NetCounters::default(),
             loaded: false,
             stale: false,
         }
@@ -119,37 +117,57 @@ impl<I: Interfaces> NetReader<I> {
         &self.indexes
     }
 
-    /// Rebuilds the list from the full table when it is due. A table that cannot be read keeps the old list.
+    /// Rebuilds the list from the full table when it is due. A table that cannot be read keeps the old list. An
+    /// interface that stays listed keeps its last counters; a new one has none until its first read.
     fn refresh(&mut self) {
         let changed = self.source.changed();
         if self.loaded && !self.stale && !changed {
             return;
         }
         if let Some(table) = self.source.table() {
-            self.indexes = table
+            let indexes: Vec<u32> = table
                 .iter()
                 .filter(|i| i.row.is_physical() && i.row.up)
                 .map(|i| i.index)
                 .collect();
+            self.seen = indexes
+                .iter()
+                .map(|index| {
+                    let old = self.indexes.iter().position(|i| i == index);
+                    old.and_then(|at| self.seen[at])
+                })
+                .collect();
+            self.indexes = indexes;
             self.loaded = true;
             self.stale = false;
         }
     }
 
-    /// The summed counters of the listed interfaces; `None` while no list could be built. An interface that is gone
-    /// or no longer up makes the list stale. One that comes up is found through the change notice.
+    /// What the listed interfaces moved since the first read; `None` while no list could be built. An interface that is
+    /// gone or no longer up makes the list stale. One that comes up is found through the change notice. An interface
+    /// read for the first time (or whose counter went backwards) adds nothing: its counters hold what it moved
+    /// before.
     pub fn read(&mut self) -> Option<NetCounters> {
         self.refresh();
         if !self.loaded {
             return None;
         }
-        let mut rows = Vec::with_capacity(self.indexes.len());
-        for &index in &self.indexes {
+        for (at, &index) in self.indexes.iter().enumerate() {
             match self.source.entry(index) {
-                Some(row) if row.up => rows.push(row),
-                _ => self.stale = true,
+                Some(row) if row.up => {
+                    let now = (row.in_octets, row.out_octets);
+                    if let Some((down, up)) = self.seen[at].replace(now) {
+                        self.total.down =
+                            self.total.down.saturating_add(now.0.saturating_sub(down));
+                        self.total.up = self.total.up.saturating_add(now.1.saturating_sub(up));
+                    }
+                }
+                _ => {
+                    self.seen[at] = None;
+                    self.stale = true;
+                }
             }
         }
-        Some(sum(rows))
+        Some(self.total)
     }
 }

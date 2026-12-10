@@ -26,6 +26,27 @@ fn the_widest_temperature_is_the_widest_each_system_gives() {
 }
 
 #[test]
+fn the_system_of_measurement_is_asked_once_until_the_settings_change() {
+    let cell = AtomicU8::new(UNASKED);
+    let asked = std::cell::Cell::new(0);
+    let ask = |us: bool| {
+        asked.set(asked.get() + 1);
+        us
+    };
+    assert!(!cached_us(&cell, || ask(false)));
+    assert!(
+        !cached_us(&cell, || ask(true)),
+        "kept: the system is not asked"
+    );
+    assert_eq!(asked.get(), 1);
+    // `forget_locale` empties the global cell the same way.
+    cell.store(UNASKED, Ordering::Relaxed);
+    assert!(cached_us(&cell, || ask(true)));
+    assert!(cached_us(&cell, || ask(false)));
+    assert_eq!(asked.get(), 2);
+}
+
+#[test]
 fn locale_measure_one_is_the_us_system() {
     let text = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
     assert!(is_us_measure(&text("1")));

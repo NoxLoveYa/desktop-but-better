@@ -122,12 +122,14 @@ impl App {
         crate::popup::content_changed();
     }
 
-    /// The keyboard worker or the shell hook reported a change (the list, or a layout switched): the item and an open
-    /// keyboard popover read the state again.
+    /// The keyboard worker or the shell hook reported a change (the list, or a layout switched): the item reads the state
+    /// again, and the keyboard popover when it is open (no other popup has anything to redraw).
     pub(super) fn on_keyboard(&mut self) {
         crate::msgs::take_keyboard();
         self.keyboard_foreground();
-        crate::popup::content_changed();
+        if crate::keyboard::popover_open() {
+            crate::popup::content_changed();
+        }
     }
 
     /// The foreground changed (`on_foreground`) or the layout may have: the layout of the front app of another program is

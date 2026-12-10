@@ -137,6 +137,11 @@ impl Arrivals {
                 Ok(())
             }),
         )?;
+        // A radio's properties changing is no arrival or departure; the handler is there because a watcher is meant to
+        // have its Added, Updated and Removed handlers.
+        watcher.Updated(
+            &TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(|_, _| Ok(())),
+        )?;
         watcher.EnumerationCompleted(&TypedEventHandler::<DeviceWatcher, IInspectable>::new(
             move |_, _| {
                 done.store(true, Ordering::Release);

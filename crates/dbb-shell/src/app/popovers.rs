@@ -125,11 +125,7 @@ impl App {
 
     /// The devices with a fullscreen app that hides the bars.
     pub(super) fn fullscreen_devices(&self) -> Vec<String> {
-        self.fullscreen
-            .iter()
-            .filter(|(_, s)| s.hidden())
-            .map(|(device, _)| device.clone())
-            .collect()
+        super::summon::hidden_devices(&self.fullscreen)
     }
 
     /// The monitors or the high-contrast theme changed (resolution, scale, arrangement, work area, colours): pinned

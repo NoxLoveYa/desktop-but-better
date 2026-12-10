@@ -165,8 +165,65 @@ fn no_change_at_the_second_read_retries_only_an_elevated_post_in_global_mode() {
         (Method::Post, true, true),
         (Method::Post, false, false),
         (Method::Tsf, false, true),
-        (Method::Local, false, false),
+        (Method::Tsf, false, false),
     ] {
         assert_eq!(after_reread(Stage::Second, false, how), Followup::GiveUp);
     }
+}
+
+// --- the hand-over of a pick -------------------------------------------------------------------------------------
+
+/// A fake `apply`: records the methods it was asked for and refuses the ones in `refused`.
+fn fake<'a>(
+    refused: &'static [Method],
+    tried: &'a mut Vec<Method>,
+) -> impl FnMut(Method) -> Result<(), String> + 'a {
+    move |m| {
+        tried.push(m);
+        if refused.contains(&m) {
+            Err("PostMessageW: access denied".to_string())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn a_first_try_that_goes_through_is_the_only_one() {
+    let mut tried = vec![];
+    let got = hand_over(fake(&[], &mut tried), (Method::Post, false, true));
+    assert_eq!(got, Ok(Method::Post));
+    assert_eq!(tried, [Method::Post]);
+}
+
+#[test]
+fn a_post_refused_by_an_elevated_window_in_global_mode_goes_to_activation_at_once() {
+    let mut tried = vec![];
+    let got = hand_over(
+        fake(&[Method::Post], &mut tried),
+        (Method::Post, false, true),
+    );
+    assert_eq!(got, Ok(Method::Tsf));
+    assert_eq!(tried, [Method::Post, Method::Tsf]);
+}
+
+#[test]
+fn a_refused_post_is_final_for_a_normal_window_and_in_per_window_mode() {
+    for how in [(Method::Post, false, false), (Method::Post, true, true)] {
+        let mut tried = vec![];
+        let got = hand_over(fake(&[Method::Post], &mut tried), how);
+        assert!(got.is_err(), "{how:?}");
+        assert_eq!(tried, [Method::Post], "{how:?}");
+    }
+}
+
+#[test]
+fn a_refused_activation_gives_the_error_and_is_not_tried_again() {
+    let mut tried = vec![];
+    let got = hand_over(
+        fake(&[Method::Post, Method::Tsf], &mut tried),
+        (Method::Post, false, true),
+    );
+    assert!(got.is_err());
+    assert_eq!(tried, [Method::Post, Method::Tsf]);
 }

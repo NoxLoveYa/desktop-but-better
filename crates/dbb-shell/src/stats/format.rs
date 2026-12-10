@@ -1,6 +1,8 @@
 //! The texts of the stats (`docs/status-items-extra.md` 6.4, 6.5): the bar's short forms (`12%`, `62°`, `↓1.2M ↑80K`) and
 //! the popover's long ones (`12 %`, `62 °C`, `11.2 of 31.9 GB · 35 %`, `↓ 1.2 MB/s  ↑ 80 KB/s`). Pure, apart from
-//! [`fahrenheit_locale`], which asks the system once per call.
+//! [`fahrenheit_locale`], which asks the system once and again after the regional settings changed.
+
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use windows::{
     core::PCWSTR,
@@ -92,8 +94,38 @@ pub fn memory_line(used: u64, total: u64) -> String {
     )
 }
 
+/// What [`MEASURE`] holds before the system was asked, then after it said metric, then after it said US.
+const UNASKED: u8 = 0;
+const METRIC: u8 = 1;
+const US: u8 = 2;
+
+/// The system of measurement as the last read saw it. The bar reads the unit at every sample, so the system is asked once
+/// and again only after [`forget_locale`] (`WM_SETTINGCHANGE` "intl").
+static MEASURE: AtomicU8 = AtomicU8::new(UNASKED);
+
 /// Whether the system of measurement is the US one, so the temperatures are in °F (`LOCALE_IMEASURE` is "1").
 pub fn fahrenheit_locale() -> bool {
+    cached_us(&MEASURE, read_us_measure)
+}
+
+/// The regional settings changed: the next [`fahrenheit_locale`] asks the system again.
+pub fn forget_locale() {
+    MEASURE.store(UNASKED, Ordering::Relaxed);
+}
+
+/// The answer kept in `cell`, asking `read` only when `cell` holds none.
+fn cached_us(cell: &AtomicU8, read: impl FnOnce() -> bool) -> bool {
+    match cell.load(Ordering::Relaxed) {
+        UNASKED => {
+            let us = read();
+            cell.store(if us { US } else { METRIC }, Ordering::Relaxed);
+            us
+        }
+        known => known == US,
+    }
+}
+
+fn read_us_measure() -> bool {
     let mut buf = [0u16; 4];
     // SAFETY: a null locale name is the user's default locale; the buffer is writable for its length.
     let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IMEASURE, Some(&mut buf)) };

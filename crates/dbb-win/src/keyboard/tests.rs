@@ -1,15 +1,17 @@
 use std::time::{Duration, Instant};
 
 use windows::core::GUID;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::TextServices::{
-    GUID_TFCAT_TIP_KEYBOARD, TF_IPP_FLAG_ENABLED, TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR,
-    TF_PROFILETYPE_INPUTPROCESSOR, TF_PROFILETYPE_KEYBOARDLAYOUT,
+    ITfLangBarEventSink, GUID_TFCAT_TIP_KEYBOARD, TF_IPP_FLAG_ENABLED,
+    TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR, TF_PROFILETYPE_INPUTPROCESSOR,
+    TF_PROFILETYPE_KEYBOARDLAYOUT,
 };
 
 use super::names::{clean, klid_of, Klid};
-use super::switch::{choose, hkl_for, retry, Method};
-use super::tsf::{keep, Raw};
-use super::watch::{classify, Debounce, Woken, DEBOUNCE};
+use super::switch::{apply, choose, hkl_for, retry, Method};
+use super::tsf::{keep, Raw, Sink};
+use super::watch::{classify, Debounce, Job, Woken, DEBOUNCE};
 use super::*;
 
 fn locale(langid: u16, lang: &str, region: &str, abbrev: &str) -> Locale {
@@ -240,22 +242,44 @@ fn keep_drops_an_unknown_profile_type() {
     assert!(!keep(&raw(7, 0x0409, GUID_TFCAT_TIP_KEYBOARD, ENABLED)));
 }
 
+// --- the language bar sink ------------------------------------------------------------------------------------------
+
+#[test]
+fn the_sink_reports_an_item_change_but_not_a_focus_change() {
+    let (jobs, queue) = std::sync::mpsc::channel();
+    let sink: ITfLangBarEventSink = Sink { jobs }.into();
+    // SAFETY: plain calls on an object of this process; the arguments are not read.
+    unsafe {
+        sink.OnSetFocus(1).unwrap();
+        sink.OnSetFocus(2).unwrap();
+    }
+    assert!(
+        queue.try_recv().is_err(),
+        "a focus change in any app is no layout change"
+    );
+    // SAFETY: as above.
+    unsafe { sink.OnThreadItemChange(1).unwrap() };
+    assert!(matches!(queue.try_recv(), Ok(Job::Layout)));
+    assert!(queue.try_recv().is_err());
+}
+
 // --- switching ------------------------------------------------------------------------------------------------------
 
 #[test]
 fn choose_posts_for_layouts_and_activates_global_tips() {
-    assert_eq!(choose(Kind::Layout, false, false), Method::Post);
-    assert_eq!(choose(Kind::Layout, true, false), Method::Post);
-    assert_eq!(choose(Kind::Tip, false, false), Method::Tsf);
+    assert_eq!(choose(Kind::Layout, false), Method::Post);
+    assert_eq!(choose(Kind::Layout, true), Method::Post);
+    assert_eq!(choose(Kind::Tip, false), Method::Tsf);
     // Per-window mode: B cannot target one window, so a TIP is posted with its language's handle.
-    assert_eq!(choose(Kind::Tip, true, false), Method::Post);
+    assert_eq!(choose(Kind::Tip, true), Method::Post);
 }
 
 #[test]
-fn choose_for_our_own_window_activates_the_layout_here() {
-    assert_eq!(choose(Kind::Layout, false, true), Method::Local);
-    assert_eq!(choose(Kind::Layout, true, true), Method::Local);
-    assert_eq!(choose(Kind::Tip, false, true), Method::Tsf);
+fn a_target_without_a_thread_is_not_switched() {
+    // A window that is gone has thread 0; reading its focus would read the foreground thread instead.
+    let gone = HWND(std::ptr::null_mut());
+    let e = apply(gone, &entry(0x040C, 0x040C_040C), Method::Post).unwrap_err();
+    assert!(e.contains("no thread"), "{e}");
 }
 
 #[test]
@@ -264,7 +288,6 @@ fn retry_tries_activation_only_for_an_elevated_target_in_global_mode() {
     assert_eq!(retry(Method::Post, false, false), None);
     assert_eq!(retry(Method::Post, true, true), None);
     assert_eq!(retry(Method::Tsf, false, true), None);
-    assert_eq!(retry(Method::Local, false, true), None);
 }
 
 #[test]

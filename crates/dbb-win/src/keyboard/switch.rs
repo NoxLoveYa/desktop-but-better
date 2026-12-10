@@ -1,9 +1,6 @@
 //! Switching the app the user came from (`docs/status-items-extra.md` 4.5).
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ActivateKeyboardLayout, ACTIVATE_KEYBOARD_LAYOUT_FLAGS, HKL,
-};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_INPUTLANGCHANGEREQUEST};
 
 use super::read::{focus_of_thread, installed, thread_of};
@@ -19,19 +16,16 @@ pub enum Method {
     /// B: `ITfInputProcessorProfileMgr::ActivateProfile` for the whole session, on the keyboard thread. It cannot
     /// target one window.
     Tsf,
-    /// `ActivateKeyboardLayout` on the calling thread, for a target that is our own window.
-    Local,
 }
 
 /// The method of a first try. A layout uses A (the app decides). A TIP uses B in global mode, and A with its
-/// language's handle in per-window mode (B cannot target one window). A target of ours takes the layout on the
-/// calling thread.
-pub fn choose(kind: Kind, per_window: bool, ours: bool) -> Method {
-    match (kind, per_window, ours) {
-        (Kind::Layout, _, true) => Method::Local,
-        (Kind::Layout, _, false) => Method::Post,
-        (Kind::Tip, false, _) => Method::Tsf,
-        (Kind::Tip, true, _) => Method::Post,
+/// language's handle in per-window mode (B cannot target one window). The target is always a window of another
+/// program (`keyboard::front` never returns one of ours), so there is no method for the calling thread.
+pub fn choose(kind: Kind, per_window: bool) -> Method {
+    match (kind, per_window) {
+        (Kind::Layout, _) => Method::Post,
+        (Kind::Tip, false) => Method::Tsf,
+        (Kind::Tip, true) => Method::Post,
     }
 }
 
@@ -61,7 +55,12 @@ pub fn apply(target: HWND, entry: &Entry, method: Method) -> Result<(), String> 
             .ok_or_else(|| "the keyboard thread does not run".to_string()),
         Method::Post => {
             let hkl = hkl_for(entry, &installed()).ok_or("the entry has no layout handle")?;
-            let focus = focus_of_thread(thread_of(target));
+            // Thread 0 (the window is gone): `GetGUIThreadInfo(0)` would read the foreground thread instead.
+            let thread = thread_of(target);
+            if thread == 0 {
+                return Err("the target window has no thread".to_string());
+            }
+            let focus = focus_of_thread(thread);
             let window = if focus.0.is_null() { target } else { focus };
             // SAFETY: a plain post; a failure is reported to the caller.
             unsafe {
@@ -73,13 +72,6 @@ pub fn apply(target: HWND, entry: &Entry, method: Method) -> Result<(), String> 
                 )
             }
             .map_err(|e| format!("PostMessageW: {e}"))
-        }
-        Method::Local => {
-            let hkl = hkl_for(entry, &installed()).ok_or("the entry has no layout handle")?;
-            // SAFETY: a plain call; it changes this thread's layout.
-            unsafe { ActivateKeyboardLayout(HKL(hkl as *mut _), ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0)) }
-                .map(|_| ())
-                .map_err(|e| format!("ActivateKeyboardLayout: {e}"))
         }
     }
 }
