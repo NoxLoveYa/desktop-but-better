@@ -4,15 +4,16 @@
 use dbb_glass::{Fill, RectF};
 
 use super::super::{put_text, put_text_centred, IRect, Z_ICON, Z_MARK, Z_PLATE};
-use super::layout::{thumb_size, thumb_x, title_room, DisplayBoxes, Target};
-use super::model::{self, Pill, Row, Slider};
+use super::layout::{title_room, DisplayBoxes, Target};
+use super::model::{self, Pill, Row};
 use super::{
-    faded, px, style, DisplayPopover, GlassWindow, QuadSpec, GAP, IMAGE_CHECK, IMAGE_SUN,
-    MAX_DISPLAYS, QUAD_CHECK, QUAD_DISPLAY, QUAD_FILL, QUAD_PILL, QUAD_PLATE, QUAD_SEP, QUAD_STRIDE,
-    QUAD_SUN, QUAD_THUMB, QUAD_TRACK, SETTINGS_LABEL, THUMB, TEXT_DISPLAY, TEXT_INTRO, TEXT_LINE,
-    TEXT_MAIN, TEXT_MODE, TEXT_MODE_HEADER, TEXT_MODE_LINE, TEXT_NAME, TEXT_NOTE, TEXT_PERCENT,
+    faded, px, style, Display, GlassWindow, QuadSpec, GAP, IMAGE_CHECK, MAX_DISPLAYS, QUAD_CHECK,
+    QUAD_DISPLAY, QUAD_PILL, QUAD_PLATE, QUAD_SEP, QUAD_STRIDE, SETTINGS_LABEL, TEXT_DISPLAY,
+    TEXT_INTRO, TEXT_MAIN, TEXT_MODE, TEXT_MODE_HEADER, TEXT_MODE_LINE, TEXT_NAME, TEXT_NOTE,
     TEXT_PILL, TEXT_SETTINGS, TEXT_STRIDE, TEXT_TITLE, TITLE,
 };
+
+mod slider;
 
 /// Accent fill and the ink on it.
 type Accent = ([f32; 4], [f32; 4]);
@@ -33,7 +34,7 @@ fn tslot(i: usize, k: usize) -> usize {
     TEXT_DISPLAY + i * TEXT_STRIDE + k
 }
 
-impl DisplayPopover {
+impl Display {
     /// The plate under the hovered (or focused) mode or settings row, stronger while the button is down on it. Returns
     /// the target it is under.
     pub(super) fn paint_plate(
@@ -63,7 +64,12 @@ impl DisplayPopover {
     }
 
     /// The title, and the line under it when there is nothing else to show.
-    pub(super) fn paint_title(&self, win: &mut GlassWindow, origin: [f32; 2], pal: &style::Palette) {
+    pub(super) fn paint_title(
+        &self,
+        win: &mut GlassWindow,
+        origin: [f32; 2],
+        pal: &style::Palette,
+    ) {
         let s = style::styles(self.dpi);
         let inset = px(style::ROW_PAD_X, self.dpi) as f32;
         let measure = self.measure;
@@ -97,12 +103,7 @@ impl DisplayPopover {
     }
 
     /// Display `i`: its name, pill, slider and note; its slots are cleared when the popover has fewer displays.
-    pub(super) fn paint_display(
-        &self,
-        win: &mut GlassWindow,
-        i: usize,
-        ink: &Ink<'_>,
-    ) {
+    pub(super) fn paint_display(&self, win: &mut GlassWindow, i: usize, ink: &Ink<'_>) {
         let (Some(row), Some(b)) = (self.model.displays.get(i), self.layout.displays.get(i)) else {
             self.clear_display(win, i);
             return;
@@ -183,8 +184,19 @@ impl DisplayPopover {
     }
 
     /// The HDR pill: accent with white text when on, a faint plate when off, dimmed while switching and when limited.
-    fn paint_pill(&self, win: &mut GlassWindow, i: usize, row: &Row, b: &DisplayBoxes, ink: &Ink<'_>) {
-        let Ink { origin, pal, accent: (accent, on_accent) } = *ink;
+    fn paint_pill(
+        &self,
+        win: &mut GlassWindow,
+        i: usize,
+        row: &Row,
+        b: &DisplayBoxes,
+        ink: &Ink<'_>,
+    ) {
+        let Ink {
+            origin,
+            pal,
+            accent: (accent, on_accent),
+        } = *ink;
         let (Some(pill), Some(rect)) = (row.pill, b.pill) else {
             win.clear_quad(qslot(i, QUAD_PILL));
             put_text(
@@ -202,7 +214,13 @@ impl DisplayPopover {
         let (fill, ink) = pill_colours(pill, lit, down, pal, accent, on_accent);
         win.set_quad(
             qslot(i, QUAD_PILL),
-            solid(Z_MARK, rect.shifted(origin), rect.h as f32 / 2.0, fill, None),
+            solid(
+                Z_MARK,
+                rect.shifted(origin),
+                rect.h as f32 / 2.0,
+                fill,
+                None,
+            ),
         );
         let hint = style::styles(self.dpi).hint;
         let size = (self.measure)(model::HDR_LABEL, &hint);
@@ -215,107 +233,6 @@ impl DisplayPopover {
             size,
             [origin[0] + cx, origin[1] + cy],
             ink,
-        );
-    }
-
-    /// The slider row: the sun, the track, the thumb and the level, or the dim line in their place.
-    fn paint_slider(&self, win: &mut GlassWindow, i: usize, row: &Row, b: &DisplayBoxes, ink: &Ink<'_>) {
-        let Ink { origin, pal, accent: (accent, _) } = *ink;
-        let s = style::styles(self.dpi);
-        let measure = self.measure;
-        let inset = px(style::ROW_PAD_X, self.dpi) as f32;
-        let Some(percent) = row.slider.percent() else {
-            for k in [QUAD_TRACK, QUAD_FILL, QUAD_THUMB, QUAD_SUN] {
-                win.clear_quad(qslot(i, k));
-            }
-            put_text(win, tslot(i, TEXT_PERCENT), "", s.label, [0.0; 2], pal.dim);
-            put_text(
-                win,
-                tslot(i, TEXT_LINE),
-                model::UNSUPPORTED_LINE,
-                s.label.with_max_width(self.line_room()),
-                row_at(origin, inset, b.row, measure("0", &s.label).1, 0.0),
-                pal.dim,
-            );
-            return;
-        };
-        put_text(win, tslot(i, TEXT_LINE), "", s.label, [0.0; 2], pal.dim);
-        let busy = matches!(row.slider, Slider::Busy { .. });
-        let dim = if busy { 0.45 } else { 1.0 };
-        win.set_quad(
-            qslot(i, QUAD_SUN),
-            solid(
-                Z_ICON,
-                b.sun.shifted(origin),
-                0.0,
-                faded(pal.dim, dim),
-                Some(IMAGE_SUN),
-            ),
-        );
-        let t = b.track;
-        win.set_quad(
-            qslot(i, QUAD_TRACK),
-            solid(
-                Z_MARK,
-                t.shifted(origin),
-                t.h as f32 / 2.0,
-                faded(pal.text, 0.22 * dim),
-                None,
-            ),
-        );
-        let cx = thumb_x(percent, t.x, t.w);
-        let fill_w = (cx - t.x as f32).max(0.0);
-        if fill_w > 0.0 {
-            let fill = RectF {
-                x: origin[0] + t.x as f32,
-                y: origin[1] + t.y as f32,
-                w: fill_w,
-                h: t.h as f32,
-            };
-            win.set_quad(
-                qslot(i, QUAD_FILL),
-                solid(Z_MARK + 1, fill, t.h as f32 / 2.0, faded(accent, dim), None),
-            );
-        } else {
-            win.clear_quad(qslot(i, QUAD_FILL));
-        }
-        let held = self.dragging == Some(i);
-        let raised = self.hover == Some(Target::Slider(i)) || held;
-        let thumb = thumb_size(px(THUMB, self.dpi), raised) as f32;
-        let ty = t.y as f32 + t.h as f32 / 2.0;
-        let ring = self.focus == Some(Target::Slider(i)) || held;
-        let thumb_rect = RectF {
-            x: origin[0] + cx - thumb / 2.0,
-            y: origin[1] + ty - thumb / 2.0,
-            w: thumb,
-            h: thumb,
-        };
-        win.set_quad(
-            qslot(i, QUAD_THUMB),
-            solid(
-                Z_ICON,
-                thumb_rect,
-                thumb / 2.0,
-                faded(if ring { accent } else { pal.text }, dim),
-                None,
-            ),
-        );
-        let text = match row.slider {
-            Slider::Busy { label, .. } => label.to_string(),
-            _ => format!("{percent}%"),
-        };
-        let (tw, th) = measure(&text, &s.label);
-        let pr = b.percent;
-        put_text(
-            win,
-            tslot(i, TEXT_PERCENT),
-            &text,
-            s.label,
-            [
-                origin[0] + (pr.x + pr.w - tw) as f32,
-                origin[1] + pr.y as f32 + (pr.h - th) as f32 / 2.0,
-            ],
-            pal.dim,
         );
     }
 

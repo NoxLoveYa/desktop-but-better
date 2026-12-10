@@ -43,13 +43,21 @@ fn tab_walks_the_sliders_then_the_pills_then_the_modes_then_the_settings_row_rou
     assert_eq!(seen[..5], order);
     assert_eq!(seen[5], Target::Slider(0), "round");
     // A focus that left the ring starts again.
-    assert_eq!(next_focus(&order, Some(Target::Mode(3))), Some(Target::Slider(0)));
+    assert_eq!(
+        next_focus(&order, Some(Target::Mode(3))),
+        Some(Target::Slider(0))
+    );
     assert_eq!(next_focus(&[], None), None);
 }
 
 #[test]
 fn up_and_down_skip_the_dimmed_mode_rows_and_stop_at_the_ends() {
-    let order = [Target::Slider(0), Target::Mode(0), Target::Mode(2), Target::Settings];
+    let order = [
+        Target::Slider(0),
+        Target::Mode(0),
+        Target::Mode(2),
+        Target::Settings,
+    ];
     assert_eq!(neighbour_mode(&order, 0, true), Some(Target::Mode(2)));
     assert_eq!(neighbour_mode(&order, 2, false), Some(Target::Mode(0)));
     assert_eq!(neighbour_mode(&order, 0, false), None);
@@ -102,10 +110,7 @@ fn the_keyboard_drives_the_popover() {
     assert_eq!(log(&w), ["write Dell U2723QE 55"]);
     p.event(Event::Key(VK_PRIOR));
     p.event(Event::Key(VK_END));
-    assert_eq!(
-        log(&w),
-        ["write Dell U2723QE 65", "write Dell U2723QE 100"]
-    );
+    assert_eq!(log(&w), ["write Dell U2723QE 65", "write Dell U2723QE 100"]);
     assert!(!p.event(Event::Key(VK_END)).redraw, "already at 100");
     assert!(log(&w).is_empty());
     // Tab to the second slider, then the pill, then the modes; Enter flips HDR.
@@ -129,11 +134,19 @@ fn up_and_down_walk_the_mode_rows_and_enter_asks_for_the_focused_one() {
     for _ in 0..4 {
         p.event(Event::Key(VK_TAB));
     }
-    assert_eq!(p.focus, Some(Target::Mode(0)), "after two sliders and the pill");
+    assert_eq!(
+        p.focus,
+        Some(Target::Mode(0)),
+        "after two sliders and the pill"
+    );
     p.event(Event::Key(VK_DOWN));
     assert_eq!(p.focus, Some(Target::Mode(1)));
     p.event(Event::Key(VK_DOWN));
-    assert_eq!(p.focus, Some(Target::Mode(3)), "Extend is current and skipped");
+    assert_eq!(
+        p.focus,
+        Some(Target::Mode(3)),
+        "Extend is current and skipped"
+    );
     assert!(!p.event(Event::Key(VK_DOWN)).redraw, "the last row");
     p.event(Event::Key(VK_UP));
     assert_eq!(p.focus, Some(Target::Mode(1)));

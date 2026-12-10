@@ -4,10 +4,10 @@
 use super::keys::wheel_target;
 use super::layout::{percent_at, Target};
 use super::model::{Pill, Slider};
-use super::{reply, DisplayPopover};
+use super::{reply, Display};
 use crate::popup::{Event, Reply, TimerRequest};
 
-impl DisplayPopover {
+impl Display {
     pub(super) fn on_event(&mut self, event: Event) -> Reply {
         let mut changed = false;
         match event {
@@ -39,7 +39,8 @@ impl DisplayPopover {
                 if let Some(Target::Slider(i)) = self.target_at(x, y) {
                     let notches = self.wheel.push(delta);
                     if notches != 0 {
-                        if let Some(Slider::Level(now)) = self.model.displays.get(i).map(|d| d.slider)
+                        if let Some(Slider::Level(now)) =
+                            self.model.displays.get(i).map(|d| d.slider)
                         {
                             changed |= self.set_level(i, wheel_target(now, notches));
                         }
@@ -108,7 +109,8 @@ impl DisplayPopover {
     /// Sets the brightness of display `i`: the worker through the host, the popover's copy at once. `true` when the shown
     /// level changed.
     pub(super) fn set_level(&mut self, i: usize, percent: u8) -> bool {
-        let (Some(row), Some(display)) = (self.model.displays.get_mut(i), self.displays.get(i)) else {
+        let (Some(row), Some(display)) = (self.model.displays.get_mut(i), self.displays.get(i))
+        else {
             return false;
         };
         let Slider::Level(now) = row.slider else {
@@ -126,7 +128,8 @@ impl DisplayPopover {
 
     /// Flips the HDR of display `i`; the pill shows the state it is going to, dimmed, until the worker reports.
     pub(super) fn toggle_hdr(&mut self, i: usize) -> bool {
-        let (Some(row), Some(display)) = (self.model.displays.get_mut(i), self.displays.get(i)) else {
+        let (Some(row), Some(display)) = (self.model.displays.get_mut(i), self.displays.get(i))
+        else {
             return false;
         };
         let on = match row.pill {

@@ -20,7 +20,11 @@ fn display(monitor: isize) -> Display {
 #[test]
 fn each_monitor_is_watched_once_and_a_source_without_one_not_at_all() {
     let shown = [display(0x30), display(0), display(0x10), display(0x30)];
-    assert_eq!(monitors_of(&shown), [0x30, 0x10], "duplicate mode: one monitor");
+    assert_eq!(
+        monitors_of(&shown),
+        [0x30, 0x10],
+        "duplicate mode: one monitor"
+    );
     assert!(monitors_of(&[]).is_empty());
     assert!(monitors_of(&[display(0)]).is_empty());
 }

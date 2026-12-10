@@ -93,21 +93,13 @@ fn pill_w(dpi: u32, widths: Widths) -> i32 {
 
 /// The popover's width: the least that holds every row, between the minimum and the maximum.
 fn width(dpi: u32, widths: Widths) -> i32 {
-    let (pad, inset, gap) = (
-        px(style::PAD, dpi),
-        px(style::ROW_PAD_X, dpi),
-        px(GAP, dpi),
-    );
+    let (pad, inset, gap) = (px(style::PAD, dpi), px(style::ROW_PAD_X, dpi), px(GAP, dpi));
     let edge = 2 * (pad + inset);
-    let slider_min = edge
-        + px(style::ICON, dpi)
-        + gap
-        + px(TRACK_MIN_W, dpi)
-        + gap
-        + widths.percent;
+    let slider_min =
+        edge + px(style::ICON, dpi) + gap + px(TRACK_MIN_W, dpi) + gap + widths.percent;
     let name_min = edge + widths.name + gap + pill_w(dpi, widths);
-    let rows_min = edge
-        + (px(style::ICON, dpi) + px(style::ICON_GAP, dpi) + widths.rows).max(widths.lines);
+    let rows_min =
+        edge + (px(style::ICON, dpi) + px(style::ICON_GAP, dpi) + widths.rows).max(widths.lines);
     px(MIN_W, dpi)
         .max(slider_min)
         .max(name_min)
@@ -155,7 +147,9 @@ impl Layout {
                 separators.push(next(sep_h));
             }
             mode_header = Some(next(px(style::HEADER_H, dpi)));
-            modes = (0..spec.modes).map(|_| next(px(style::ROW_H, dpi))).collect();
+            modes = (0..spec.modes)
+                .map(|_| next(px(style::ROW_H, dpi)))
+                .collect();
             mode_line = spec.mode_line.then(|| next(px(style::ROW_H, dpi)));
         }
         separators.push(next(sep_h));

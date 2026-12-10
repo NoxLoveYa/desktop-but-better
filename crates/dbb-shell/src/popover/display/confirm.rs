@@ -1,17 +1,14 @@
 //! The confirmation after a display mode change (`docs/display-item.md` 6.3 and 6.4): "Keep these display settings?", the
 //! count-down "Reverting in 15 s", and the buttons **Revert** and **Keep** (the focus is on Keep).
 //!
-//! The deadline belongs to the app (its one-shot timer reverts when it ends); the popup only counts down what is left, one
-//! tick a second while it is visible, and never reverts by itself. The app opens it with
-//! `popup::open(ctx, Box::new(Confirm::new(work, dpi, deadline, answer)))` at the centre of the primary monitor's work area
-//! ([`primary_work_area`]) and, when an outside click or a focus loss closed it ([`Answer::Dismissed`]) while the revert
-//! is still pending, again with `popup::open_pinned` at the same place.
-//!
-//! `answer` runs inside the popup host's handler: it must only post a message to the app window. [`Answer::Dismissed`] is
-//! also what the app's own `popup::dismiss` produces, so the app reopens only while its revert is still pending.
+//! The deadline belongs to the app (`crate::display::revert_deadline`, its one-shot timer reverts when it ends); the popup
+//! only counts down what is left, one tick a second while it is visible, and never reverts by itself. The app opens it
+//! (`Request::DisplayConfirm`, `App::open_confirm`) at the centre of the primary monitor's work area, active, and again
+//! pinned after an outside click. It answers with `msgs::post_confirm`: Keep, Revert, or `Dismissed(token)` when it was
+//! closed without an answer (an outside click, a focus loss, a display change); the token is the one
+//! `crate::display::confirm_token` had when the popup was made, so the app ignores the close of a popup it replaced.
 //!
 //! Keys: Enter or Space presses the focused button, Escape reverts, Tab and the arrows move the focus.
-
 use std::time::{Duration, Instant};
 
 use dbb_glass::{Fill, RectF};
@@ -21,17 +18,17 @@ use super::super::{
     accent, measure, plan as plan_of, put_text, put_text_centred, IRect, Measurer, VK_DOWN,
     VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP, Z_PLATE,
 };
+use crate::display::{self, CONFIRM_ID};
 use crate::glass_window::{GlassWindow, Look, QuadSpec};
 use crate::menu::style::{self, px, Hc};
-use crate::popup::{screen, CloseReason, Content, Event, Plan, Reply, TimerRequest};
+use crate::msgs::{self, Confirm as Answer};
+use crate::popup::{CloseReason, Content, Event, Plan, Reply, TimerRequest};
 
 const TITLE: &str = "Keep these display settings?";
 const REVERT: &str = "Revert";
 const KEEP: &str = "Keep";
 /// The count-down's tick.
 const TICK_MS: u32 = 1000;
-/// How long past the deadline the popup still expects display changes (the revert's own changes come then).
-const GRACE: Duration = Duration::from_secs(5);
 
 // Sizes at 100 % scale, in device pixels [U: taste].
 const MIN_W: i32 = 300;
@@ -51,26 +48,12 @@ const TEXT_LINE: usize = 1;
 const TEXT_REVERT: usize = 2;
 const TEXT_KEEP: usize = 3;
 
-/// How the user answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer {
-    Keep,
-    Revert,
-    /// An outside click, a focus loss or the app's own `dismiss`: no answer yet.
-    Dismissed,
-}
-
 /// The line under the title: the seconds left, rounded up ("Reverting in 15 s"); "Reverting now" at zero.
 pub fn countdown_text(remaining: Duration) -> String {
     match remaining.as_millis().div_ceil(1000) {
         0 => "Reverting now".to_string(),
         secs => format!("Reverting in {secs} s"),
     }
-}
-
-/// The work area and the scale of the primary monitor (the one at the origin): where the confirmation opens.
-pub fn primary_work_area() -> Option<(Rect, u32)> {
-    screen::work_area_at(0, 0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +78,9 @@ impl Layout {
     pub fn new(dpi: u32, text: i32, button: i32) -> Self {
         let (pad, gap) = (px(PAD, dpi), px(GAP, dpi));
         let btn_w = (button + 2 * px(BTN_PAD_X, dpi)).max(px(BTN_MIN_W, dpi));
-        let w = px(MIN_W, dpi).max(text + 2 * pad).max(2 * btn_w + gap + 2 * pad);
+        let w = px(MIN_W, dpi)
+            .max(text + 2 * pad)
+            .max(2 * btn_w + gap + 2 * pad);
         let row = |y: i32, h: i32| IRect {
             x: pad,
             y,
@@ -144,11 +129,14 @@ impl Layout {
     }
 }
 
-/// What the confirmation reads outside itself.
+/// What the confirmation reads and does outside itself.
+#[derive(Clone, Copy)]
 struct Hooks {
     now: fn() -> Instant,
-    /// Told the answer, once.
-    answer: Box<dyn Fn(Answer)>,
+    /// When the app reverts if nobody answers; `None` when no change waits (it was answered or reverted already).
+    deadline: fn() -> Option<Instant>,
+    /// Tells the app the answer; it only posts a message.
+    answer: fn(Answer),
 }
 
 pub struct Confirm {
@@ -157,7 +145,8 @@ pub struct Confirm {
     glass: Rect,
     dpi: u32,
     hc: Hc,
-    deadline: Instant,
+    /// The number of this popup (`display::confirm_token`): a close without an answer is posted with it.
+    token: u64,
     focus: Button,
     hover: Option<Button>,
     pressed: Option<Button>,
@@ -168,17 +157,18 @@ pub struct Confirm {
 }
 
 impl Confirm {
-    /// The confirmation at the centre of `work` (the primary monitor's work area at `dpi`), counting down to `deadline`.
-    /// `answer` is told Keep, Revert or Dismissed, once; it must only post a message (see the module comment).
-    pub fn new(work: Rect, dpi: u32, deadline: Instant, answer: Box<dyn Fn(Answer)>) -> Self {
+    /// The confirmation at the centre of `work` (the work area of the monitor it opens on, at `dpi`), counting down to
+    /// `display::revert_deadline`. Its answers go to the app through `msgs::post_confirm`.
+    pub fn new(work: Rect, dpi: u32) -> Self {
         let hooks = Hooks {
             now: Instant::now,
-            answer,
+            deadline: display::revert_deadline,
+            answer: msgs::post_confirm,
         };
-        Self::with(work, dpi, deadline, hooks, measure)
+        Self::with(work, dpi, display::confirm_token(), hooks, measure)
     }
 
-    fn with(work: Rect, dpi: u32, deadline: Instant, hooks: Hooks, measure: Measurer) -> Self {
+    fn with(work: Rect, dpi: u32, token: u64, hooks: Hooks, measure: Measurer) -> Self {
         let s = style::styles(dpi);
         let title = title_style(dpi);
         let text = measure(TITLE, &title)
@@ -199,7 +189,7 @@ impl Confirm {
             },
             dpi,
             hc: style::system_hc(),
-            deadline,
+            token,
             focus: Button::Keep,
             hover: None,
             pressed: None,
@@ -209,8 +199,11 @@ impl Confirm {
         }
     }
 
+    /// The time left before the app reverts; zero when nothing waits.
     fn remaining(&self) -> Duration {
-        self.deadline.saturating_duration_since((self.hooks.now)())
+        (self.hooks.deadline)().map_or(Duration::ZERO, |d| {
+            d.saturating_duration_since((self.hooks.now)())
+        })
     }
 
     fn button_at(&self, x: i32, y: i32) -> Option<Button> {
@@ -291,7 +284,11 @@ impl Confirm {
             Button::Keep => accent,
             Button::Revert => pal.plate_of(down || lit),
         };
-        let ink = if b == Button::Keep { on_accent } else { pal.text };
+        let ink = if b == Button::Keep {
+            on_accent
+        } else {
+            pal.text
+        };
         win.set_quad(
             quad,
             QuadSpec {
@@ -416,9 +413,14 @@ impl Content for Confirm {
         }
     }
 
-    /// The display changes that follow the switch (and its revert) do not close the question.
+    /// The display changes that follow the switch do not close the question while the revert is pending.
     fn expects_system_change(&mut self, _: Option<u32>) -> bool {
-        !self.answered && (self.hooks.now)() < self.deadline + GRACE
+        !self.answered && (self.hooks.deadline)().is_some()
+    }
+
+    /// The pinned list holds one confirmation, and the app closes it by this id.
+    fn pin_id(&self) -> Option<&'static str> {
+        Some(CONFIRM_ID)
     }
 
     fn opened(&mut self) -> TimerRequest {
@@ -437,7 +439,7 @@ impl Content for Confirm {
     fn closed(&mut self, reason: CloseReason) {
         if reason == CloseReason::Dismissed && !self.answered {
             self.answered = true;
-            (self.hooks.answer)(Answer::Dismissed);
+            (self.hooks.answer)(Answer::Dismissed(self.token));
         }
     }
 }

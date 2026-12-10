@@ -4,7 +4,7 @@
 
 use dbb_win::display::{
     topology::{Modes, Win32Error, MODES},
-    Brightness, Display, Hdr, Snapshot, TargetId, Topology,
+    Brightness, Display as Monitor, Hdr, Snapshot, TargetId, Topology,
 };
 
 /// More displays than this are left out (the popover would not fit a small screen).
@@ -31,7 +31,9 @@ pub enum Pill {
     Off,
     On,
     /// A write is in flight: the state it is going to, dimmed, not clickable.
-    Switching { on: bool },
+    Switching {
+        on: bool,
+    },
     /// Limited by policy (a laptop on battery): dimmed, not clickable.
     Limited,
 }
@@ -125,10 +127,7 @@ pub fn mode_label(mode: Topology) -> &'static str {
 
 /// "Windows could not switch to Extend (error 1610)".
 pub fn mode_error_text(mode: Topology, error: Win32Error) -> String {
-    format!(
-        "Windows could not switch to {} ({error})",
-        mode_label(mode)
-    )
+    format!("Windows could not switch to {} ({error})", mode_label(mode))
 }
 
 /// The pill of `hdr` while a write is (`switching`) or is not in flight.
@@ -199,7 +198,7 @@ pub fn mode_rows(current: Option<Topology>, valid: Modes, pending: bool) -> Vec<
 }
 
 /// The bar's own monitor first (the order of the rest stays), as 7.2 asks. `bar`: its `HMONITOR`.
-pub fn bar_first(displays: &mut [Display], bar: Option<isize>) {
+pub fn bar_first(displays: &mut [Monitor], bar: Option<isize>) {
     if let Some(bar) = bar.filter(|b| *b != 0) {
         displays.sort_by_key(|d| d.monitor != bar);
     }
@@ -213,7 +212,12 @@ impl Model {
                 ..Self::default()
             };
         }
-        let at = |i: usize| (inputs.shown.get(i).copied().flatten(), inputs.switching.get(i));
+        let at = |i: usize| {
+            (
+                inputs.shown.get(i).copied().flatten(),
+                inputs.switching.get(i),
+            )
+        };
         let displays = snap
             .displays
             .iter()

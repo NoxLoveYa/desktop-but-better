@@ -147,7 +147,11 @@ fn the_width_follows_the_text_between_the_minimum_and_the_maximum() {
 
 #[test]
 fn the_pointer_finds_the_slider_the_pill_the_modes_and_the_settings_row() {
-    let l = Layout::new(96, widths(), &spec(&[one(true, true, false), one(false, true, false)], 4));
+    let l = Layout::new(
+        96,
+        widths(),
+        &spec(&[one(true, true, false), one(false, true, false)], 4),
+    );
     let at = |r: IRect| {
         let [x, y] = r.centre();
         l.target_at(x as i32, y as i32)
@@ -186,7 +190,11 @@ fn the_slider_maths_round_clamp_and_scale() {
     assert_eq!(percent_at(200, 100, 200), 50);
     assert_eq!(percent_at(-50, 100, 200), 0, "left of the track");
     assert_eq!(percent_at(9999, 100, 200), 100, "right of the track");
-    assert_eq!(percent_at(101, 100, 300), 0, "rounds to the nearest percent");
+    assert_eq!(
+        percent_at(101, 100, 300),
+        0,
+        "rounds to the nearest percent"
+    );
     assert_eq!(percent_at(103, 100, 300), 1);
     assert_eq!(percent_at(150, 100, 0), 0, "no track");
     assert_eq!(thumb_x(0, 100, 200), 100.0);

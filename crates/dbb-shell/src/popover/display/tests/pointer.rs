@@ -1,6 +1,6 @@
 use super::*;
 
-fn at_track(p: &DisplayPopover, i: usize, percent: i32) -> (i32, i32) {
+fn at_track(p: &Display, i: usize, percent: i32) -> (i32, i32) {
     let b = &p.layout.displays[i];
     let t = b.track;
     (p.glass.left + t.x + t.w * percent / 100, p.glass.top + t.y)
@@ -80,7 +80,14 @@ fn the_wheel_over_a_slider_moves_it_by_five_a_notch_and_elsewhere_does_nothing()
     assert!(p.event(Event::Wheel { x, y, delta: 60 }).redraw);
     assert_eq!(log(&w), ["write LG 27GL850 50"]);
     let (sx, sy) = screen(&p, p.layout.settings);
-    assert!(!p.event(Event::Wheel { x: sx, y: sy, delta: 120 }).redraw);
+    assert!(
+        !p.event(Event::Wheel {
+            x: sx,
+            y: sy,
+            delta: 120
+        })
+        .redraw
+    );
     assert!(log(&w).is_empty());
 }
 
@@ -116,7 +123,7 @@ fn a_limited_pill_and_a_display_without_hdr_do_nothing_when_clicked() {
 #[test]
 fn a_mode_row_that_validates_asks_for_the_mode_and_closes() {
     let (mut p, w) = two_displays();
-    let r = click(&mut p, p.layout.modes[1]);
+    let r = click_layout(&mut p, |l| l.modes[1]);
     assert!(r.close);
     assert_eq!(log(&w), ["mode Clone"]);
 }
@@ -127,11 +134,11 @@ fn the_current_mode_and_a_dimmed_row_do_nothing() {
     w.borrow_mut().modes = Some(modes(&[Topology::Extend, Topology::External]));
     p.external_changed();
     // Extend is current.
-    assert!(!click(&mut p, p.layout.modes[2]).close);
+    assert!(!click_layout(&mut p, |l| l.modes[2]).close);
     // Duplicate does not validate.
-    assert!(!click(&mut p, p.layout.modes[1]).close);
+    assert!(!click_layout(&mut p, |l| l.modes[1]).close);
     assert!(log(&w).is_empty());
-    assert!(click(&mut p, p.layout.modes[3]).close);
+    assert!(click_layout(&mut p, |l| l.modes[3]).close);
     assert_eq!(log(&w), ["mode External"]);
 }
 
@@ -142,14 +149,14 @@ fn the_mode_rows_are_dimmed_while_a_revert_is_pending() {
     assert!(p.external_changed().redraw);
     assert!(p.model.modes.iter().all(|m| !m.enabled));
     assert_eq!(p.model.mode_line.as_deref(), Some(model::PENDING_LINE));
-    assert!(!click(&mut p, p.layout.modes[1]).close);
+    assert!(!click_layout(&mut p, |l| l.modes[1]).close);
     assert!(log(&w).is_empty());
 }
 
 #[test]
 fn the_settings_row_opens_the_display_settings_and_closes() {
     let (mut p, w) = two_displays();
-    let r = click(&mut p, p.layout.settings);
+    let r = click_layout(&mut p, |l| l.settings);
     assert!(r.close);
     assert_eq!(log(&w), ["settings"]);
 }

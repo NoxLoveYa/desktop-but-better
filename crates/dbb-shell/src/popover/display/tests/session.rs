@@ -37,7 +37,7 @@ fn a_remote_session_shows_one_line_and_the_settings_row_and_starts_nothing() {
     // The wheel does nothing; the settings row still opens the page.
     let (x, y) = screen(&p, p.layout.title);
     assert!(!p.event(Event::Wheel { x, y, delta: 120 }).redraw);
-    assert!(click(&mut p, p.layout.settings).close);
+    assert!(click_layout(&mut p, |l| l.settings).close);
     assert_eq!(log(&w), ["settings"]);
 }
 
@@ -63,7 +63,12 @@ fn the_current_mode_has_the_check_and_dimmed_rows_are_marked() {
     let labels: Vec<_> = p.model.modes.iter().map(|m| m.label).collect();
     assert_eq!(
         labels,
-        ["PC screen only", "Duplicate", "Extend", "Second screen only"]
+        [
+            "PC screen only",
+            "Duplicate",
+            "Extend",
+            "Second screen only"
+        ]
     );
     let current: Vec<_> = p.model.modes.iter().map(|m| m.current).collect();
     assert_eq!(current, [false, false, true, false]);
@@ -138,7 +143,7 @@ fn a_monitor_that_stops_answering_keeps_the_level_the_user_put_there() {
     );
 }
 
-fn at_slider(p: &DisplayPopover, i: usize, percent: i32) -> (i32, i32) {
+fn at_slider(p: &Display, i: usize, percent: i32) -> (i32, i32) {
     let t = p.layout.displays[i].track;
     (p.glass.left + t.x + t.w * percent / 100, p.glass.top + t.y)
 }

@@ -106,7 +106,6 @@ pub(crate) fn settle(state: &mut Pending, outcome: &Outcome, now: Instant) {
 }
 
 /// The function the workers call after they changed what the UI reads: it posts `WM_APP_DISPLAY`.
-#[allow(dead_code)] // first caller: the display popover (WP7a)
 pub fn notify() -> Notify {
     Arc::new(msgs::post_display)
 }
@@ -130,7 +129,6 @@ pub(crate) fn with_pending<R>(f: impl FnOnce(&mut Pending) -> R) -> R {
 }
 
 /// A mode row was picked: `Job::Topology(mode)` goes to the worker when no other change is in progress.
-#[allow(dead_code)] // first caller: the display popover (WP7a)
 pub fn request_mode(mode: Topology) -> Result<(), Refused> {
     let mut state = lock(&STATE);
     state.request(mode)?;
@@ -142,7 +140,6 @@ pub fn request_mode(mode: Topology) -> Result<(), Refused> {
 }
 
 /// When the pending change is reverted if the user does not answer; `None` when none waits.
-#[allow(dead_code)] // first caller: the confirmation popup (WP7a)
 pub fn revert_deadline() -> Option<Instant> {
     lock(&STATE).deadline()
 }
@@ -163,7 +160,6 @@ pub(crate) fn stash(outcome: Outcome) {
 }
 
 /// The `Validated` and `Hdr` outcomes since the last call, oldest first.
-#[allow(dead_code)] // first caller: the display popover (WP7a)
 pub fn take_outcomes() -> Vec<Outcome> {
     std::mem::take(&mut *lock(&OUTCOMES))
 }
@@ -173,7 +169,6 @@ pub(crate) fn set_mode_error(mode: Topology, error: Win32Error) {
 }
 
 /// The mode Windows refused and why, once: the popover shows "Windows could not switch to Extend (error 1610)".
-#[allow(dead_code)] // first caller: the display popover (WP7a)
 pub fn take_mode_error() -> Option<(Topology, Win32Error)> {
     lock(&MODE_ERROR).take()
 }

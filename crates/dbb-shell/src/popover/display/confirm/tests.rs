@@ -1,9 +1,13 @@
 use super::*;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+
+/// The token the test confirmation was "made" with.
+const TOKEN: u64 = 7;
 
 thread_local! {
     static CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+    static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A clock that only moves when the test says so.
@@ -13,6 +17,23 @@ fn now() -> Instant {
 
 fn set_now(at: Instant) {
     CLOCK.with(|c| c.set(Some(at)));
+}
+
+fn deadline() -> Option<Instant> {
+    DEADLINE.with(Cell::get)
+}
+
+fn set_deadline(at: Option<Instant>) {
+    DEADLINE.with(|d| d.set(at));
+}
+
+fn tell(answer: Answer) {
+    ANSWERS.with(|a| a.borrow_mut().push(answer));
+}
+
+/// The answers given so far.
+fn answers() -> Vec<Answer> {
+    ANSWERS.with(|a| a.borrow().clone())
 }
 
 /// Half an em per character: no GDI (measuring on parallel test threads is not stable).
@@ -32,26 +53,21 @@ fn work() -> Rect {
     }
 }
 
-type Answers = Rc<RefCell<Vec<Answer>>>;
+fn hooks() -> Hooks {
+    Hooks {
+        now,
+        deadline,
+        answer: tell,
+    }
+}
 
-/// A confirmation with 15 s to go, and the answers it gave.
-fn confirm() -> (Confirm, Answers, Instant) {
+/// A confirmation with 15 s to go.
+fn confirm() -> (Confirm, Instant) {
     let t0 = Instant::now();
     set_now(t0);
-    let answers: Answers = Rc::default();
-    let sink = Rc::clone(&answers);
-    let hooks = Hooks {
-        now,
-        answer: Box::new(move |a| sink.borrow_mut().push(a)),
-    };
-    let c = Confirm::with(
-        work(),
-        96,
-        t0 + Duration::from_secs(15),
-        hooks,
-        fixed_measure,
-    );
-    (c, answers, t0)
+    set_deadline(Some(t0 + Duration::from_secs(15)));
+    ANSWERS.with(|a| a.borrow_mut().clear());
+    (Confirm::with(work(), 96, TOKEN, hooks(), fixed_measure), t0)
 }
 
 fn centre(c: &Confirm, r: IRect) -> (i32, i32) {
@@ -93,7 +109,10 @@ fn the_layout_holds_the_text_and_two_buttons_inside_the_glass() {
     assert_eq!(l.keep.x + l.keep.w, l.w - 14);
     assert!(l.line.y >= l.title.y + l.title.h && l.revert.y >= l.line.y + l.line.h);
     assert_eq!(l.button_at(l.keep.x + 1, l.keep.y + 1), Some(Button::Keep));
-    assert_eq!(l.button_at(l.revert.x + 1, l.revert.y + 1), Some(Button::Revert));
+    assert_eq!(
+        l.button_at(l.revert.x + 1, l.revert.y + 1),
+        Some(Button::Revert)
+    );
     assert_eq!(l.button_at(0, 0), None);
     // Long text widens it; 200 % doubles it.
     assert!(Layout::new(96, 500, 60).w > l.w);
@@ -102,7 +121,7 @@ fn the_layout_holds_the_text_and_two_buttons_inside_the_glass() {
 
 #[test]
 fn it_opens_at_the_centre_of_the_work_area_with_the_focus_on_keep() {
-    let (c, _, _) = confirm();
+    let (c, _) = confirm();
     let mid_x = (c.glass.left + c.glass.right) / 2;
     let mid_y = (c.glass.top + c.glass.bottom) / 2;
     assert!((mid_x - 960).abs() <= 1 && (mid_y - 520).abs() <= 1);
@@ -114,35 +133,30 @@ fn it_opens_at_the_centre_of_the_work_area_with_the_focus_on_keep() {
         right: 200,
         bottom: 150,
     };
-    set_now(Instant::now());
-    let hooks = Hooks {
-        now,
-        answer: Box::new(|_| {}),
-    };
-    let small = Confirm::with(tiny, 96, Instant::now(), hooks, fixed_measure);
+    let small = Confirm::with(tiny, 96, TOKEN, hooks(), fixed_measure);
     assert_eq!((small.glass.left, small.glass.top), (100, 100));
 }
 
 #[test]
 fn enter_keeps_and_escape_reverts_and_each_answers_once() {
-    let (mut c, answers, _) = confirm();
+    let (mut c, _) = confirm();
     let r = c.event(Event::Key(VK_RETURN));
     assert!(r.close);
-    assert_eq!(*answers.borrow(), [Answer::Keep]);
+    assert_eq!(answers(), [Answer::Keep]);
     // Nothing more is told, whatever comes next.
     c.event(Event::Key(VK_ESCAPE));
     c.closed(CloseReason::Content);
     c.closed(CloseReason::Dismissed);
-    assert_eq!(answers.borrow().len(), 1);
+    assert_eq!(answers().len(), 1);
 
-    let (mut c, answers, _) = confirm();
+    let (mut c, _) = confirm();
     assert!(c.event(Event::Key(VK_ESCAPE)).close);
-    assert_eq!(*answers.borrow(), [Answer::Revert]);
+    assert_eq!(answers(), [Answer::Revert]);
 }
 
 #[test]
 fn tab_and_the_arrows_move_the_focus_and_enter_presses_it() {
-    let (mut c, answers, _) = confirm();
+    let (mut c, _) = confirm();
     let r = c.event(Event::Key(VK_TAB));
     assert!(r.redraw && !r.close);
     assert_eq!(c.focus, Button::Revert);
@@ -151,25 +165,27 @@ fn tab_and_the_arrows_move_the_focus_and_enter_presses_it() {
     c.event(Event::Key(VK_LEFT));
     assert_eq!(c.focus, Button::Revert);
     assert!(c.event(Event::Key(VK_SPACE)).close);
-    assert_eq!(*answers.borrow(), [Answer::Revert]);
-    let (mut c, _, _) = confirm();
+    assert_eq!(answers(), [Answer::Revert]);
+    let (mut c, _) = confirm();
     let r = c.event(Event::Key(0x41));
     assert!(!r.close && !r.redraw);
 }
 
 #[test]
 fn the_buttons_answer_a_click_that_ends_on_them() {
-    let (mut c, answers, _) = confirm();
-    assert!(click(&mut c, c.layout.keep).close);
-    assert_eq!(*answers.borrow(), [Answer::Keep]);
-    let (mut c, answers, _) = confirm();
-    assert!(click(&mut c, c.layout.revert).close);
-    assert_eq!(*answers.borrow(), [Answer::Revert]);
+    let (mut c, _) = confirm();
+    let keep = c.layout.keep;
+    assert!(click(&mut c, keep).close);
+    assert_eq!(answers(), [Answer::Keep]);
+    let (mut c, _) = confirm();
+    let revert = c.layout.revert;
+    assert!(click(&mut c, revert).close);
+    assert_eq!(answers(), [Answer::Revert]);
 }
 
 #[test]
 fn a_press_that_leaves_its_button_is_no_answer() {
-    let (mut c, answers, _) = confirm();
+    let (mut c, _) = confirm();
     let (x, y) = centre(&c, c.layout.keep);
     c.event(Event::MouseDown {
         x,
@@ -183,7 +199,7 @@ fn a_press_that_leaves_its_button_is_no_answer() {
         primary: true,
     });
     assert!(!r.close && r.redraw);
-    // A press of the other button is not a press either.
+    // The other buttons of the mouse press nothing.
     c.event(Event::MouseDown {
         x,
         y,
@@ -197,12 +213,12 @@ fn a_press_that_leaves_its_button_is_no_answer() {
     });
     c.event(Event::CaptureLost);
     assert_eq!(c.pressed, None);
-    assert!(answers.borrow().is_empty());
+    assert!(answers().is_empty());
 }
 
 #[test]
 fn the_hover_lights_the_button_under_the_pointer() {
-    let (mut c, _, _) = confirm();
+    let (mut c, _) = confirm();
     let (x, y) = centre(&c, c.layout.revert);
     assert!(c.event(Event::MouseMove { x, y }).redraw);
     assert_eq!(c.hover, Some(Button::Revert));
@@ -213,7 +229,7 @@ fn the_hover_lights_the_button_under_the_pointer() {
 
 #[test]
 fn the_timer_ticks_each_second_and_stops_at_zero() {
-    let (mut c, _, t0) = confirm();
+    let (mut c, t0) = confirm();
     assert_eq!(c.opened(), TimerRequest::Arm(1000));
     set_now(t0 + Duration::from_secs(1));
     let r = c.event(Event::Timer);
@@ -229,22 +245,38 @@ fn the_timer_ticks_each_second_and_stops_at_zero() {
 }
 
 #[test]
+fn the_countdown_reads_the_apps_deadline_and_is_zero_when_nothing_waits() {
+    let (c, t0) = confirm();
+    assert_eq!(c.remaining(), Duration::from_secs(15));
+    set_deadline(Some(t0 + Duration::from_secs(40)));
+    assert_eq!(
+        c.remaining(),
+        Duration::from_secs(40),
+        "the app's timer decides"
+    );
+    set_deadline(None);
+    assert_eq!(c.remaining(), Duration::ZERO);
+}
+
+#[test]
 fn a_hidden_popup_stops_its_tick_and_a_shown_one_starts_it() {
-    let (mut c, _, _) = confirm();
+    let (mut c, _) = confirm();
     assert_eq!(c.visibility(false), TimerRequest::Cancel);
     assert_eq!(c.visibility(true), TimerRequest::Arm(1000));
 }
 
 #[test]
-fn display_changes_are_expected_while_the_question_is_open_and_a_little_after_the_deadline() {
-    let (mut c, _, t0) = confirm();
+fn display_changes_are_expected_while_the_revert_is_pending_and_the_question_open() {
+    let (mut c, t0) = confirm();
     assert!(c.expects_system_change(None));
     assert!(c.expects_system_change(Some(144)));
-    set_now(t0 + Duration::from_secs(15) + GRACE - Duration::from_millis(1));
+    // Past the deadline the app still holds the change until its revert starts.
+    set_now(t0 + Duration::from_secs(20));
     assert!(c.expects_system_change(None));
-    set_now(t0 + Duration::from_secs(15) + GRACE);
-    assert!(!c.expects_system_change(None), "a stuck popup would never close");
-    set_now(t0);
+    // The change is kept or reverted: nothing is pending any more.
+    set_deadline(None);
+    assert!(!c.expects_system_change(None));
+    set_deadline(Some(t0 + Duration::from_secs(15)));
     assert!(c.expects_system_change(None));
     c.event(Event::Key(VK_RETURN));
     assert!(!c.expects_system_change(None), "answered");
@@ -252,22 +284,25 @@ fn display_changes_are_expected_while_the_question_is_open_and_a_little_after_th
 
 #[test]
 fn an_outside_click_or_a_focus_loss_tells_the_app_so_it_can_reopen_the_question() {
-    let (mut c, answers, _) = confirm();
+    let (mut c, _) = confirm();
     c.closed(CloseReason::Dismissed);
-    assert_eq!(*answers.borrow(), [Answer::Dismissed]);
+    assert_eq!(answers(), [Answer::Dismissed(TOKEN)]);
+    // Told once.
+    c.closed(CloseReason::Dismissed);
+    assert_eq!(answers().len(), 1);
     // Closed by an answer: nothing more.
-    let (mut c, answers, _) = confirm();
+    let (mut c, _) = confirm();
     c.event(Event::Key(VK_RETURN));
     c.closed(CloseReason::Content);
-    assert_eq!(*answers.borrow(), [Answer::Keep]);
+    assert_eq!(answers(), [Answer::Keep]);
 }
 
 #[test]
-fn it_is_one_window_plan_and_not_pinnable() {
-    let (mut c, _, _) = confirm();
+fn it_is_one_window_and_the_pinned_list_knows_it_by_its_id() {
+    let (mut c, _) = confirm();
     assert_eq!(c.max_levels(), 1);
     let plans = c.plan();
     assert_eq!(plans.len(), 1);
     assert_eq!(plans[0].glass, c.glass);
-    assert_eq!(c.pin_id(), None);
+    assert_eq!(c.pin_id(), Some("display-confirm"));
 }

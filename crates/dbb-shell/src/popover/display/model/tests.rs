@@ -8,8 +8,8 @@ fn target(n: u32) -> TargetId {
     }
 }
 
-fn display(n: u32, name: &str, hdr: Hdr, primary: bool) -> Display {
-    Display {
+fn display(n: u32, name: &str, hdr: Hdr, primary: bool) -> Monitor {
+    Monitor {
         target: target(n),
         device: format!("\\\\.\\DISPLAY{n}"),
         monitor: n as isize,
@@ -104,7 +104,10 @@ fn a_brightness_state_becomes_a_slider_row() {
 
 #[test]
 fn the_cache_fills_in_a_monitor_that_is_not_read_yet() {
-    assert_eq!(merge(None, Some(40)), Brightness::Checking { cached: Some(40) });
+    assert_eq!(
+        merge(None, Some(40)),
+        Brightness::Checking { cached: Some(40) }
+    );
     assert_eq!(
         merge(Some(Brightness::Checking { cached: None }), Some(40)),
         Brightness::Checking { cached: Some(40) }
@@ -113,7 +116,10 @@ fn the_cache_fills_in_a_monitor_that_is_not_read_yet() {
         merge(Some(Brightness::Level { percent: 10 }), Some(40)),
         Brightness::Level { percent: 10 }
     );
-    assert_eq!(merge(Some(Brightness::Unsupported), None), Brightness::Unsupported);
+    assert_eq!(
+        merge(Some(Brightness::Unsupported), None),
+        Brightness::Unsupported
+    );
 }
 
 #[test]
@@ -125,7 +131,10 @@ fn the_mode_rows_need_two_valid_modes_and_follow_the_pending_revert() {
         valid(&[Topology::Clone, Topology::Extend]),
         false,
     );
-    let shown: Vec<_> = rows.iter().map(|r| (r.label, r.current, r.enabled)).collect();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|r| (r.label, r.current, r.enabled))
+        .collect();
     assert_eq!(
         shown,
         [
@@ -190,7 +199,10 @@ fn a_remote_session_or_no_display_builds_one_line() {
         topology: None,
         remote: false,
     };
-    assert_eq!(Model::build(&none, &inputs(&[], &[], &[])).intro, Some(NONE_LINE));
+    assert_eq!(
+        Model::build(&none, &inputs(&[], &[], &[])).intro,
+        Some(NONE_LINE)
+    );
 }
 
 #[test]
@@ -203,10 +215,7 @@ fn one_row_per_display_with_its_pill_slider_and_note() {
         topology: Some(Topology::Extend),
         remote: false,
     };
-    let b = [
-        Brightness::Level { percent: 61 },
-        Brightness::Unsupported,
-    ];
+    let b = [Brightness::Level { percent: 61 }, Brightness::Unsupported];
     let m = Model::build(&snap, &inputs(&b, &[None, None], &[false, false]));
     assert_eq!(m.displays.len(), 2);
     let (a, c) = (&m.displays[0], &m.displays[1]);

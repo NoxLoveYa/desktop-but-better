@@ -2,17 +2,11 @@
 //! for each monitor that has HDR, the four display modes (what Win+P offers) and a "Display settings…" row. The
 //! confirmation that follows a mode change is [`confirm`].
 //!
-//! The state comes from `dbb_win::display` through [`Host`]: the snapshot when the popover opens and again on every
-//! `external_changed` (the app calls it after each worker outcome and, when the colour events are not available, on
-//! `WM_DISPLAYCHANGE`); what the popover changes goes to the workers as jobs and mailbox writes, never a blocking call.
+//! The state comes from `dbb_win::display` and the app's end of the service (`crate::display`) through [`Host`]: the
+//! snapshot when the popover opens and again on every `external_changed` (the app calls it after each worker outcome and
+//! on `WM_DISPLAYCHANGE`); what the popover changes goes to the workers as jobs and mailbox writes, never a blocking call.
 //! While it is open the DDC workers stay, the panel's event query runs and `DisplayInformation` tells it about HDR
-//! changes made elsewhere ([`dbb_win::display::colour`]).
-//!
-//! # What the app does (WP6)
-//!
-//! See [`bridge`]: [`configure`] at start, [`forward`] each outcome of `topology::take()`, [`set_revert_pending`] around
-//! its revert, then `popup::external_changed()`. It opens the popover with `popover::submit(Request::Display { anchor })`
-//! and the confirmation with [`confirm::Confirm`].
+//! changes made elsewhere ([`dbb_win::display::colour`]). The popover closes in `external_changed` when the item is off.
 //!
 //! The slider answers a press anywhere on its band and a drag (the popup host captures the mouse), the wheel over it and
 //! the keys of [`keys`]. The boxes ([`Layout`]), the [`Model`] and the answers to input are pure and unit-tested; the system
@@ -21,7 +15,7 @@
 use dbb_glass::{Alpha, RectF};
 use dbb_win::{
     backdrop::Rect,
-    display::{colour, topology::Win32Error, Display, Snapshot, TargetId, Topology},
+    display::{colour, topology::Win32Error, Display as Monitor, Snapshot, TargetId, Topology},
     glyph::{self, Glyph},
 };
 
@@ -34,8 +28,8 @@ use crate::menu::style::{self, faded, px, Hc};
 use crate::popup::{place, screen, Anchor, CloseReason, Content, Event, Plan, Reply, TimerRequest};
 use crate::volume::Wheel;
 
-pub mod bridge;
-pub mod confirm;
+mod bridge;
+mod confirm;
 mod host;
 mod input;
 mod keys;
@@ -43,12 +37,11 @@ mod layout;
 mod model;
 mod paint;
 
-pub use host::{Host, Live};
-pub use layout::{Layout, Target, Widths};
-pub use model::Model;
+pub use confirm::Confirm;
 
-use layout::{DisplaySpec, Spec};
-use model::{Inputs, Slider, MAX_DISPLAYS};
+use host::{Host, Live};
+use layout::{DisplaySpec, Layout, Spec, Target, Widths};
+use model::{Inputs, Model, Slider, MAX_DISPLAYS};
 use paint::Ink;
 
 const TITLE: &str = "Displays";
@@ -94,10 +87,10 @@ const TEXT_PERCENT: usize = 3;
 const TEXT_LINE: usize = 4;
 const TEXT_NOTE: usize = 5;
 
-pub struct DisplayPopover {
+pub struct Display {
     host: Box<dyn Host>,
     /// The displays the rows show (the snapshot's, the bar's own monitor first).
-    displays: Vec<Display>,
+    displays: Vec<Monitor>,
     model: Model,
     layout: Layout,
     anchor: Anchor,
@@ -130,7 +123,7 @@ pub struct DisplayPopover {
     measure: Measurer,
 }
 
-impl DisplayPopover {
+impl Display {
     /// The popover under `anchor` on the monitor with work area `work`, showing the system's state now.
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
         Self::with(anchor, work, dpi, Box::new(Live), measure)
@@ -179,6 +172,10 @@ impl DisplayPopover {
             }
         }
         let model = self.build_model(&snap);
+        // A remote session has nothing to start: no displays are kept.
+        if model.intro.is_some() {
+            snap.displays.clear();
+        }
         if model == self.model && snap.displays == self.displays {
             return false;
         }
@@ -207,7 +204,11 @@ impl DisplayPopover {
     fn build_model(&self, snap: &Snapshot) -> Model {
         let host = &self.host;
         let brightness: Vec<_> = snap.displays.iter().map(|d| host.brightness(d)).collect();
-        let shown: Vec<_> = snap.displays.iter().map(|d| self.level_of(d.target)).collect();
+        let shown: Vec<_> = snap
+            .displays
+            .iter()
+            .map(|d| self.level_of(d.target))
+            .collect();
         let switching: Vec<_> = snap.displays.iter().map(|d| host.switching(d)).collect();
         Model::build(
             snap,
@@ -217,14 +218,17 @@ impl DisplayPopover {
                 switching: &switching,
                 hdr_failed: &self.hdr_failed,
                 modes: host.modes(),
-                revert_pending: host.revert_pending(),
+                revert_pending: host.busy(),
                 mode_error: self.mode_error,
             },
         )
     }
 
     fn level_of(&self, target: TargetId) -> Option<u8> {
-        self.shown.iter().find(|(t, _)| *t == target).map(|(_, p)| *p)
+        self.shown
+            .iter()
+            .find(|(t, _)| *t == target)
+            .map(|(_, p)| *p)
     }
 
     fn remember_level(&mut self, target: TargetId, percent: u8) {
@@ -261,7 +265,9 @@ impl DisplayPopover {
     /// The control under a screen point, when it takes input: a slider that moves, a pill that clicks, a mode row that
     /// is enabled, the settings row.
     fn target_at(&self, x: i32, y: i32) -> Option<Target> {
-        let hit = self.layout.target_at(x - self.glass.left, y - self.glass.top)?;
+        let hit = self
+            .layout
+            .target_at(x - self.glass.left, y - self.glass.top)?;
         keys::focus_order(&self.model).contains(&hit).then_some(hit)
     }
 
@@ -288,7 +294,7 @@ impl DisplayPopover {
 }
 
 /// The `HMONITOR`s of some displays, in order.
-fn monitors(displays: &[Display]) -> Vec<isize> {
+fn monitors(displays: &[Monitor]) -> Vec<isize> {
     displays.iter().map(|d| d.monitor).collect()
 }
 
@@ -318,48 +324,43 @@ fn widths_of(model: &Model, dpi: u32, measure: Measurer) -> Widths {
     let gap = px(GAP, dpi);
     let max = |it: &mut dyn Iterator<Item = i32>| it.max().unwrap_or(0);
     let name = max(&mut model.displays.iter().map(|d| {
-        w(&d.name) + if d.main { gap + measure(model::MAIN_LABEL, &hint).0 } else { 0 }
+        w(&d.name)
+            + if d.main {
+                gap + measure(model::MAIN_LABEL, &hint).0
+            } else {
+                0
+            }
     }));
-    let lines = max(
-        &mut model
-            .intro
-            .into_iter()
-            .map(w)
-            .chain(model.displays.iter().filter_map(|d| d.note).map(w))
-            .chain(model.mode_line.iter().map(|l| w(l)))
-            .chain(
-                model
-                    .displays
-                    .iter()
-                    .any(|d| d.slider == Slider::Unsupported)
-                    .then(|| w(model::UNSUPPORTED_LINE)),
-            ),
-    );
+    let lines = max(&mut model
+        .intro
+        .into_iter()
+        .map(w)
+        .chain(model.displays.iter().filter_map(|d| d.note).map(w))
+        .chain(model.mode_line.iter().map(|l| w(l)))
+        .chain(
+            model
+                .displays
+                .iter()
+                .any(|d| d.slider == Slider::Unsupported)
+                .then(|| w(model::UNSUPPORTED_LINE)),
+        ));
     Widths {
-        percent: max(&mut [model::CHECKING, model::NO_ANSWER, "100%"].into_iter().map(w)),
+        percent: max(&mut [model::CHECKING, model::NO_ANSWER, "100%"]
+            .into_iter()
+            .map(w)),
         name,
         pill: measure(model::HDR_LABEL, &hint).0,
-        rows: max(
-            &mut model
-                .modes
-                .iter()
-                .map(|m| w(m.label))
-                .chain([w(SETTINGS_LABEL)]),
-        ),
+        rows: max(&mut model
+            .modes
+            .iter()
+            .map(|m| w(m.label))
+            .chain([w(SETTINGS_LABEL)])),
         lines,
     }
 }
 
 fn layout_of(model: &Model, dpi: u32, measure: Measurer) -> Layout {
     Layout::new(dpi, widths_of(model, dpi, measure), &spec_of(model))
-}
-
-/// The popover as the popup host takes it: wrapped in its pin button.
-pub fn make(anchor: Anchor, work: Rect, dpi: u32, pinned: bool) -> Box<dyn Content> {
-    Box::new(super::pin::Pin::new(
-        DisplayPopover::new(anchor, work, dpi),
-        pinned,
-    ))
 }
 
 fn reply(redraw: bool) -> Reply {
@@ -370,7 +371,7 @@ fn reply(redraw: bool) -> Reply {
     }
 }
 
-impl Content for DisplayPopover {
+impl Content for Display {
     fn max_levels(&self) -> usize {
         1
     }
@@ -412,6 +413,14 @@ impl Content for DisplayPopover {
         if self.dragging.is_some() {
             return Reply::IDLE;
         }
+        // The item went off (`top_bar.display`): there is nothing to control any more.
+        if !self.host.item_on() {
+            return Reply {
+                redraw: false,
+                close: true,
+                timer: TimerRequest::Keep,
+            };
+        }
         reply(self.reload())
     }
 
@@ -432,7 +441,7 @@ impl Content for DisplayPopover {
     }
 }
 
-impl Pinnable for DisplayPopover {
+impl Pinnable for Display {
     fn id(&self) -> &'static str {
         "display"
     }

@@ -5,8 +5,8 @@
 use super::layout::Target;
 use super::model::{Model, Slider};
 use super::{
-    DisplayPopover, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    Display, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use crate::popup::{Reply, TimerRequest};
 
@@ -81,7 +81,11 @@ pub fn neighbour_mode(order: &[Target], from: usize, down: bool) -> Option<Targe
         })
         .collect();
     let at = modes.iter().position(|i| *i == from)?;
-    let to = if down { at.checked_add(1)? } else { at.checked_sub(1)? };
+    let to = if down {
+        at.checked_add(1)?
+    } else {
+        at.checked_sub(1)?
+    };
     modes.get(to).map(|i| Target::Mode(*i))
 }
 
@@ -93,7 +97,7 @@ fn close() -> Reply {
     }
 }
 
-impl DisplayPopover {
+impl Display {
     /// A key: `Ok(changed)` to go on with the reply built from it, `Err(reply)` to answer at once (close).
     pub(super) fn key(&mut self, vk: u32) -> Result<bool, Reply> {
         match vk {

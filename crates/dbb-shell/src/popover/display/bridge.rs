@@ -1,24 +1,17 @@
-//! What the app tells the display popover, and what the popover reads of the app (`docs/display-item.md` 5.4, 6.3, 7.3).
+//! What the display popover keeps between two reads (`docs/display-item.md` 4.3, 5.4): the modes that validated at the
+//! last open, the levels read per monitor, the HDR writes in flight, the failures to show once.
 //!
-//! The popover cannot drain `dbb_win::display::topology::take()` itself: the app reads every outcome first (an `Applied`
-//! opens the confirmation, a `Reverted` ends the pending revert). The app then hands each outcome to [`forward`] and calls
-//! `popup::external_changed`, and the open popover reads what it needs from here. Everything lives in one thread-local
-//! (the UI thread's): the popover, the app's handlers and the tests all run there.
-//!
-//! The app calls, on the UI thread:
-//!
-//! * [`configure`] when the item starts (and again when it stops, with `None`s, to forget the notify and the panel);
-//! * [`forward`] for each `Outcome` of `topology::take()`;
-//! * [`set_revert_pending`] when its `PendingRevert` starts and ends.
+//! The app hands the popover the worker's outcomes through `crate::display::take_outcomes` (and the one-time mode error
+//! through `take_mode_error`); [`absorb`] folds them in. Everything lives in one thread-local (the UI thread's): the
+//! popover and the tests all run there.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dbb_win::display::{
     topology::{Modes, Outcome, Win32Error},
-    wmi, Notify, TargetId, Topology,
+    TargetId, Topology,
 };
 
 /// How long after the worker reported an HDR write the popover still expects display changes (5.4).
@@ -89,14 +82,11 @@ pub struct News {
 
 #[derive(Default)]
 struct Bridge {
-    notify: Option<Notify>,
-    wmi: Option<Arc<wmi::Shared>>,
-    revert_pending: bool,
     /// The last `Validated` result: shown at once at the next open, replaced by the fresh one.
     modes: Option<Modes>,
     /// The last level read per `monitorDevicePath`, for this session (memory only): a monitor opens with it at once.
     cache: HashMap<String, u8>,
-    news: News,
+    hdr_failed: Vec<TargetId>,
     hdr: HdrBusy,
 }
 
@@ -108,56 +98,18 @@ fn with<T>(f: impl FnOnce(&mut Bridge) -> T) -> T {
     BRIDGE.with(|b| f(&mut b.borrow_mut()))
 }
 
-/// The item starts (`Some`) or stops (`None`). `notify` posts `WM_APP_DISPLAY`; the DDC workers and the colour
-/// subscription call it from their threads. `wmi` is the panel's shared state, the one `wmi::Panel::open` gets in the
-/// control worker; without it an internal display shows no brightness slider.
-pub fn configure(notify: Option<Notify>, wmi: Option<Arc<wmi::Shared>>) {
-    with(|b| {
-        b.notify = notify;
-        b.wmi = wmi;
-    });
-}
-
-/// The app's `PendingRevert` started or ended: the mode rows of the popover are disabled while it runs.
-pub fn set_revert_pending(pending: bool) {
-    with(|b| b.revert_pending = pending);
-}
-
-/// One outcome of the control worker, after the app handled it: keeps what the popover shows (the modes that validate, a
-/// failed switch, an HDR write that ended).
-pub fn forward(outcome: &Outcome) {
-    forward_at(outcome, Instant::now());
-}
-
-fn forward_at(outcome: &Outcome, now: Instant) {
+/// One outcome the app took from the worker for the popover (`Validated` or `Hdr`; the others are the app's).
+pub(super) fn absorb(outcome: &Outcome, now: Instant) {
     with(|b| match *outcome {
         Outcome::Validated(modes) => b.modes = Some(modes),
-        Outcome::Applied {
-            mode,
-            result: Err(e),
-        } => b.news.mode_error = Some((mode, e)),
-        Outcome::Applied { .. } | Outcome::Reverted(_) => {}
         Outcome::Hdr { target, result, .. } => {
             b.hdr.finish(target, now);
             if result.is_err() {
-                b.news.hdr_failed.push(target);
+                b.hdr_failed.push(target);
             }
         }
+        Outcome::Applied { .. } | Outcome::Reverted(_) => {}
     });
-}
-
-// --- what the popover reads ---------------------------------------------------------------------------------------
-
-pub(super) fn notify() -> Option<Notify> {
-    with(|b| b.notify.clone())
-}
-
-pub(super) fn panel() -> Option<Arc<wmi::Shared>> {
-    with(|b| b.wmi.clone())
-}
-
-pub(super) fn revert_pending() -> bool {
-    with(|b| b.revert_pending)
 }
 
 pub(super) fn modes() -> Option<Modes> {
@@ -174,9 +126,9 @@ pub(super) fn remember(path: &str, percent: u8) {
     });
 }
 
-/// The failures since the last call.
-pub(super) fn take_news() -> News {
-    with(|b| std::mem::take(&mut b.news))
+/// The HDR failures since the last call (the mode error is the app's: `crate::display::take_mode_error`).
+pub(super) fn take_hdr_failed() -> Vec<TargetId> {
+    with(|b| std::mem::take(&mut b.hdr_failed))
 }
 
 pub(super) fn hdr_start(target: TargetId, now: Instant) {
@@ -186,7 +138,7 @@ pub(super) fn hdr_start(target: TargetId, now: Instant) {
 pub(super) fn hdr_failed_now(target: TargetId, now: Instant) {
     with(|b| {
         b.hdr.finish(target, now);
-        b.news.hdr_failed.push(target);
+        b.hdr_failed.push(target);
     });
 }
 

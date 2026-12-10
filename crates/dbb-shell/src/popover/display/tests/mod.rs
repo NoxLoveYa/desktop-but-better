@@ -10,12 +10,14 @@ use std::rc::Rc;
 /// What the fake system holds and what the popover did to it.
 #[derive(Default)]
 struct World {
-    displays: Vec<Display>,
+    displays: Vec<Monitor>,
     topology: Option<Topology>,
     remote: bool,
     brightness: Vec<(String, Brightness)>,
     modes: Option<Modes>,
     pending: bool,
+    /// The item is off in the settings (`top_bar.display`).
+    off: bool,
     news: News,
     switching: Vec<TargetId>,
     expects: bool,
@@ -37,17 +39,17 @@ impl Host for Fake {
             remote: w.remote,
         }
     }
-    fn brightness(&self, d: &Display) -> Brightness {
+    fn brightness(&self, d: &Monitor) -> Brightness {
         let w = self.0.borrow();
         w.brightness
             .iter()
             .find(|(p, _)| *p == d.path)
             .map_or(Brightness::Checking { cached: None }, |(_, b)| *b)
     }
-    fn read(&self, d: &Display) {
+    fn read(&self, d: &Monitor) {
         self.0.borrow_mut().log.push(format!("read {}", d.name));
     }
-    fn write(&self, d: &Display, percent: u8) -> bool {
+    fn write(&self, d: &Monitor, percent: u8) -> bool {
         let mut w = self.0.borrow_mut();
         w.log.push(format!("write {} {percent}", d.name));
         true
@@ -55,13 +57,16 @@ impl Host for Fake {
     fn modes(&self) -> Option<Modes> {
         self.0.borrow().modes
     }
-    fn revert_pending(&self) -> bool {
+    fn busy(&self) -> bool {
         self.0.borrow().pending
+    }
+    fn item_on(&self) -> bool {
+        !self.0.borrow().off
     }
     fn news(&self) -> News {
         std::mem::take(&mut self.0.borrow_mut().news)
     }
-    fn switching(&self, d: &Display) -> bool {
+    fn switching(&self, d: &Monitor) -> bool {
         self.0.borrow().switching.contains(&d.target)
     }
     fn expects_change(&self) -> bool {
@@ -73,22 +78,19 @@ impl Host for Fake {
     fn set_mode(&self, mode: Topology) {
         self.0.borrow_mut().log.push(format!("mode {mode:?}"));
     }
-    fn set_hdr(&self, d: &Display, on: bool) {
-        self.0
-            .borrow_mut()
-            .log
-            .push(format!("hdr {} {on}", d.name));
+    fn set_hdr(&self, d: &Monitor, on: bool) {
+        self.0.borrow_mut().log.push(format!("hdr {} {on}", d.name));
     }
     fn settings(&self) {
         self.0.borrow_mut().log.push("settings".into());
     }
-    fn session(&self, open: bool, displays: &[Display]) {
+    fn session(&self, open: bool, displays: &[Monitor]) {
         self.0
             .borrow_mut()
             .log
             .push(format!("session {open} {}", displays.len()));
     }
-    fn watch(&self, displays: &[Display]) -> Option<colour::Watch> {
+    fn watch(&self, displays: &[Monitor]) -> Option<colour::Watch> {
         self.0
             .borrow_mut()
             .log
@@ -97,8 +99,8 @@ impl Host for Fake {
     }
 }
 
-fn display(n: u32, name: &str, hdr: Hdr) -> Display {
-    Display {
+fn display(n: u32, name: &str, hdr: Hdr) -> Monitor {
+    Monitor {
         target: TargetId {
             adapter: (0, 0),
             id: n,
@@ -148,7 +150,7 @@ fn anchor() -> Anchor {
 }
 
 /// A popover over a fake world with `displays`; every one answers `Level(50)`.
-fn world(displays: Vec<Display>) -> Shared {
+fn world(displays: Vec<Monitor>) -> Shared {
     let brightness = displays
         .iter()
         .map(|d| (d.path.clone(), Brightness::Level { percent: 50 }))
@@ -161,11 +163,17 @@ fn world(displays: Vec<Display>) -> Shared {
     }))
 }
 
-fn popover_in(w: &Shared) -> DisplayPopover {
-    DisplayPopover::with(anchor(), work(), 96, Box::new(Fake(w.clone())), fixed_measure)
+fn popover_in(w: &Shared) -> Display {
+    Display::with(
+        anchor(),
+        work(),
+        96,
+        Box::new(Fake(w.clone())),
+        fixed_measure,
+    )
 }
 
-fn two_displays() -> (DisplayPopover, Shared) {
+fn two_displays() -> (Display, Shared) {
     let w = world(vec![
         display(1, "Dell U2723QE", Hdr::Off),
         display(2, "LG 27GL850", Hdr::Unsupported),
@@ -185,12 +193,18 @@ fn log(w: &Shared) -> Vec<String> {
 }
 
 /// Glass pixels of a box's middle, as screen pixels.
-fn screen(p: &DisplayPopover, r: IRect) -> (i32, i32) {
+fn screen(p: &Display, r: IRect) -> (i32, i32) {
     let [x, y] = r.centre();
     (p.glass.left + x as i32, p.glass.top + y as i32)
 }
 
-fn click(p: &mut DisplayPopover, r: IRect) -> Reply {
+/// Clicks the box pick finds in the layout.
+fn click_layout(p: &mut Display, pick: impl FnOnce(&Layout) -> IRect) -> Reply {
+    let r = pick(&p.layout);
+    click(p, r)
+}
+
+fn click(p: &mut Display, r: IRect) -> Reply {
     let (x, y) = screen(p, r);
     p.event(Event::MouseDown {
         x,
