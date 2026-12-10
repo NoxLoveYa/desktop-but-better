@@ -194,17 +194,19 @@ as Pinned like any other.
 | Remove an item | `IApplicationDestinations`: `SetAppID`, `RemoveDestination(item)` [V] | documented |
 | Pinned items | the `DestList` stream of `%APPDATA%\Microsoft\Windows\Recent\AutomaticDestinations\<hash>.automaticDestinations-ms` (an OLE compound file; one stream per item, named by the entry number in hex, each a shell link) | **[U] undocumented** |
 | Custom categories, which known category, Tasks | `...\CustomDestinations\<hash>.customDestinations-ms` | **[U] undocumented container**; the links inside are standard shell links ([MS-SHLLINK]) |
-| File name `<hash>` | a CRC-64 (polynomial `0x92C64265D32139A4`) of the AppID in upper case, UTF-16 LE, as 16 hex digits [U] | undocumented |
+| File name `<hash>` | a CRC-64 of the AppID, as 16 hex digits: polynomial `0x92C64265D32139A4`, reflected (the table shifts right), start value all ones, no final xor, over the upper-cased AppID as UTF-16 LE with no NUL. Checked on the owner's PC (JL1): `Microsoft.Windows.Explorer` gives `f01b4d95cf55d32a` | undocumented, checked on this PC |
 
 The layouts, as public format descriptions give them (our words; every field read with a bounds check):
 
-- **`DestList` header** (32 bytes): format version (u32: 1 on Windows 7, 3 or 4 on Windows 10 and later), entry count,
-  pinned count. **Entry** (version ≥ 2): at offset 88 the entry number (u32, the stream name in hex), at 100 a FILETIME,
+- **`DestList` header** (32 bytes): format version (u32: 1 on Windows 7, 3 or 4 on Windows 10 and later, 6 on Windows 11
+  build 26300, where the layout is the same as 3 and 4; the parser accepts 1, 3, 4 and 6 and refuses any other), entry
+  count, pinned count. **Entry** (version ≥ 2): at offset 88 the entry number (u32, the stream name in hex), at 100 a FILETIME,
   at 108 the pin state (i32: −1 not pinned, 0 or more the pin order), at 128 the path length in UTF-16 units and from 130
   the path; then 4 bytes of padding. Version 1: the same up to 108, path length at 112, path from 114, no padding.
 - **Custom destinations**: header (version u32 = 2, category count u32, a reserved u32); each category starts with a
   type u32: 0 = custom (u16 name length, UTF-16 name, u32 entry count, entries), 1 = known (u32 id: 1 Frequent,
-  2 Recent), 2 = tasks (u32 entry count, entries); every category ends with the footer u32 `0xBABFFBAB`. An entry is a
+  2 Recent; `0xFFFFFFFF` means none, which Windows writes for an app that picked no known category: that category lists
+  nothing and the app is treated as having none), 2 = tasks (u32 entry count, entries); every category ends with the footer u32 `0xBABFFBAB`. An entry is a
   16-byte class id then the object's data; `CLSID_ShellLink` (`00021401-0000-0000-C000-000000000046`) entries are loaded
   with `IPersistStream::Load` (what `actions::jumplist::read` does today); any other class ends the parse of that
   category.
