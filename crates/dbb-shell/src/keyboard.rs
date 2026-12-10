@@ -6,15 +6,32 @@
 //! reads the layout of the app the user types in ([`last_foreground`], `dbb_win::keyboard::current`) on a foreground
 //! change, on `HSHELL_LANGUAGE` ([`language_changed`]) and when the service reports.
 
+use std::cell::Cell;
+use std::time::Duration;
+
 use dbb_config::KeyboardLabel;
-use dbb_win::keyboard::{Entry, Hkl, State};
+use dbb_win::keyboard::{switch, Entry, Hkl, State};
 use windows::Win32::{
     Foundation::HWND,
-    UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
+    },
 };
+
+use switch::Method;
 
 /// The most characters of a layout's name in the bar (`keyboard_label = name`); a longer one is cut with an ellipsis.
 pub const NAME_CHARS: usize = 18;
+
+/// The first re-read after a pick: the target thread applies the switch asynchronously (`docs/status-items-extra.md` 4.3).
+const FIRST_READ_MS: u64 = 60;
+/// The second one, measured from the pick, when the first saw no change.
+const SECOND_READ_MS: u64 = 250;
+
+thread_local! {
+    /// The last foreground window that is not ours, as [`last_foreground`] saw it (UI thread).
+    static FRONT: Cell<isize> = const { Cell::new(0) };
+}
 
 /// Starts the keyboard service; its changes post `WM_APP_KEYBOARD` to the app window (both [`dbb_win::keyboard::Change`]
 /// kinds: the list or the current layout). Harmless when it runs already.
@@ -48,11 +65,20 @@ pub fn next_foreground(last: isize, foreground: isize, ours: bool) -> isize {
     }
 }
 
-/// The window the layout is read from now: [`next_foreground`] over the foreground window of the system.
+/// The window the layout is read from now: [`next_foreground`] over the foreground window of the system. Kept for
+/// [`front`].
 pub fn last_foreground(last: isize) -> isize {
     // SAFETY: plain call; no foreground window gives a null handle.
     let fg = unsafe { GetForegroundWindow() };
-    next_foreground(last, fg.0 as isize, is_ours(fg))
+    let next = next_foreground(last, fg.0 as isize, is_ours(fg));
+    FRONT.set(next);
+    next
+}
+
+/// The window of another program the user came from (the last one [`last_foreground`] saw, checked against the
+/// foreground window now): what a pick of the keyboard popover switches. `0` for none. UI thread.
+pub fn front() -> isize {
+    last_foreground(FRONT.get())
 }
 
 /// The window belongs to this process (a bar, a popover, the launcher).
@@ -94,6 +120,148 @@ fn cut(name: &str) -> String {
     let mut s: String = name.chars().take(NAME_CHARS - 1).collect();
     s.push('…');
     s
+}
+
+// --- a pick of the popover ---------------------------------------------------------------------------------------
+
+/// Which re-read of a pick runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// 60 ms after the pick.
+    First,
+    /// 250 ms after the pick, when the first saw no change.
+    Second,
+}
+
+/// What follows a re-read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Followup {
+    /// The layout changed, or cannot be read any more (the window is gone): nothing more.
+    Done,
+    /// No change yet: the second re-read follows.
+    Wait,
+    /// No change after the second one, and the target is elevated in global mode: try this method once.
+    Retry(Method),
+    /// No change and nothing more to try.
+    GiveUp,
+}
+
+/// Whether a re-read ends the follow-up: the layout `now` differs from the one `before` the pick, or it could not be
+/// read (the window or its thread is gone, nothing to judge).
+pub fn settled(before: Option<Hkl>, now: Option<Hkl>) -> bool {
+    now.is_none() || now != before
+}
+
+/// What follows the re-read of `stage` (`docs/status-items-extra.md` 4.3 row 5, 4.5): a second read after the first
+/// saw no change, then `switch::retry` (an elevated window that dropped the post).
+pub fn after_reread(
+    stage: Stage,
+    settled: bool,
+    (first, per_window, elevated): (Method, bool, bool),
+) -> Followup {
+    match (stage, settled) {
+        (_, true) => Followup::Done,
+        (Stage::First, false) => Followup::Wait,
+        (Stage::Second, false) => {
+            switch::retry(first, per_window, elevated).map_or(Followup::GiveUp, Followup::Retry)
+        }
+    }
+}
+
+/// What the re-reads of one pick need.
+struct Followed {
+    target: isize,
+    entry: Entry,
+    before: Option<Hkl>,
+    how: (Method, bool, bool),
+}
+
+/// Switches the app of window `target` (the one the user came from) to `entry`. A target that is gone is replaced by the
+/// window in front now. The switch is handed over now (`switch::apply`); the re-reads at 60 and 250 ms run on a
+/// one-shot thread of their own, each posting `WM_APP_KEYBOARD` so the app reads the layout again (no timer, no polling).
+pub fn pick(target: isize, entry: &Entry, per_window: bool) {
+    // SAFETY: a plain call; a null or stale handle answers false.
+    let gone = target == 0 || !unsafe { IsWindow(Some(HWND(target as *mut _))) }.as_bool();
+    let target = if gone { front() } else { target };
+    if target == 0 {
+        log::debug!("keyboard: no window to switch");
+        return;
+    }
+    let window = HWND(target as *mut _);
+    let ours = is_ours(window);
+    let first = switch::choose(entry.kind, per_window, ours);
+    let before = dbb_win::keyboard::current(window);
+    if let Err(e) = switch::apply(window, entry, first) {
+        log::warn!("keyboard: {} not switched: {e}", entry.code);
+        return;
+    }
+    if ours {
+        // Applied on this thread: the app reads it at once.
+        crate::msgs::post_keyboard();
+        return;
+    }
+    let elevated = crate::apps::admin::is_elevated_window(target);
+    let followed = Followed {
+        target,
+        entry: entry.clone(),
+        before,
+        how: (first, per_window, elevated),
+    };
+    let spawned = std::thread::Builder::new()
+        .name("keyboard-reread".into())
+        .spawn(move || reread_after_pick(&followed));
+    if let Err(e) = spawned {
+        log::warn!("keyboard: re-read thread: {e}");
+        crate::msgs::post_keyboard();
+    }
+}
+
+/// The one-shot thread of a pick: sleeps to 60 ms, reads, posts; sleeps to 250 ms when nothing changed, reads, posts, and
+/// tries `switch::retry`'s method once when there is one.
+fn reread_after_pick(f: &Followed) {
+    let window = HWND(f.target as *mut _);
+    let mut stage = Stage::First;
+    let mut at = 0;
+    loop {
+        let due = match stage {
+            Stage::First => FIRST_READ_MS,
+            Stage::Second => SECOND_READ_MS,
+        };
+        std::thread::sleep(Duration::from_millis(due - at));
+        at = due;
+        let now = dbb_win::keyboard::current(window);
+        crate::msgs::post_keyboard();
+        match after_reread(stage, settled(f.before, now), f.how) {
+            Followup::Done => return,
+            Followup::Wait => stage = Stage::Second,
+            Followup::GiveUp => {
+                log::debug!(
+                    "keyboard: {} not taken by a window of class {} (mode {:?})",
+                    f.entry.code,
+                    class_of(window),
+                    f.how.0
+                );
+                return;
+            }
+            Followup::Retry(method) => {
+                if let Err(e) = switch::apply(window, &f.entry, method) {
+                    log::debug!("keyboard: retry {method:?}: {e}");
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(FIRST_READ_MS));
+                crate::msgs::post_keyboard();
+                return;
+            }
+        }
+    }
+}
+
+/// The window class of `window`, for the one `debug` line of a switch that had no effect.
+fn class_of(window: HWND) -> String {
+    let mut buf = [0u16; 128];
+    // SAFETY: plain call into a buffer that outlives it.
+    let len = unsafe { GetClassNameW(window, &mut buf) };
+    String::from_utf16_lossy(&buf[..len.max(0) as usize])
 }
 
 #[cfg(test)]
