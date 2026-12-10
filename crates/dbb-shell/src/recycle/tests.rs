@@ -32,7 +32,11 @@ fn a_state_keeps_its_key_per_size_and_the_path_compares_without_case() {
     let icons = icons();
     let empty = location(&icons, false);
     assert_eq!(key(empty, 56), key(empty, 56));
-    assert_ne!(key(empty, 56), key(empty, 90), "another dock size, another key");
+    assert_ne!(
+        key(empty, 56),
+        key(empty, 90),
+        "another dock size, another key"
+    );
     let shouted = IconLocation {
         path: empty.path.to_uppercase(),
         index: empty.index,

@@ -17,6 +17,7 @@ use dbb_config::{DockMonitor, HoverEffect, Pin};
 mod cover;
 mod cursor;
 mod echo;
+mod extras;
 mod reveal;
 mod start;
 mod strip;
@@ -118,8 +119,11 @@ fn shared(pins: &[&str]) -> Shared {
     };
     let mut sh = Shared {
         icons: Rc::new(RefCell::new(IconCache::new(Notify { hwnd: 0, msg: 0 }))),
+        // The stacks and the bin are on by default: these tests count the apps' slots, `extras` the group after them.
         settings: Dock {
             pinned: pins.iter().map(pin).collect(),
+            stacks: Vec::new(),
+            recycle_bin: false,
             ..Dock::default()
         },
         accent: crate::dock::render::DEFAULT_ACCENT,

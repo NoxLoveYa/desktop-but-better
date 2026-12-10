@@ -66,6 +66,7 @@ impl Session {
         self.phase == Phase::Open
     }
 
+    #[cfg(test)]
     pub fn ticket(&self) -> u64 {
         self.ticket
     }

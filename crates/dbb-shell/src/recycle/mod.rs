@@ -55,6 +55,8 @@ pub struct State {
     machine: Machine,
     worker: Option<Worker>,
     icons: Option<BinIcons>,
+    /// The bin's menu was asked for and has not closed yet.
+    menu_asked: bool,
     /// `SHChangeNotifyRegister`; without it the state refreshes on the extra triggers only.
     _registration: Option<Registration>,
 }
@@ -77,6 +79,7 @@ impl State {
             machine: Machine::default(),
             worker,
             icons: None,
+            menu_asked: false,
             _registration: registration,
         };
         state.ask();
@@ -142,14 +145,22 @@ impl State {
         self.send(Job::Empty { owner: self.app });
     }
 
-    /// The bin is drawn full.
-    pub fn is_full(&self) -> bool {
-        self.machine.is_full()
+    /// Items in the bins right now, for the bin's menu ("Empty Recycle Bin" is off at 0): one query on this thread, at the
+    /// user's right click (the last known count when it fails). The icon follows through the worker's query, and a short
+    /// while after the menu closes the state is read once more (`on_popup_closed`): "Empty" runs on its own thread, and
+    /// the shell's notification is not guaranteed to say it ended.
+    pub fn items_now(&mut self) -> i64 {
+        self.ask();
+        self.menu_asked = true;
+        recycle_bin::query().map_or_else(|_| self.machine.items(), |s| s.items)
     }
 
-    /// Items in the bins as last read.
-    pub fn items(&self) -> i64 {
-        self.machine.items()
+    /// A popup closed: when it was the bin's menu, the state is read again after the settle time.
+    pub fn on_popup_closed(&mut self) {
+        if std::mem::take(&mut self.menu_asked) {
+            let out = self.machine.notified();
+            self.apply(out);
+        }
     }
 
     /// The icon the dock draws now: `None` until the worker has read the locations.

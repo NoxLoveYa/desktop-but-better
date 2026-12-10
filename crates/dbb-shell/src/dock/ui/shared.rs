@@ -226,11 +226,7 @@ impl Shared {
             self.settings.start_button,
         );
         // The stacks and the bin follow the apps, after a divider of their own (`docs/dock-extras.md` 2.1).
-        self.slots = items::with_trailing(
-            apps,
-            &self.settings.stacks,
-            self.settings.recycle_bin,
-        );
+        self.slots = items::with_trailing(apps, &self.settings.stacks, self.settings.recycle_bin);
     }
 
     /// A new reading of the fronts: `true` when the docks have to judge it again. A `Keep` foreground says nothing about

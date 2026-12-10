@@ -38,7 +38,6 @@ mod strip;
 mod tick;
 mod view;
 
-pub use extras::Request;
 pub(crate) use shared::launch_done;
 use shared::{Drag, Label, Shared, Slide};
 

@@ -50,14 +50,18 @@ fn a_second_click_replaces_the_first_session_and_cancels_its_listing() {
     s.click(0, &own(r"Z:\one"), "One", 20);
     let first = s.cancel.clone().expect("a listing in flight");
     s.click(1, &own(r"Z:\two"), "Two", 5);
-    assert!(first.load(Ordering::Relaxed), "the first listing is cancelled");
+    assert!(
+        first.load(Ordering::Relaxed),
+        "the first listing is cancelled"
+    );
     assert_eq!(s.session.as_ref().map(|x| x.index), Some(1));
     assert_eq!(s.sort, Some((Sort::Modified, 5)));
     assert!(s.ticket >= 3, "every listing has its own ticket");
 }
 
 #[test]
-fn a_change_of_the_folder_without_a_watch_lists_nothing_and_an_unresolvable_folder_is_unavailable() {
+fn a_change_of_the_folder_without_a_watch_lists_nothing_and_an_unresolvable_folder_is_unavailable()
+{
     let mut s = Stacks::default();
     s.click(0, &own(r"Z:\gone"), "Gone", 20);
     let before = s.ticket;
@@ -86,7 +90,13 @@ fn the_kept_lists_are_bounded() {
     // The folder that is kept is replaced, not added.
     let again = PathBuf::from(format!(r"C:\f{}", KEPT_LISTS + 3));
     let before = s.last.len();
-    s.remember(again.clone(), Listing { entries: Vec::new(), total: Some(9) });
+    s.remember(
+        again.clone(),
+        Listing {
+            entries: Vec::new(),
+            total: Some(9),
+        },
+    );
     assert_eq!(s.last.len(), before);
     assert_eq!(s.last[&again].total, Some(9));
 }

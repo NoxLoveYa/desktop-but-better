@@ -52,7 +52,10 @@ fn the_bin_zone_is_its_slot_widened_by_half_a_gap_and_as_tall_as_the_glass() {
     // The stack before it is not the bin's: the zones meet halfway across the gap.
     let before = bin - 1;
     let stack_right = glass.left + (rest.left[before] + rest.width[before]).ceil() as i32;
-    assert!(z.left >= stack_right, "no overlap with the stack icon: {z:?} {stack_right}");
+    assert!(
+        z.left >= stack_right,
+        "no overlap with the stack icon: {z:?} {stack_right}"
+    );
 }
 
 #[test]
@@ -64,11 +67,19 @@ fn the_zone_answers_bin_inside_and_nothing_outside_on_every_edge() {
     let z = bin_zone(glass, &rest, p.gap, bin).unwrap();
     let (mid_x, mid_y) = ((z.left + z.right) / 2, (z.top + z.bottom) / 2);
     assert_eq!(zones.at(mid_x, mid_y), Some(ZoneKind::Bin));
-    assert_eq!(zones.at(z.left, z.top), Some(ZoneKind::Bin), "left and top edges belong to it");
+    assert_eq!(
+        zones.at(z.left, z.top),
+        Some(ZoneKind::Bin),
+        "left and top edges belong to it"
+    );
     assert_eq!(zones.at(z.right, mid_y), None, "the right edge does not");
     assert_eq!(zones.at(mid_x, z.bottom), None, "nor the bottom edge");
     assert_eq!(zones.at(z.left - 1, mid_y), None);
-    assert_eq!(zones.at(mid_x, z.top - 1), None, "above the glass is not the dock");
+    assert_eq!(
+        zones.at(mid_x, z.top - 1),
+        None,
+        "above the glass is not the dock"
+    );
     // A dock on a monitor left of the primary one has negative coordinates: they work as any.
     assert!(z.right < 0);
 }
@@ -94,18 +105,29 @@ fn a_dock_without_the_bin_or_not_placed_has_no_zone() {
     let (slots, p, rest) = dock(1, 1, false);
     assert_eq!(bin_index(&slots), None);
     let glass = glass_at(0, &rest);
-    assert!(input_zones(Some(glass), &rest, p.gap, None).zones.is_empty());
+    assert!(input_zones(Some(glass), &rest, p.gap, None)
+        .zones
+        .is_empty());
     let (slots, p, rest) = dock(1, 1, true);
     let bin = bin_index(&slots);
-    assert!(input_zones(None, &rest, p.gap, bin).zones.is_empty(), "before the first layout");
-    assert!(bin_zone(glass_at(0, &rest), &rest, p.gap, 99).is_none(), "a slot that is not there");
+    assert!(
+        input_zones(None, &rest, p.gap, bin).zones.is_empty(),
+        "before the first layout"
+    );
+    assert!(
+        bin_zone(glass_at(0, &rest), &rest, p.gap, 99).is_none(),
+        "a slot that is not there"
+    );
 }
 
 #[test]
 fn the_bin_is_alone_in_its_group_when_there_are_no_stacks() {
     let (slots, p, rest) = dock(1, 0, true);
     let bin = bin_index(&slots).unwrap();
-    assert!(matches!(slots[bin - 1], Slot::Divider), "the divider of the trailing group");
+    assert!(
+        matches!(slots[bin - 1], Slot::Divider),
+        "the divider of the trailing group"
+    );
     let z = input_zones(Some(glass_at(0, &rest)), &rest, p.gap, Some(bin));
     assert_eq!(z.zones.len(), 1);
 }
@@ -123,8 +145,16 @@ fn the_trigger_reveals_over_its_whole_band_and_only_while_it_is_shown() {
     assert_eq!(zones.at(1699, 1439), Some(ZoneKind::Reveal));
     assert_eq!(zones.at(1700, 1439), None);
     assert_eq!(zones.at(1000, 1431), None);
-    assert!(trigger_zones(None).zones.is_empty(), "a hidden trigger answers nothing");
-    let empty = Rect { left: 5, top: 5, right: 5, bottom: 9 };
+    assert!(
+        trigger_zones(None).zones.is_empty(),
+        "a hidden trigger answers nothing"
+    );
+    let empty = Rect {
+        left: 5,
+        top: 5,
+        right: 5,
+        bottom: 9,
+    };
     assert!(trigger_zones(Some(empty)).zones.is_empty());
 }
 

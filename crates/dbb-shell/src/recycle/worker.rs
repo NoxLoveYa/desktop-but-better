@@ -15,7 +15,9 @@ use std::{
 use dbb_win::recycle_bin::{self, BinIcons, BinState, RecycleOutcome};
 use windows::Win32::{
     Foundation::HWND,
-    System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
+    System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    },
 };
 
 /// What the owner asks for.
@@ -23,9 +25,14 @@ use windows::Win32::{
 pub enum Job {
     Query,
     /// Move the files to the bin (Windows' own dialogs, owned by the window `owner`).
-    Recycle { owner: isize, paths: Vec<PathBuf> },
+    Recycle {
+        owner: isize,
+        paths: Vec<PathBuf>,
+    },
     /// Empty the bins with Windows' own confirmation (owned by `owner`).
-    Empty { owner: isize },
+    Empty {
+        owner: isize,
+    },
 }
 
 /// What comes back.

@@ -1,7 +1,12 @@
 use super::*;
 
 fn session() -> Session {
-    Session::new(0, PathBuf::from(r"C:\Users\x\Downloads"), "Downloads".into(), 7)
+    Session::new(
+        0,
+        PathBuf::from(r"C:\Users\x\Downloads"),
+        "Downloads".into(),
+        7,
+    )
 }
 
 #[test]
@@ -12,8 +17,15 @@ fn a_session_starts_asked_and_watches_nothing_until_the_popover_is_up() {
     assert_eq!(s.observe(false, false), Observed::Same);
     assert!(!s.watches());
     assert_eq!(s.observe(true, true), Observed::Opened);
-    assert!(s.watches(), "the folder is watched while the popover is open");
-    assert_eq!(s.observe(true, false), Observed::Same, "nothing changes while it stays up");
+    assert!(
+        s.watches(),
+        "the folder is watched while the popover is open"
+    );
+    assert_eq!(
+        s.observe(true, false),
+        Observed::Same,
+        "nothing changes while it stays up"
+    );
 }
 
 #[test]
@@ -26,7 +38,11 @@ fn an_open_popover_that_is_gone_ends_the_session_and_the_watch() {
 #[test]
 fn a_popover_that_never_came_ends_the_session_so_the_dock_is_not_held_for_good() {
     let mut s = session();
-    assert_eq!(s.observe(false, true), Observed::Closed, "the app tried and it is not there");
+    assert_eq!(
+        s.observe(false, true),
+        Observed::Closed,
+        "the app tried and it is not there"
+    );
 }
 
 #[test]
@@ -54,7 +70,15 @@ fn only_the_latest_listing_counts() {
     s.observe(true, true);
     s.relist(8);
     assert_eq!(s.ticket(), 8);
-    assert_eq!(s.deliver(7, true), Delivery::Drop, "the older answer is stale");
+    assert_eq!(
+        s.deliver(7, true),
+        Delivery::Drop,
+        "the older answer is stale"
+    );
     assert_eq!(s.deliver(8, true), Delivery::Update);
-    assert_eq!(s.deliver(9, true), Delivery::Drop, "a ticket from another session");
+    assert_eq!(
+        s.deliver(9, true),
+        Delivery::Drop,
+        "a ticket from another session"
+    );
 }

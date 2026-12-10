@@ -418,8 +418,8 @@ impl DockUi {
                 if !crate::popup::is_open() && !crate::popover::has_pending() {
                     self.menu_closed(bars);
                 }
-                // A stack's popover that closed ends its folder watch.
-                self.stack_popup_closed();
+                // A stack's popover that closed ends its folder watch; the bin's menu that closed reads the state again.
+                self.extras_popup_closed();
                 Delta::default()
             }
             wm::APPS => self.tracker_step(bars, tracker, Tracker::process),

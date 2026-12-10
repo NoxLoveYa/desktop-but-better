@@ -3,15 +3,16 @@
 
 use std::sync::Arc;
 
-use super::extras::{self, Request};
+use super::extras;
 use super::shared::Shared;
 use super::View;
 use crate::apps::icons::{Asker, IconImage};
 use crate::apps::launch::Target;
 use crate::bar::window::BarWindow;
 use crate::dock::items::{Item, Slot, Special, SpecialAction};
-use crate::dock::menus::Anchor;
+use crate::dock::menus::{self, Anchor, Request};
 use crate::dock::stack;
+use crate::recycle;
 
 /// What a left click on the bin opens: Explorer's Recycle Bin.
 const BIN_FOLDER: &str = "shell:RecycleBinFolder";
@@ -69,7 +70,7 @@ impl View {
             .stacks
             .click(n, entry, name, self.settings.stack_items);
         self.menu_held = true;
-        extras::ask(Request::OpenStackPopover { anchor });
+        extras::ask_popover(anchor);
     }
 
     /// A right click on the stack or the bin at slot `i`: its menu is asked for above the icon. `false` for anything else
@@ -93,20 +94,21 @@ impl View {
             y: window.top + rect.y.round() as i32,
         };
         let request = match item.special {
-            Special::Stack(index) => Request::StackMenu { index, anchor },
-            Special::Bin => {
-                // The "Empty" row needs a current count: the menu shows what is known, a new query follows.
-                let items = sh.extras.bin.as_mut().map_or(0, |bin| {
-                    bin.ask();
-                    bin.items()
-                });
-                Request::BinMenu { anchor, items }
-            }
+            Special::Stack(index) => Request::Stack {
+                index,
+                name: item.name.clone(),
+                anchor,
+            },
+            // The "Empty" row needs a current count: read now (one query, at the user's click), and the icon follows.
+            Special::Bin => Request::Bin {
+                items: sh.extras.bin.as_mut().map_or(0, recycle::State::items_now),
+                anchor,
+            },
             Special::None | Special::Start => return false,
         };
         // The menu holds an auto-hiding dock open until its popup closes (`wm::POPUP_CLOSED`).
         self.menu_held = true;
-        extras::ask(request);
+        menus::request(request, self.monitor);
         true
     }
 

@@ -3,48 +3,34 @@
 //! `msgs::dock_extras` (`WM_APP_STACK`, `WM_APP_BIN_NOTIFY`, `WM_APP_BIN`, `WM_APP_DROP`, `TIMER_STACK_SETTLE`,
 //! `TIMER_BIN_SETTLE`). Nothing here runs unless one of them arrives.
 //!
-//! What the dock cannot do itself (it runs inside the app's handlers, with `App` borrowed) it **asks** for: [`Request`]s
-//! wait in a queue and `WM_APP_STACK` wakes the app, whose handler takes them with [`DockUi::on_stack`].
+//! The one thing the dock cannot do itself is opening a popover (it runs inside the app's handlers, with `App` borrowed, and
+//! the composition host lives there): the stack's popover is **asked for** with [`ask_popover`] and `WM_APP_STACK` wakes
+//! the app, whose handler takes the anchor with [`DockUi::on_stack`] and submits `popover::Request::Stack`. The menus go
+//! through `dock::menus` as for any icon.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::HANDLE;
 
 use super::{each, DockUi};
 use crate::bar::window::BarWindow;
-use crate::dock::menus::Anchor;
-use crate::dock::stack::{Observed, Stacks};
 use crate::dock::drop;
+use crate::dock::stack::{Observed, Stacks};
 use crate::msgs::{self, dock_extras::WM_APP_STACK};
 use crate::popup;
 use crate::{popover, recycle};
 use dbb_win::ole::{DropEvent, ZoneKind};
 
-/// What the dock extras ask of the app on its next turn of the loop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Request {
-    /// Open the popover of the stack that was just submitted (`popover::stack::submit` is done), above `anchor`.
-    OpenStackPopover { anchor: popup::Anchor },
-    /// Right click on stack `dock.stacks[index]`: its menu.
-    StackMenu { index: usize, anchor: Anchor },
-    /// Right click on the bin: its menu. `items`: what the bin held when last read (0: "Empty Recycle Bin" is off); a new
-    /// query has been asked for.
-    BinMenu { anchor: Anchor, items: i64 },
-}
-
 thread_local! {
-    static OUTBOX: RefCell<Vec<Request>> = const { RefCell::new(Vec::new()) };
+    /// Where the stack popover that was just submitted opens (above the stack's icon), until the app takes it.
+    static OPEN: Cell<Option<popup::Anchor>> = const { Cell::new(None) };
 }
 
-/// Queues `request` and wakes the app window ([`DockUi::on_stack`] takes it).
-pub(super) fn ask(request: Request) {
-    OUTBOX.with(|o| o.borrow_mut().push(request));
+/// Asks the app to open the stack popover above `anchor` (the snapshot is submitted already) and wakes it.
+pub(super) fn ask_popover(anchor: popup::Anchor) {
+    OPEN.set(Some(anchor));
     msgs::post(WM_APP_STACK, 0, 0);
-}
-
-fn take_requests() -> Vec<Request> {
-    OUTBOX.with(|o| std::mem::take(&mut *o.borrow_mut()))
 }
 
 /// What the docks share for the extras.
@@ -124,7 +110,13 @@ impl DockUi {
     /// `WM_APP_BIN`: the worker has a new state. The bin's icon is drawn again when it turned full or empty.
     #[allow(dead_code)] // first caller: X9
     pub fn on_bin(&mut self, bars: &mut [BarWindow]) {
-        let Some(update) = self.shared.extras.bin.as_mut().map(recycle::State::on_events) else {
+        let Some(update) = self
+            .shared
+            .extras
+            .bin
+            .as_mut()
+            .map(recycle::State::on_events)
+        else {
             return;
         };
         if update.icon {
@@ -160,21 +152,23 @@ impl DockUi {
 
     // --- the folder stacks ---------------------------------------------------------------------------------------
 
-    /// `WM_APP_STACK`: a listing is waiting, a thumbnail came, or the dock asked for something. The listing goes to the
-    /// popover, and the requests come back: the app opens the popover, the menus (`Request`).
+    /// `WM_APP_STACK`: a listing is waiting, a thumbnail came, or a click on a stack asked for its popover. The listing goes
+    /// to the popover. `Some(anchor)`: the app opens the popover above `anchor` (`popover::submit` of
+    /// `Request::Stack { anchor }`; the snapshot it opens with is kept by `popover::stack::submit`) and then calls
+    /// [`DockUi::stack_opened`].
     #[allow(dead_code)] // first caller: X9
-    pub fn on_stack(&mut self, bars: &mut [BarWindow]) -> Vec<Request> {
+    pub fn on_stack(&mut self, bars: &mut [BarWindow]) -> Option<popup::Anchor> {
         self.shared.extras.stacks.on_answers();
         // Thumbnails of the popover's own cache arrive on this message too.
         if popover::stack::is_open() {
             popup::content_changed();
         }
         self.stack_seen(bars, false);
-        take_requests()
+        OPEN.take()
     }
 
-    /// The app has just tried to open a stack's popover (after `popover::open` of the request [`Request::OpenStackPopover`]
-    /// became): a popover that is not there never came, and the dock is let go.
+    /// The app has just tried to open a stack's popover (the anchor [`DockUi::on_stack`] gave): a popover that is not there
+    /// never came, and the dock is let go.
     #[allow(dead_code)] // first caller: X9
     pub fn stack_opened(&mut self, bars: &mut [BarWindow]) {
         self.stack_seen(bars, true);
@@ -214,8 +208,12 @@ impl DockUi {
         self.shared.extras.stacks.on_timer();
     }
 
-    /// A popup closed (`wm::POPUP_CLOSED`): a stack popover that was open is over, and its watch goes with it.
-    pub(super) fn stack_popup_closed(&mut self) {
+    /// A popup closed (`wm::POPUP_CLOSED`): a stack popover that was open is over, and its watch goes with it; the bin's
+    /// menu that closed has the state read again once.
+    pub(super) fn extras_popup_closed(&mut self) {
         self.shared.extras.stacks.observe(false);
+        if let Some(bin) = &mut self.shared.extras.bin {
+            bin.on_popup_closed();
+        }
     }
 }
