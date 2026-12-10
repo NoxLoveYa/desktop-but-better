@@ -221,6 +221,9 @@ fn read_launcher(root: &Obj, w: &mut Vec<String>) -> Launcher {
         file_search: r.flag("file_search", d.file_search),
         recent_files: r.flag("recent_files", d.recent_files),
         history: r.flag("history", d.history),
+        windows: r.flag("windows", d.windows),
+        commands: r.flag("commands", d.commands),
+        web_engine: r.choice("web_engine"),
         pinned: r.pins_opt("pinned"),
     }
 }

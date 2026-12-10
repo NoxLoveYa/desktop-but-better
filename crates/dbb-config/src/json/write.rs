@@ -147,6 +147,12 @@ fn launcher_value(s: &Settings) -> Value {
     m.insert("file_search".into(), Value::Bool(l.file_search));
     m.insert("recent_files".into(), Value::Bool(l.recent_files));
     m.insert("history".into(), Value::Bool(l.history));
+    m.insert("windows".into(), Value::Bool(l.windows));
+    m.insert("commands".into(), Value::Bool(l.commands));
+    m.insert(
+        "web_engine".into(),
+        Value::String(l.web_engine.name().into()),
+    );
     if let Some(pins) = &l.pinned {
         m.insert(
             "pinned".into(),

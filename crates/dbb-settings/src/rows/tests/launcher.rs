@@ -1,19 +1,22 @@
 //! The rows of the Launcher page (`docs/start-launcher.md` 9).
 
-use dbb_config::{changed_keys, release_defaults};
+use dbb_config::{changed_keys, release_defaults, WebEngine};
 
 use super::*;
 
-const KEYS: [&str; 5] = [
+/// The switches of the page (every row but the engine choice).
+const KEYS: [&str; 7] = [
     "launcher.enabled",
     "launcher.win_key",
     "launcher.file_search",
     "launcher.recent_files",
     "launcher.history",
+    "launcher.windows",
+    "launcher.commands",
 ];
 
 #[test]
-fn the_launcher_page_has_the_five_rows_in_order_with_their_labels() {
+fn the_launcher_page_has_its_rows_in_order_with_their_labels() {
     let rows: Vec<(&str, &str, &str)> = rows_of(Page::Launcher)
         .map(|r| (r.key, r.card, r.label))
         .collect();
@@ -29,10 +32,15 @@ fn the_launcher_page_has_the_five_rows_in_order_with_their_labels() {
             ("launcher.file_search", "Search", "Search files"),
             ("launcher.recent_files", "Search", "Show recent files"),
             ("launcher.history", "Search", "Learn from what I open"),
+            ("launcher.windows", "Search", "Search open windows"),
+            ("launcher.commands", "Commands", "Commands"),
+            ("launcher.web_engine", "Commands", "Web search engine"),
         ]
     );
     for r in rows_of(Page::Launcher) {
-        assert!(matches!(r.control, Control::Toggle), "{}", r.key);
+        let engine = r.key == "launcher.web_engine";
+        assert_eq!(matches!(r.control, Control::Choice(_)), engine, "{}", r.key);
+        assert_eq!(matches!(r.control, Control::Toggle), !engine, "{}", r.key);
     }
     assert!(
         row_of("launcher.pinned").is_none(),
@@ -76,8 +84,81 @@ fn the_rows_say_what_the_spec_says() {
     );
     assert_eq!(
         hint("launcher.history"),
-        "Kept on this PC. Switching it off deletes what was learned."
+        "Kept on this PC, with the command lines you run. Switching it off deletes what was learned."
     );
+    assert_eq!(
+        hint("launcher.windows"),
+        "Find a window by its title or its app, and switch to it."
+    );
+    assert_eq!(
+        hint("launcher.commands"),
+        "Type > to run a command line, kill to end a program, ? to search the web in your browser, = to calculate. dbb itself sends nothing over the network."
+    );
+}
+
+#[test]
+fn the_engine_row_offers_the_five_engines_and_is_shut_while_commands_are_off() {
+    let row = row_of("launcher.web_engine").unwrap();
+    let Control::Choice(opts) = row.control else {
+        panic!("a choice")
+    };
+    assert_eq!(
+        opts.iter().map(|o| (o.name, o.label)).collect::<Vec<_>>(),
+        [
+            ("duckduckgo", "DuckDuckGo"),
+            ("google", "Google"),
+            ("bing", "Bing"),
+            ("brave", "Brave Search"),
+            ("startpage", "Startpage"),
+        ]
+    );
+    assert!(opts.iter().all(|o| o.note.is_none()));
+    assert_eq!(
+        row.gate.map(|g| (g.key, g.name)),
+        Some(("launcher.commands", "true"))
+    );
+    let mut s = Settings::default();
+    assert!(is_enabled(row, &s), "commands are on by default");
+    assert!(set(&mut s, "launcher.commands", &Value::Bool(false)));
+    assert!(!is_enabled(row, &s));
+    assert!(is_enabled(row_of("launcher.commands").unwrap(), &s));
+    assert!(is_enabled(row, &release_defaults()));
+    // A shut row keeps its value.
+    assert_eq!(get(&s, row.key), Some(Value::Name("duckduckgo".into())));
+}
+
+#[test]
+fn the_engine_row_reads_writes_and_refuses_like_a_choice() {
+    let base = Settings::default();
+    assert_eq!(
+        get(&base, "launcher.web_engine"),
+        Some(Value::Name("duckduckgo".into()))
+    );
+    for (name, engine) in [
+        ("google", WebEngine::Google),
+        ("bing", WebEngine::Bing),
+        ("brave", WebEngine::Brave),
+        ("startpage", WebEngine::Startpage),
+    ] {
+        let mut s = base.clone();
+        assert!(set(
+            &mut s,
+            "launcher.web_engine",
+            &Value::Name(name.into())
+        ));
+        assert_eq!(s.launcher.web_engine, engine);
+        assert_eq!(changed_keys(&base, &s), ["launcher.web_engine"]);
+    }
+    let mut s = base.clone();
+    for bad in [
+        Value::Name("ecosia".into()),
+        Value::Name("Google".into()),
+        Value::Bool(true),
+        Value::Num(1.0),
+    ] {
+        assert!(!set(&mut s, "launcher.web_engine", &bad), "{bad:?}");
+    }
+    assert_eq!(s, base);
 }
 
 #[test]
@@ -100,7 +181,7 @@ fn the_second_row_is_shut_while_the_first_is_off() {
         is_enabled(row_of("launcher.enabled").unwrap(), &s),
         "the switch itself stays usable"
     );
-    // The search options do not wait for it.
+    // The search options and the command switches do not wait for it.
     for key in &KEYS[2..] {
         assert!(row_of(key).unwrap().gate.is_none(), "{key}");
     }
