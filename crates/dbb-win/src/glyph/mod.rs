@@ -159,11 +159,29 @@ pub enum Glyph {
     File,
     /// Three sliders (a Control Panel item).
     ControlPanel,
+    /// The Bluetooth rune (the radio is on, nothing connected).
+    Bluetooth,
+    /// The rune crossed out (the radio is off).
+    BluetoothOff,
+    /// The rune between two dots (a device is connected).
+    BluetoothConnected,
+    /// A headband over two ear cups (a Bluetooth audio device).
+    Headphones,
+    /// A game controller outline.
+    Gamepad,
+    /// A mouse outline with its wheel.
+    Mouse,
+    /// A keyboard outline with keys (a keyboard device, not the layout item).
+    KeyboardDevice,
+    /// A phone outline.
+    Phone,
+    /// A rounded square with a dot (a device of no known kind).
+    DeviceOther,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 70] = [
+    pub const ALL: [Glyph; 79] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -234,6 +252,15 @@ impl Glyph {
         Self::Calculator,
         Self::File,
         Self::ControlPanel,
+        Self::Bluetooth,
+        Self::BluetoothOff,
+        Self::BluetoothConnected,
+        Self::Headphones,
+        Self::Gamepad,
+        Self::Mouse,
+        Self::KeyboardDevice,
+        Self::Phone,
+        Self::DeviceOther,
     ];
 }
 

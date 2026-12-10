@@ -9,6 +9,7 @@ use super::{
 };
 
 mod battery;
+mod peripherals;
 
 use battery::{battery, Mark};
 
@@ -467,6 +468,8 @@ impl Glyph {
             | Self::Calculator
             | Self::File
             | Self::ControlPanel => super::launcher::ops(self),
+            // The Bluetooth rune and the device kinds: `peripherals::ops` names them all.
+            _ => peripherals::ops(self),
         }
     }
 }

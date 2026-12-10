@@ -155,10 +155,11 @@ fn dock_row(sheet: &mut Canvas, w: usize, mut y: usize) {
 /// label (white with a shadow).
 #[test]
 fn writes_the_glyph_sheet() {
-    let (w, h) = (780usize, 580usize);
+    let (w, h) = (780usize, 700usize);
     let mut sheet = Canvas::new(w, h, BG);
     let y = glyph_rows(&mut sheet);
     let y = battery_row(&mut sheet, w, y);
+    let y = super::peripherals::sheet_row(&mut sheet, w, y);
     let y = top_bar_row(&mut sheet, w, y);
     dock_row(&mut sheet, w, y);
 
