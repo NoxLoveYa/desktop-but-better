@@ -34,8 +34,8 @@ use std::sync::Arc;
 /// monitor) share the `Arc`.
 pub type Notify = Arc<dyn Fn() + Send + Sync + 'static>;
 
-/// A display target: the LUID of its adapter (high part, low part) and the target id. The key of the HDR calls and
-/// of the display's place in a `QueryDisplayConfig` path.
+/// A display target: the LUID of its adapter (`LowPart`, `HighPart`: a `u32` and an `i32`) and the target id. The key
+/// of the HDR calls and of the display's place in a `QueryDisplayConfig` path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TargetId {
     /// `LUID.HighPart`, `LUID.LowPart`.
