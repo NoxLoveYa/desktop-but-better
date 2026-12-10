@@ -231,3 +231,84 @@ fn clear_forgets_everything() {
     assert_eq!(u.learned("a"), None);
     assert_eq!(u.bonus("k", 1), 0);
 }
+
+#[test]
+fn runs_round_trip_oldest_first() {
+    let mut u = Usage::default();
+    assert!(u.record_run("notepad a.txt"));
+    assert!(u.record_run("  cmd /k ver  "));
+    assert_eq!(u.runs(), ["notepad a.txt", "cmd /k ver"]);
+    let back = Usage::from_json(&u.to_json()).unwrap();
+    assert_eq!(back, u);
+    assert!(!u.is_empty());
+}
+
+#[test]
+fn a_duplicate_moves_to_the_end_case_insensitively() {
+    let mut u = Usage::default();
+    for line in ["a", "B", "c"] {
+        u.record_run(line);
+    }
+    u.record_run("b");
+    assert_eq!(u.runs(), ["a", "c", "b"]);
+}
+
+#[test]
+fn the_fifty_first_line_drops_the_oldest() {
+    let mut u = Usage::default();
+    for i in 0..=MAX_RUNS {
+        u.record_run(&format!("line {i}"));
+    }
+    assert_eq!(u.runs().len(), MAX_RUNS);
+    assert_eq!(u.runs()[0], "line 1");
+    assert_eq!(u.runs()[MAX_RUNS - 1], format!("line {MAX_RUNS}"));
+}
+
+#[test]
+fn blank_and_long_lines_are_not_recorded() {
+    let mut u = Usage::default();
+    assert!(!u.record_run(""));
+    assert!(!u.record_run("  \t "));
+    assert!(!u.record_run(&"x".repeat(MAX_RUN_CHARS + 1)));
+    assert!(u.record_run(&"x".repeat(MAX_RUN_CHARS)));
+    assert_eq!(u.runs().len(), 1);
+}
+
+#[test]
+fn forgetting_one_line_and_clearing() {
+    let mut u = Usage::default();
+    u.record_run("a");
+    u.record_run("b");
+    assert!(u.forget_run("A"));
+    assert!(!u.forget_run("A"));
+    assert_eq!(u.runs(), ["b"]);
+    u.record("q", "app:x", 1);
+    u.clear();
+    assert!(u.runs().is_empty());
+    assert!(u.is_empty());
+}
+
+#[test]
+fn a_file_without_runs_loads_and_one_with_bad_runs_keeps_the_good() {
+    let old = r#"{"version":1,"items":{"app:a":[1,5]},"picks":{"q":"app:a"}}"#;
+    let u = Usage::from_json(old).unwrap();
+    assert!(u.runs().is_empty());
+    assert_eq!(u.learned("q"), Some("app:a"));
+    let mixed = r#"{"version":1,"runs":["a",3,"","A","b",null]}"#;
+    assert_eq!(Usage::from_json(mixed).unwrap().runs(), ["A", "b"]);
+    let many: Vec<String> = (0..60).map(|i| format!("l{i}")).collect();
+    let file = serde_json::json!({"version": 1, "runs": many}).to_string();
+    let loaded = Usage::from_json(&file).unwrap();
+    assert_eq!(loaded.runs().len(), MAX_RUNS);
+    assert_eq!(loaded.runs()[0], "l10");
+}
+
+#[test]
+fn without_runs_the_file_is_what_an_older_writer_wrote() {
+    let mut u = Usage::default();
+    u.record("q", "app:a", 3);
+    let text = u.to_json();
+    assert!(!text.contains("runs"));
+    u.record_run("x");
+    assert!(u.to_json().contains(r#""runs":["x"]"#));
+}
