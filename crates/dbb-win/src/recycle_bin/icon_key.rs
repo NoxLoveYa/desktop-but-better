@@ -137,7 +137,9 @@ impl Drop for IconKeyWatch {
 unsafe extern "system" fn on_change(context: *mut c_void, _timed_out: bool) {
     // SAFETY: the context is the box of the watch, alive until its wait is unregistered (which waits for this call).
     let context = unsafe { &*context.cast::<Context>() };
-    context.arm();
+    if !context.arm() {
+        log::debug!("recycle bin: icon key watch not re-armed, later icon changes are not seen");
+    }
     (context.notify)();
 }
 

@@ -153,10 +153,14 @@ fn a_new_session_under_the_key_of_a_disconnected_one_is_watched_afresh() {
 }
 
 #[test]
-fn two_sessions_of_one_process_have_two_fallback_keys() {
-    let (a, b) = (fallback_key("dev", 7, 0), fallback_key("dev", 7, 1));
-    assert_ne!(a, b);
-    assert_eq!(a, fallback_key("dev", 7, 0), "the same place, the same key");
-    assert_ne!(a, fallback_key("dev", 8, 0));
-    assert_ne!(a, fallback_key("other", 7, 0));
+fn a_session_with_an_unreadable_id_is_skipped_and_the_others_are_kept() {
+    let listing = vec![
+        (Some("a".to_string()), 1),
+        (None, 2),
+        (Some("c".to_string()), 3),
+    ];
+    let mut skipped = Vec::new();
+    let kept = keyed(listing, |item| skipped.push(*item));
+    assert_eq!(kept, vec![("a".to_string(), 1), ("c".to_string(), 3)]);
+    assert_eq!(skipped, vec![2]);
 }
