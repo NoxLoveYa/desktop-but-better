@@ -1,30 +1,11 @@
-//! Tests of the keyboard, Bluetooth and stats items: their place in the right group, the order a narrow bar gives them up in,
-//! and that the stats item keeps its width while its values change (`docs/status-items-extra.md` 3.1, 6.4).
+//! Tests of the keyboard, Bluetooth and stats items: their place in the right group and the order a narrow bar gives them up in
+//! (`docs/status-items-extra.md` 3.1, 6.4). The stats item's own layout is in `stats_item`.
 
+use super::stats_item::stats_of;
 use super::*;
 
-fn seg(label: &str, value: &str, widest: &str) -> StatSegment {
-    StatSegment {
-        label: label.into(),
-        value: value.into(),
-        widest: widest.into(),
-        graph: None,
-    }
-}
-
-/// CPU, GPU and the temperature (the default values) showing `values`.
-fn stats_of(values: [&str; 3]) -> StatsInputs {
-    StatsInputs {
-        segments: vec![
-            seg("CPU", values[0], "100%"),
-            seg("GPU", values[1], "100%"),
-            seg("", values[2], "100°"),
-        ],
-    }
-}
-
 /// Everything the right group can hold, the tray row collapsed.
-fn everything() -> Inputs {
+pub(super) fn everything() -> Inputs {
     Inputs {
         display: true,
         bluetooth: Some(Glyph::Bluetooth),
@@ -154,127 +135,6 @@ fn the_bluetooth_item_is_a_glyph_in_a_plate_left_of_the_network_item() {
 }
 
 #[test]
-fn the_stats_item_is_innermost_of_the_status_items_and_wraps_its_segments() {
-    let f = frame(&everything());
-    let (stats, display) = (f.area(Item::Stats).unwrap(), f.area(Item::Display).unwrap());
-    assert_eq!(stats.right, display.left);
-    // CPU and GPU: a 21 px label, 3 px, a 28 px cell. The temperature: its cell alone. Two gaps of 8, a padding of 7 each side.
-    assert_eq!(stats.width(), 52 + 52 + 28 + 2 * 8 + 2 * 7);
-    let placed = f.stats.as_ref().unwrap();
-    let texts: Vec<&str> = placed.texts.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(texts, ["CPU", "12%", "GPU", "40%", "62°"]);
-    // Labels are dimmed, values are not.
-    let opacities: Vec<f32> = placed.texts.iter().map(|l| l.opacity).collect();
-    let dim = crate::top_bar::style::TITLE_OPACITY;
-    assert_eq!(opacities, [dim, 1.0, dim, 1.0, 1.0]);
-    // Left to right inside the plate, the first label a padding in.
-    assert_eq!(
-        placed.texts[0].origin[0],
-        (stats.left + 7 - TEXT_PAD) as f32
-    );
-    for w in placed.texts.windows(2) {
-        assert!(w[0].origin[0] < w[1].origin[0]);
-    }
-    assert!(placed.sparks.is_empty());
-}
-
-#[test]
-fn the_stats_item_does_not_change_its_width_when_the_values_change() {
-    let narrow = frame(&Inputs {
-        stats: Some(stats_of(["5%", "7%", "9°"])),
-        ..everything()
-    });
-    let wide = frame(&Inputs {
-        stats: Some(stats_of(["100%", "100%", "100°"])),
-        ..everything()
-    });
-    let dashes = frame(&Inputs {
-        stats: Some(stats_of(["–", "–", "–"])),
-        ..everything()
-    });
-    for other in [&wide, &dashes] {
-        // The plate and everything around it stay where they are.
-        assert_eq!(narrow.areas, other.areas);
-        assert_eq!(narrow.area(Item::Stats), other.area(Item::Stats));
-    }
-    // The labels do not move either; the values are right-aligned in their cells: a shorter text starts further right.
-    let (a, b) = (narrow.stats.unwrap(), wide.stats.unwrap());
-    let ink_end = |l: &Label| l.origin[0] as i32 + TEXT_PAD + 7 * l.text.chars().count() as i32;
-    for ((x, y), is_value) in a
-        .texts
-        .iter()
-        .zip(&b.texts)
-        .zip([false, true, false, true, true])
-    {
-        if is_value {
-            assert_eq!(ink_end(x), ink_end(y), "{:?} / {:?}", x.text, y.text);
-            assert!(x.origin[0] > y.origin[0]);
-        } else {
-            assert_eq!(x.origin, y.origin);
-        }
-    }
-}
-
-#[test]
-fn another_set_of_values_changes_the_width() {
-    // The width follows the kinds: one value fewer is a narrower item (the user switched it off).
-    let two = frame(&Inputs {
-        stats: Some(StatsInputs {
-            segments: stats_of(["12%", "40%", "62°"]).segments[..2].to_vec(),
-        }),
-        ..everything()
-    });
-    let three = frame(&everything());
-    assert!(two.area(Item::Stats).unwrap().width() < three.area(Item::Stats).unwrap().width());
-    assert_eq!(
-        two.area(Item::Stats).unwrap().right,
-        three.area(Item::Stats).unwrap().right
-    );
-    // No segment, no item.
-    let none = frame(&Inputs {
-        stats: Some(StatsInputs { segments: vec![] }),
-        ..everything()
-    });
-    assert!(none.stats.is_none() && none.area(Item::Stats).is_none());
-}
-
-#[test]
-fn a_graph_segment_is_a_row_of_bars_in_a_cell_of_its_own_width() {
-    let graph = |bars: [u8; SPARK_BARS]| StatSegment {
-        graph: Some(bars),
-        ..seg("CPU", "12%", "100%")
-    };
-    let item = |bars| Inputs {
-        stats: Some(StatsInputs {
-            segments: vec![graph(bars), seg("", "62°", "100°")],
-        }),
-        ..everything()
-    };
-    let (low, high) = (
-        frame(&item([5; SPARK_BARS])),
-        frame(&item([95; SPARK_BARS])),
-    );
-    assert_eq!(low.area(Item::Stats), high.area(Item::Stats));
-    let placed = low.stats.as_ref().unwrap();
-    // Label 21 + 3, ten bars of 2 and nine gaps of 1 (29), a gap of 8, the temperature's cell 28, the paddings.
-    assert_eq!(
-        low.area(Item::Stats).unwrap().width(),
-        21 + 3 + 29 + 8 + 28 + 2 * 7
-    );
-    let spark = placed.sparks[0];
-    assert_eq!((spark.rect.width(), spark.bar_w, spark.gap), (29, 2, 1));
-    assert_eq!(spark.rect.height(), 14);
-    assert_eq!(spark.rect.top, (37 - 14) / 2);
-    // The graph's text is not drawn: the label and the temperature are.
-    let texts: Vec<&str> = placed.texts.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(texts, ["CPU", "62°"]);
-    assert_eq!(
-        high.stats.as_ref().unwrap().sparks[0].bars,
-        [95; SPARK_BARS]
-    );
-}
-
-#[test]
 fn the_three_items_scale_with_the_monitor() {
     let one = frame(&everything());
     let two = frame(&Inputs {
@@ -287,12 +147,15 @@ fn the_three_items_scale_with_the_monitor() {
         two.area(Item::Bluetooth).unwrap().width(),
         2 * one.area(Item::Bluetooth).unwrap().width()
     );
-    // The Fake text does not scale: the paddings (2 x 14), the gaps between segments (2 x 16) and between a label and its value
-    // (2 x 6) do; the two labels (21 each) and the three cells (28 each) stay.
+    // The Fake text does not scale: the paddings (2 x 14), the glyphs, the gaps and the divider (their widths at 100 % are in
+    // the sum, as in the test above) do; the three cells (28 each) stay.
     assert_eq!(
         two.area(Item::Stats).unwrap().width(),
-        2 * 14 + 2 * 16 + 2 * 6 + 2 * 21 + 3 * 28
+        2 * 14 + 2 * ((16 + 2) + (8 + 16 + 2) + (5 + 1 + 1 + 12 + 1)) + 3 * 28
     );
+    let (divider, glyph) = (two.stats.unwrap().divider.unwrap(), 2 * 16);
+    assert_eq!(divider.width(), 2);
+    assert!(divider.height() > 0 && divider.height() < glyph);
 }
 
 /// The right group's items from the bell inwards, the order a narrow bar keeps them in.

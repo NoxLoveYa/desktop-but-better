@@ -57,11 +57,14 @@ fn every_quad_slot_is_used_by_one_thing_only() {
         QUAD_MIC,
         QUAD_MIC_SHADOW,
         QUAD_MIC_DOT,
+        QUAD_STATS_DIVIDER,
     ];
     let mut all: Vec<usize> = (0..ITEMS.len()).chain(named).collect();
     // The media item's four hover plates, the stats graph segments, and the tray icons' plates and pictures.
     all.extend(QUAD_MEDIA_PLATE..QUAD_MEDIA_PLATE + 4);
     all.extend(QUAD_SPARK..QUAD_SPARK + MAX_SPARKS * SPARK_BARS);
+    // The stats glyphs, each a quad and its shadow quad.
+    all.extend(QUAD_STATS_GLYPH..QUAD_STATS_GLYPH + 2 * MAX_STAT_GLYPHS);
     all.extend(QUAD_TRAY_PLATE..QUAD_TRAY_PLATE + MAX_INLINE);
     all.extend(QUAD_TRAY_ICON..QUAD_TRAY_ICON + MAX_INLINE);
     assert!(all_distinct(all), "two things draw in one quad slot");
@@ -88,6 +91,7 @@ fn every_image_and_text_slot_is_used_by_one_thing_only() {
         IMAGE_MIC,
     ];
     let mut all = images;
+    all.extend(IMAGE_STATS_GLYPH..IMAGE_STATS_GLYPH + MAX_STAT_GLYPHS);
     all.extend(IMAGE_TRAY_ICON..IMAGE_TRAY_ICON + MAX_INLINE);
     assert!(all_distinct(all), "two things draw in one image slot");
 

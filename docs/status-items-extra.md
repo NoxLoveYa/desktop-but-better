@@ -19,7 +19,7 @@ no thread), the popup host (`dbb-shell/src/popup/`), the fullscreen rule (`dbb-s
 |---|---|---|---|---|
 | **Keyboard layout** | The input language as a short code (`FR`, `EN`), text only | Glass popover: every installed layout and input method, a check on the current one; a pick switches **the app the user came from** | `GetKeyboardLayout` of the foreground window's input thread, re-read on events (foreground change, `HSHELL_LANGUAGE` or TSF language bar sink, whichever the spike shows to work across processes); the list from TSF `ITfInputProcessorProfileMgr::EnumProfiles` | No timer. One STA thread asleep in `MsgWaitForMultipleObjects`. One `GetKeyboardLayout` per foreground change |
 | **Bluetooth** | Our rune glyph: off, on, connected | Popover: on/off switch, paired devices with connection state and battery, Connect/Disconnect for audio devices, "Bluetooth settings…" | WinRT `Windows.Devices.Radios` (state, on/off) and an `AssociationEndpoint` `DeviceWatcher` on paired devices (`System.Devices.Aep.IsConnected`) | No timer. One MTA worker blocked on a channel. Events only on real changes |
-| **System stats** | Compact text, default `CPU 12%  GPU 40%  62°`; optional mini graphs | Popover: CPU, memory, GPU, GPU temperature, network, each with a 60-second graph; "Task Manager…" | `GetSystemTimes`, `GlobalMemoryStatusEx`, `D3DKMTQueryStatistics` (GPU engine running time), `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA)` (GPU temperature), `GetIfTable2` (network) | **Polling (owner accepted)**: one coalescable timer, 2 s, only while a bar shows the item on a visible monitor; 1 s while the popover is shown; off when the setting is off, the display sleeps, the session is locked, or every bar that shows it is behind a fullscreen game. **Off by default** |
+| **System stats** | Compact text with a glyph per component, default `[chip] 12%  [card] 40% ¦ [thermometer] 62°` (§6.4); optional mini graphs | Popover: CPU, memory, GPU, GPU temperature, network, each with a 60-second graph; "Task Manager…" | `GetSystemTimes`, `GlobalMemoryStatusEx`, `D3DKMTQueryStatistics` (GPU engine running time), `D3DKMTQueryAdapterInfo(KMTQAITYPE_ADAPTERPERFDATA)` (GPU temperature), `GetIfTable2` (network) | **Polling (owner accepted)**: one coalescable timer, 2 s, only while a bar shows the item on a visible monitor; 1 s while the popover is shown; off when the setting is off, the display sleeps, the session is locked, or every bar that shows it is behind a fullscreen game. **Off by default** |
 
 Decisions for the owner are in §11; each has a recommendation, so the build can start with them.
 
@@ -549,17 +549,26 @@ interval (1..5 s, default 2) otherwise
 
 ### 6.4 In the bar
 
-- **Text style** (default): one segment per value, in this order: CPU, memory, GPU, GPU temperature, network. Each
-  segment is a dimmed label (70 %) and a value at full opacity:
-  - `CPU 12%`, `RAM 41%`, `GPU 40%`;
-  - the temperature without a label: `62°`;
-  - network: `↓1.2M ↑80K`, in bytes per second with K/M/G, one decimal under 10.
-  - Gaps: 8 px between segments, 3 px between a label and its value (scale 1.0).
+- **Text style** (default): one segment per value, in this order: CPU, memory, GPU, GPU temperature, network. A glyph
+  stands for the component, the value follows it at full opacity (owner, 2026-12-10: glyphs replace the `CPU`/`RAM`/`GPU`
+  labels; no plate behind them):
+  - `[chip] 12%`, `[memory stick] 41%`, `[card] 40%` (glyphs of §7, box 16 px);
+  - the GPU temperature belongs to the GPU: after the GPU's value, a **divider** (1 px wide, 55 % of the text's ink height,
+    ink at 28 %), a **thermometer** (box 12 px, three quarters of the others) and the value in **dimmer ink** (62 %, the
+    thermometer too): `[card] 40% | [thermometer] 62°`;
+  - the temperature **without the GPU's load** (the GPU does not report it, or `stats_gpu` is off) follows a GPU glyph of
+    its own, with no divider, and keeps the thermometer and the dimmer ink: `[card] [thermometer] 62°`;
+  - network: `↓1.2M ↑80K`, in bytes per second with K/M/G, one decimal under 10. No glyph: the arrows stay text, since they
+    are part of the one string whose cell is fixed, and a glyph pair would add a second cell for nothing.
+  - Gaps (scale 1.0): 8 px between segments; 2 px between a glyph and its value; 1 px between the thermometer and its value;
+    5 px before the divider and 1 px after it (the thermometer's box carries about 4 px of empty room on each side).
 - **Fixed width:** each value cell is as wide as its widest form (`100%`, `100°`, `↓999M ↑999M`, measured once per
-  scale), and values are right-aligned in it. The item's width therefore changes only when the set of values changes,
-  and a tick never moves the items around it.
-- **Graph style:** the label, then a 24 px wide sparkline of the last 10 samples, as 10 vertical quads 2 px wide,
-  1 px apart, height scaled 0..100 % to the glyph box. Temperature and network stay text. No image upload: quads only.
+  scale), and values are right-aligned in it. The glyphs, the divider and the gaps have fixed widths, so the item's width
+  changes only when the set of values changes, and a tick never moves the items around it.
+- **Graph style:** the glyph, then a 29 px wide sparkline of the last 10 samples, as 10 vertical quads 2 px wide,
+  1 px apart, height 14 px. The temperature and the network stay text: after the GPU's sparkline the temperature keeps
+  its divider, thermometer and dimmer value. The sparkline is quads only; the glyphs are four images (slots
+  `IMAGE_STATS_GLYPH`..), rasterised again only when their size or their drawing changes.
 - **Rounding with hysteresis** (`stats::shown`, pure): a shown percentage changes only when the new one differs by 2
   points or more, or when the new one is 0 or 100. A temperature changes on 1 degree. This stops a 12/13/12 flicker
   from redrawing the bar every tick.
@@ -626,7 +635,18 @@ by the existing tests. A new file `glyph/set/peripherals.rs` keeps `set/mod.rs` 
 | `Phone` | A tall rounded outline (10 × 18, radius 2.5), a short bar near the bottom |
 | `DeviceOther` | A rounded square outline (14 × 14, radius 3) with a dot in the middle |
 
-The keyboard and stats items use text in the bar. No `Cpu`/`Gpu` glyphs are needed (the popover sections are labelled).
+The keyboard item uses text in the bar. The stats item has four glyphs of its own (owner, 2026-12-10), in `glyph/set/stats.rs`
+(tests in `glyph/tests/stats.rs`), inside 2.3 to 21.7 like the table above, outline walls 1.5 units:
+
+| Glyph | Drawing |
+|---|---|
+| `StatCpu` | A chip: a rounded square outline (11.2 wide, radius 1.6), a filled square inside it (4.6 wide), and two pins (half width 0.8) on each of the four sides, at ±2.6 from the middle |
+| `StatGpu` | A graphics card: a wide rounded outline (18.8 × 11.2, radius 2), two fan rings (radius 2.9, hole 1.5) at x 8.2 and 15.8, and a connector bar (11 × 2.2) under the card with a gap |
+| `StatMemory` | A memory stick: a long outline (18.8 × 9.6, radius 1.2), three small filled chips inside, a notch cut in the middle of the bottom wall, and two pairs of contact teeth under it |
+| `StatTemp` | A thermometer: a solid tube (half width 2.3) over a bulb (radius 5), with two short ticks on its right. The bar draws it at 12 px against 16 px for the other three |
+
+The sheet test (`target/glyph-sheet.png`) shows them at 20 and 16 px beside the speaker and the Wi-Fi fan, then as the bar
+lays them out with text.
 
 ---
 

@@ -9,10 +9,10 @@ pub(super) const TEXT_CLOCK: usize = 2;
 pub(super) const TEXT_BATTERY: usize = 3;
 pub(super) const TEXT_MEDIA_TITLE: usize = 4;
 pub(super) const TEXT_MEDIA_ARTIST: usize = 5;
-/// The keyboard item's text, then the stats item's labels and values (`MAX_STATS_TEXTS` of them, in order).
+/// The keyboard item's text, then the stats item's values (`MAX_STATS_TEXTS` of them, in order: the five kinds).
 pub(super) const TEXT_KEYBOARD: usize = 6;
 pub(super) const TEXT_STATS: usize = 7;
-pub(super) const MAX_STATS_TEXTS: usize = 10;
+pub(super) const MAX_STATS_TEXTS: usize = 5;
 /// Quad slots 0 to 7 are the plates, in [`ITEMS`] order.
 pub(super) const QUAD_LOGO: usize = 8;
 pub(super) const QUAD_BELL: usize = 9;
@@ -74,6 +74,10 @@ pub(super) const QUAD_MIC_PLATE: usize = 81;
 pub(super) const QUAD_MIC: usize = 82;
 pub(super) const QUAD_MIC_SHADOW: usize = 83;
 pub(super) const QUAD_MIC_DOT: usize = 84;
+/// The stats item's glyphs (`MAX_STAT_GLYPHS`): glyph `n` has its quad `QUAD_STATS_GLYPH + 2 * n` and the shadow quad after it
+/// (image `IMAGE_STATS_GLYPH + n`); then the divider before the thermometer (a thin solid quad, no image).
+pub(super) const QUAD_STATS_GLYPH: usize = 85;
+pub(super) const QUAD_STATS_DIVIDER: usize = 93;
 /// The tray icons drawn in the bar: icon `n` has the hover plate `QUAD_TRAY_PLATE + n` and the picture `QUAD_TRAY_ICON + n`
 /// (image `IMAGE_TRAY_ICON + n`), `n < MAX_INLINE`.
 pub(super) const QUAD_TRAY_PLATE: usize = 100;
@@ -98,6 +102,8 @@ pub(super) const IMAGE_DISPLAY: usize = 13;
 pub(super) const IMAGE_BLUETOOTH: usize = 14;
 /// The microphone item's glyph (the plain and the muted one share the slot).
 pub(super) const IMAGE_MIC: usize = 15;
+/// The stats item's glyphs: glyph `n` (`MAX_STAT_GLYPHS` of them) has image `IMAGE_STATS_GLYPH + n`.
+pub(super) const IMAGE_STATS_GLYPH: usize = 16;
 pub(super) const IMAGE_TRAY_ICON: usize = 100;
 /// Plates under text and glyphs (content sits at 100 and up).
 pub(super) const Z_PLATE: i32 = 100;

@@ -40,8 +40,8 @@ fn inputs(top: &TopBar, shown: &Shown, info: &Info) -> Option<StatsInputs> {
     segments(top, shown, info, &[])
 }
 
-fn labels(i: &StatsInputs) -> Vec<&str> {
-    i.segments.iter().map(|s| s.label.as_str()).collect()
+fn kinds(i: &StatsInputs) -> Vec<StatKind> {
+    i.segments.iter().map(|s| s.kind).collect()
 }
 
 fn values(i: &StatsInputs) -> Vec<&str> {
@@ -51,6 +51,14 @@ fn values(i: &StatsInputs) -> Vec<&str> {
 fn widest(i: &StatsInputs) -> Vec<&str> {
     i.segments.iter().map(|s| s.widest.as_str()).collect()
 }
+
+const ALL_KINDS: [StatKind; 5] = [
+    StatKind::Cpu,
+    StatKind::Ram,
+    StatKind::Gpu,
+    StatKind::GpuTemp,
+    StatKind::Net,
+];
 
 fn all() -> TopBar {
     TopBar {
@@ -63,7 +71,7 @@ fn all() -> TopBar {
 #[test]
 fn the_default_values_are_cpu_gpu_and_the_temperature() {
     let i = inputs(&on(), &shown(), &info()).unwrap();
-    assert_eq!(labels(&i), ["CPU", "GPU", ""]);
+    assert_eq!(kinds(&i), [StatKind::Cpu, StatKind::Gpu, StatKind::GpuTemp]);
     assert_eq!(values(&i), ["12%", "40%", "62°"]);
     // The release default is those three.
     let d = TopBar::default();
@@ -73,7 +81,7 @@ fn the_default_values_are_cpu_gpu_and_the_temperature() {
 #[test]
 fn all_five_values_come_in_their_order() {
     let i = inputs(&all(), &shown(), &info()).unwrap();
-    assert_eq!(labels(&i), ["CPU", "RAM", "GPU", "", ""]);
+    assert_eq!(kinds(&i), ALL_KINDS);
     assert_eq!(values(&i), ["12%", "41%", "40%", "62°", "↓1.2M ↑80K"]);
 }
 
@@ -127,20 +135,32 @@ fn a_source_the_gpu_does_not_give_is_left_out() {
         ..info()
     };
     let i = inputs(&on(), &shown(), &no_temp).unwrap();
-    assert_eq!(labels(&i), ["CPU", "GPU"]);
+    assert_eq!(kinds(&i), [StatKind::Cpu, StatKind::Gpu]);
     let no_gpu = Info {
         gpu_load: Support::No,
         gpu_temp: Support::No,
         ..info()
     };
     let i = inputs(&on(), &shown(), &no_gpu).unwrap();
-    assert_eq!(labels(&i), ["CPU"]);
+    assert_eq!(kinds(&i), [StatKind::Cpu]);
     // Nothing else is left: the item goes.
     let only_gpu = TopBar {
         stats_cpu: false,
         ..on()
     };
     assert_eq!(inputs(&only_gpu, &shown(), &no_gpu), None);
+}
+
+#[test]
+fn the_temperature_without_the_gpu_load_is_still_the_gpu_temperature() {
+    // The segment's kind is what compose draws the thermometer for, with or without the GPU's load before it.
+    let no_load = Info {
+        gpu_load: Support::No,
+        ..info()
+    };
+    let i = inputs(&on(), &shown(), &no_load).unwrap();
+    assert_eq!(kinds(&i), [StatKind::Cpu, StatKind::GpuTemp]);
+    assert_eq!(values(&i), ["12%", "62°"]);
 }
 
 #[test]
@@ -241,7 +261,7 @@ fn the_graph_style_gives_the_percentages_bars_and_keeps_the_rest_as_text() {
         .collect();
     // CPU, RAM and GPU have bars (the newest one is the last); the temperature and the network stay text.
     assert_eq!(graphs, [Some(40), Some(25), Some(70), None, None]);
-    assert_eq!(labels(&i), ["CPU", "RAM", "GPU", "", ""]);
+    assert_eq!(kinds(&i), ALL_KINDS);
     // The cells do not change with the style but for the graphs' own width, which compose measures.
     assert_eq!(
         widest(&i),

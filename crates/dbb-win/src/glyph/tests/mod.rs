@@ -7,6 +7,7 @@ mod launcher;
 mod media;
 mod peripherals;
 mod sheet;
+mod stats;
 
 /// Where the glyph sheet goes: `<workspace>/target/glyph-sheet.png`.
 fn sheet_path() -> PathBuf {

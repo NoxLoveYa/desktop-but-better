@@ -204,11 +204,19 @@ pub enum Glyph {
     Restore,
     /// A disc with its left half filled and its right half outlined, ringed by eight short rays (the display item).
     Brightness,
+    /// A chip: a square outline with a filled square inside and pins on its four sides (the stats item's CPU).
+    StatCpu,
+    /// A graphics card: an outline with two fan rings and a bar under it (the stats item's GPU).
+    StatGpu,
+    /// A memory stick: an outline with chips, teeth and a notch (the stats item's RAM).
+    StatMemory,
+    /// A thermometer: a tube over a bulb, with two ticks (the stats item's GPU temperature).
+    StatTemp,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 92] = [
+    pub const ALL: [Glyph; 96] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -301,6 +309,10 @@ impl Glyph {
         Self::Ignore,
         Self::Restore,
         Self::Brightness,
+        Self::StatCpu,
+        Self::StatGpu,
+        Self::StatMemory,
+        Self::StatTemp,
     ];
 }
 

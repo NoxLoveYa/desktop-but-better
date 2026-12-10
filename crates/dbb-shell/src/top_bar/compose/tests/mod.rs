@@ -8,6 +8,7 @@ mod measure;
 mod media;
 mod microphone;
 mod slider;
+mod stats_item;
 mod status;
 mod tray;
 
