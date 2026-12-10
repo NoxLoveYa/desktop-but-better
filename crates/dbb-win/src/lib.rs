@@ -77,8 +77,12 @@ pub mod nls;
 /// The system places (Recycle Bin, This PC, the user's folders) for the Start launcher.
 pub mod places;
 pub mod power;
+/// The running programs of this session, and ending one, for the launcher's `kill`.
+pub mod process;
 /// The Recent folder for the Start launcher.
 pub mod recent;
+/// Reads for the launcher's Run command (environment, existence, program names).
+pub mod run;
 /// The Windows Search index worker for the Start launcher.
 pub mod search_index;
 /// Power, account and pending updates for the Start launcher.
