@@ -26,6 +26,16 @@ fn every_process_that_owns_a_window_dies_once() {
 }
 
 #[test]
+fn a_frames_content_stands_for_its_window_and_a_plain_window_for_itself() {
+    let frame = Owner {
+        window: p(50, r"C:\Windows\System32\ApplicationFrameHost.exe"),
+        children: vec![p(60, r"C:\apps\calc.exe")],
+    };
+    assert_eq!(owner_pids(&frame), [60]);
+    assert_eq!(owner_pids(&plain(100, r"C:\n\notes.exe")), [100]);
+}
+
+#[test]
 fn our_processes_and_explorer_never_die() {
     let owners = [
         plain(5, r"C:\dbb\dbb-shell.exe"),

@@ -177,11 +177,13 @@ pub enum Glyph {
     Phone,
     /// A rounded square with a dot (a device of no known kind).
     DeviceOther,
+    /// A disc with its left half filled and its right half outlined, ringed by eight short rays (the display item).
+    Brightness,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 79] = [
+    pub const ALL: [Glyph; 80] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -261,6 +263,7 @@ impl Glyph {
         Self::KeyboardDevice,
         Self::Phone,
         Self::DeviceOther,
+        Self::Brightness,
     ];
 }
 

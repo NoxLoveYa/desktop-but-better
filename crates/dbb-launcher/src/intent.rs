@@ -40,6 +40,23 @@ pub enum PinList {
     Dock,
 }
 
+/// One process: its id and its creation time, so a reused pid is never ended by mistake (`launcher-extras.md` §3.3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcRef {
+    pub pid: u32,
+    /// FILETIME.
+    pub created: u64,
+}
+
+/// A read the model asks the shell for when a command mode is entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Need {
+    /// The process list of the kill mode.
+    Processes,
+    /// The program names of the run mode's completions.
+    RunWords,
+}
+
 /// What the panel asks the shell to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Intent {
@@ -79,6 +96,38 @@ pub enum Intent {
         generation: u64,
         sql: String,
     },
+    /// Bring a window to the front. The panel runs it in its handler, never the link (§2.4).
+    Switch {
+        hwnd: i64,
+    },
+    /// Post a close to a window; the panel stays open.
+    CloseWindow {
+        hwnd: i64,
+    },
+    /// Run a typed line (§3.2).
+    Run {
+        line: String,
+        admin: bool,
+    },
+    /// Drop a line from the run history.
+    ForgetRun {
+        line: String,
+    },
+    /// End processes; `force` ends them at once (§3.3.3).
+    EndProcesses {
+        procs: Vec<ProcRef>,
+        force: bool,
+    },
+    /// End elevated processes through a `runas` taskkill (§3.3.3).
+    EndElevated {
+        procs: Vec<ProcRef>,
+    },
+    /// Open a web search; only from `web::url`.
+    OpenUrl {
+        url: String,
+    },
+    /// A read for the shell, at most once per mode entry.
+    Need(Need),
 }
 
 #[cfg(test)]

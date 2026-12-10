@@ -16,8 +16,8 @@ they do (see "Credits").
 - **Brightness**: one slider per physical monitor. External monitors through **DDC/CI, VCP code 0x10**, with the
   low-level calls (`GetVCPFeatureAndVCPFeatureReply`, `SetVCPFeature`), on **one worker thread per monitor**, writes
   coalesced (latest value wins). Laptop panels through **WMI** (`WmiMonitorBrightness`, `WmiMonitorBrightnessMethods`,
-  change event `WmiMonitorBrightnessEvent`). No "all" slider. The wheel on the glyph changes the brightness of **the
-  bar's own monitor**, 5 % a notch.
+  change event `WmiMonitorBrightnessEvent`). No "all" slider. No wheel on the glyph (owner decision D6); the wheel over
+  a slider in the popover moves it 5 % a notch.
 - **Display mode**: four radio rows (PC screen only, Duplicate, Extend, Second screen only) through
   `SetDisplayConfig(SDC_APPLY | SDC_TOPOLOGY_*)`. **Every** change asks "Keep these display settings?" and **reverts
   after 15 s** without an answer; Windows does not revert by itself.
@@ -111,8 +111,8 @@ pair; otherwise the instance name is matched against `DISPLAYCONFIG_TARGET_DEVIC
 One **DDC worker per `HMONITOR`** (`dbb_win::display::ddc`), so a slow or hung monitor never delays the other. In
 Duplicate mode one `HMONITOR` has several physical monitors; its worker serves them in turn.
 
-- **Start**: when the popover opens (one worker per monitor that is not WMI) or when the wheel turns on a bar whose
-  monitor has none. The worker gets the physical monitor handles itself (`GetPhysicalMonitorsFromHMONITOR`), so the UI
+- **Start**: when the popover opens (one worker per monitor that is not WMI), and again for a monitor whose worker a
+  display change ended while the popover is open. The worker gets the physical monitor handles itself (`GetPhysicalMonitorsFromHMONITOR`), so the UI
   thread never touches dxva2.
 - **End**: the worker waits for jobs with `recv_timeout`; it leaves after 5 s without a job **and** with the popover
   closed (one wake, then gone: not a polling loop), calls `DestroyPhysicalMonitors` and drops its handles. Any display
@@ -138,8 +138,8 @@ The pure part is `Coalescer { pending: Option<u8>, last_end: Option<Instant> }` 
 - **Cache**: the app keeps the last result per `monitorDevicePath` for the session (memory only). The popover opens with
   the cached value at once ("stale while revalidate") and the worker's fresh read replaces it a moment later. A monitor
   never seen shows "Checking…" until its first read.
-- **Current value**: DDC has no change notification. The value is read **when the popover opens** and when the wheel
-  needs a base value it does not have; never on a timer. A change made on the monitor's own buttons or by another tool
+- **Current value**: DDC has no change notification. The value is read **when the popover opens**, and again (while it
+  stays open) for a monitor whose worker a display change ended, such as after an HDR switch; never on a timer. A change made on the monitor's own buttons or by another tool
   shows at the next open.
 - **WMI**: `CurrentBrightness` is read at open; while the popover is open the worker subscribes to
   `SELECT * FROM WmiMonitorBrightnessEvent` with `IWbemServices::ExecNotificationQueryAsync` (an extrinsic event: no
@@ -271,14 +271,23 @@ Windows does not revert a `SetDisplayConfig` change. dbb does it, with its own c
    block once, and the log has the code.
 4. **Success**: the app records `PendingRevert { saved, old_mode, deadline = now + 15 s }`, arms **one** 15 s one-shot
    timer on the app window (`TIMER_DISPLAY_REVERT`) and opens the **confirmation** popup (§6.4).
-5. **Keep** (button, or Enter once the popup has the keyboard): the pending revert is dropped, the timer killed.
+5. **Keep** (button, or Enter once the popup has the keyboard): the pending revert is dropped, the timer killed, and
+   `Job::Keep` tells the worker to forget the saved configuration.
 6. **Revert** (button, Esc, the timer, or dbb quitting normally): the worker applies the saved configuration with
    `SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE`; if
-   that fails (a monitor left meanwhile), `SDC_APPLY | <old flag>`; if that fails too, the error is logged and nothing
-   else is tried (Win+P remains).
+   that fails (a monitor left meanwhile), `SDC_APPLY | <old flag>`; if that fails too, the error is logged, the next
+   popover shows "Windows could not restore the previous display mode (error 1610)" once, and nothing else is tried
+   (Win+P remains).
 
-The deadline belongs to the app, not to the popup: a popup that fails to open, is hidden by a fullscreen app or is
-closed still lets the timer revert. A dbb crash within the 15 s leaves the new mode (as Win+P would); accepted.
+The worker keeps the saved configuration until `Job::Keep` or `Job::Revert`, with a safety limit of 60 s counted from the
+moment the mode set returned (a mode set that takes seconds must not eat into the 15 s). The deadline belongs to the app,
+not to the popup: a popup that fails to open, is hidden by a fullscreen app or is closed still lets the timer revert. A
+dbb crash within the 15 s leaves the new mode (as Win+P would); accepted. So does a **logoff or a shutdown**: only a
+normal exit (the Quit item, `WM_APP_QUIT`) reverts a pending change first; the session end is not waited for, so the new
+mode stays.
+
+On a normal exit the quit path waits at most 6 s for the screens to be back as they were. It blocks on the worker's
+wake-up event and the sent messages of the thread (no timer tick), so a quit with nothing pending waits for nothing.
 
 While a revert is pending the mode rows of a newly opened display popover are disabled with the line "Keep or revert the
 last change first".
@@ -354,12 +363,19 @@ listed first and the primary carries a dim "Main" after its name.
 | Thread | Lives | Does |
 |---|---|---|
 | UI | always | snapshot at open, `DisplayInformation` events while open, the revert timer, layout and paint |
-| `display` control worker (MTA) | from popover open (or a wheel on a WMI monitor, or a pending revert) until 5 s idle with the popover closed and no revert pending | `SDC_VALIDATE`, topology apply and revert, HDR writes, WMI read, write and event sink |
+| `display` control worker (MTA) | from popover open (or a pending revert) until 5 s idle with the popover closed and no revert pending | `SDC_VALIDATE`, topology apply and revert, HDR writes, WMI read, write and event sink |
 | `display-ddc` worker, one per `HMONITOR` | §4.2 | DDC reads and writes |
 
 Both kinds follow `dbb_win::network`: `start(notify)`, a `Job` channel, a generation counter (`stop` never waits; a hung
 I²C or mode-set call cannot block the UI or publish late), state behind a mutex, `notify` posts `WM_APP_DISPLAY`
-(new, `msgs.rs`), which the app answers with `on_display()` → `popup::content_changed` / `external_changed`.
+(built: `msgs/display.rs`), which the app answers with `on_display()` → `popup::content_changed` / `external_changed`.
+
+Built (WP6): the popover and the confirmation reach the app through `crate::display` (`display.rs`): `send(Job)`,
+`notify()`, `request_mode(mode)`, `pending()`, `revert_deadline()`, `take_outcomes()` (the `Validated` and `Hdr`
+outcomes; the app keeps `Applied` and `Reverted`), `take_mode_error()`, `item_on()`, `confirm_token()`, and the answers
+`msgs::post_confirm(Confirm::Keep | Revert | Dismissed(token))`. The panel's brightness: `topology::panel_shared()`
+(`offer`, `brightness`) and `Job::Read` / `Write` / `Watch(bool)` through `display::send`. The mode change's state is
+`display::Pending`; the app turns it into jobs, `TIMER_DISPLAY_REVERT` and the popup (`app/display.rs`).
 
 ## 8. Idle cost and every event used
 
@@ -390,12 +406,12 @@ workers end 5 s after their last job as usual.
 | Monitor unplugged mid-drag | `WM_DISPLAYCHANGE` closes an active popover (pinned: re-read, its row goes); the generation moves, the worker's next call fails, it destroys its handles and ends |
 | WMI connect or query fails | The panel row is `Unsupported`; logged once |
 | `SetDisplayConfig` error | `ERROR_BAD_CONFIGURATION`, `ERROR_GEN_FAILURE`, `ERROR_INVALID_PARAMETER`: the one-line message of §6.3; no confirmation. `ERROR_ACCESS_DENIED`: as a remote session |
-| Revert fails | Fallback flag; then a log line; Win+P remains |
+| Revert fails | Fallback flag; then a log line and "Windows could not restore the previous display mode (error N)" in the next popover, once; Win+P remains |
 | HDR not supported | No toggle on that monitor |
 | HDR write fails | Toggle returns to the re-read state; "Could not switch HDR" under that monitor once |
 | HDR limited by policy | Toggle disabled with the reason |
 | Remote desktop session (`SM_REMOTESESSION`, or `QueryDisplayConfig` → `ERROR_ACCESS_DENIED`) | The popover shows "Display controls are not available in a remote session" and "Display settings…" only; no worker starts; the wheel does nothing |
-| dbb quits with a revert pending | Revert first, then quit (normal exit only) |
+| dbb quits with a revert pending | Revert first, then quit (normal exit only: a logoff or a shutdown does not revert, the new mode stays) |
 
 ## 10. Extras: in or out
 
@@ -430,7 +446,7 @@ as every popover. All boxes come from a pure `Layout::new(widths, displays, mode
 
 | Key | Code default | Release default | Range | Settings window |
 |---|---|---|---|---|
-| `top_bar.display` | `true` | `true` (no entry needed in `defaults/settings.json`, it equals the code default) | bool | Top bar > Items, "Display": "The display icon left of the speaker: a click opens brightness, HDR and the display mode; the mouse wheel changes this monitor's brightness." |
+| `top_bar.display` | `true` | `true` (no entry needed in `defaults/settings.json`, it equals the code default) | bool | Top bar > Items, "Display": "The display icon left of the speaker: a click opens brightness, HDR and the display mode." |
 | `top_bar.item_background.display` | `false` | `false` | bool | Top bar > Backgrounds, "Display": "A plate behind the display icon." |
 
 - Default **on** follows `volume`, `network` and `battery` (all code-default on). An existing install therefore gets the
@@ -499,10 +515,10 @@ Every package runs `cargo check -p`, `cargo test -p`, `cargo clippy -p` for its 
 **WP6 — item and app wiring** (`dbb-shell/src/top_bar/compose/{mod,status}.rs`, `top_bar/bars/mod.rs` (split first:
 it is at 475), `top_bar/bars/paint.rs`, `top_bar/compose/plates.rs`, `msgs.rs` (486: move the new message and its
 helpers into a `msgs/display.rs`), `app/proc.rs`, a new `app/display.rs`, `display.rs` (item logic like `volume.rs`))
-- `Item::Display`, placement after volume, `Action::DisplayPopover`, the wheel → brightness of the bar's monitor,
+- `Item::Display`, placement after volume, `Action::DisplayPopover` (no wheel on the glyph, D6),
   `WM_APP_DISPLAY` → `on_display`, start and stop with the setting, `PendingRevert`, `TIMER_DISPLAY_REVERT`, revert on
   quit, reopen of the confirmation on dismissal and on `on_monitors`, `--pin-popover display`.
-- Pure tests: placement and drop order on a narrow bar (`compose/tests`), click table, wheel steps, the revert state
+- Pure tests: placement and drop order on a narrow bar (`compose/tests`), click table, the revert state
   machine (`PendingRevert`: keep, revert, timeout, quit, a second request while pending refused, setting off keeps the
   revert).
 
@@ -526,7 +542,7 @@ row status and §7.2 key row, `CREDITS.md` (the note below). No build.
 | Id | Check |
 |---|---|
 | B1 | Both monitors show a slider with the right name; dragging is smooth and the monitor ends at the last position; no OSD flicker or lock-up |
-| B2 | Wheel on each bar's glyph changes that bar's monitor only |
+| B2 | The wheel over a monitor's slider in the popover moves that monitor only, 5 % a notch; the wheel on the bar's glyph does nothing |
 | B3 | A monitor with DDC/CI off in its menu shows the "use the monitor's buttons" line |
 | B4 (laptop) | Slider moves the panel; Fn brightness keys move the open popover's slider |
 | H1 | HDR pill on DISPLAY1 switches HDR; the popover stays open |
@@ -561,9 +577,9 @@ dropped)**; D5 no "all" slider; **D6 no wheel on the glyph**; D7 Windows' Win+P 
 | D1 | `top_bar.display` default for existing and new installs | **On** in both (like volume, network, battery); alternative: off in code, on in release (the tray pattern) so upgrades do not show it |
 | D2 | Glyph | **Brightness sun, no state**; alternative: an HDR badge (one colour-info subscription per monitor for the item's life) |
 | D3 | Confirm every mode change, or only the single-screen modes | **Every change**, 15 s |
-| D4 | Refresh rate | **In, phase 2** (WP8) |
+| D4 | Refresh rate | **No** (owner, 2026-12-10: WP8 dropped) |
 | D5 | "All" slider | **No** |
-| D6 | Wheel on the glyph | **Yes, the bar's own monitor, 5 % a notch** |
+| D6 | Wheel on the glyph | **No** (owner, 2026-12-10): the glyph only opens the popover; the wheel works over a slider in the popover |
 | D7 | Row names | **Windows' Win+P names** (users know them) |
 
 ## Credits (for `CREDITS.md`)

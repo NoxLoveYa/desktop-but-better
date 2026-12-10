@@ -9,11 +9,18 @@ use dbb_win::backdrop::Rect;
 
 use super::switch::now_tick;
 use super::App;
+use crate::apps::hook::last_input_tick;
+use crate::apps::pending::input_after_click;
+use crate::apps::Delta;
+use crate::launcher::windows::SysEnv;
 use crate::launcher::AppRequest;
 use crate::monitors::MonitorDesc;
 use crate::msgs::{self, TIMER_LAUNCHER};
 use crate::popup;
 use crate::switcher::hook;
+
+/// The `wParam` of a `WM_APP_LAUNCHER_DATA` that says the environment changed (`WM_SETTINGCHANGE "Environment"`).
+pub(super) const LAUNCHER_ENV_CHANGED: usize = 1;
 
 /// The monitor that holds the screen point `(x, y)`: its rectangle.
 fn monitor_rect_at(monitors: &[MonitorDesc], x: i32, y: i32) -> Option<Rect> {
@@ -97,15 +104,34 @@ enum Reaction {
     WindowsStart,
     /// Open the panel again on its monitor, to show the refusal.
     Reopen,
+    /// Open the panel again with the failed `>line` in the field and the note under it (§3.2.4).
+    ReopenRun,
+    /// The run failed but the user went on: one `info` line and nothing on screen.
+    LogRun,
 }
 
-fn plan_request(request: &AppRequest, quitting: bool, enabled: bool) -> Reaction {
+/// Whether the user typed or moved the mouse after the tick `since` (the Enter that started a run).
+fn input_since(since: u32) -> bool {
+    last_input_tick().is_some_and(|last| input_after_click(last, since))
+}
+
+/// `input_after`: whether the user gave input after a tick (`input_since`; a test gives its own).
+fn plan_request(
+    request: &AppRequest,
+    quitting: bool,
+    enabled: bool,
+    input_after: fn(u32) -> bool,
+) -> Reaction {
     match request {
         _ if quitting => Reaction::Ignore,
         AppRequest::WindowsStart => Reaction::WindowsStart,
         // Turned off meanwhile: no panel opens for a refusal.
         AppRequest::PowerRefused(_) if enabled => Reaction::Reopen,
         AppRequest::PowerRefused(_) => Reaction::Ignore,
+        AppRequest::RunFailed { .. } if !enabled => Reaction::Ignore,
+        // The panel comes back only for a user who has not moved on: it would take the foreground from their work.
+        AppRequest::RunFailed { tick, .. } if input_after(*tick) => Reaction::LogRun,
+        AppRequest::RunFailed { .. } => Reaction::ReopenRun,
     }
 }
 
@@ -179,6 +205,10 @@ impl App {
             self.launcher_monitor = monitor;
             // The cursor is on the monitor the panel opens on, or the panel opens where it was asked to: nothing to tell.
             self.follow_sent = monitor;
+            // What the panel before this open left runs first (it would clear what is fed next), then the open
+            // windows are taken from the model: the panel's first paint has them.
+            self.launcher.sync_panel();
+            self.feed_launcher();
         }
         let (x, y) = point.unwrap_or((0, 0));
         let ctx = popup::Context {
@@ -204,10 +234,47 @@ impl App {
 
     /// `WM_APP_LAUNCHER_DATA`: a worker or the panel left something for the launcher. In this order: the mailbox is taken,
     /// the panel's work runs and an open panel is handed the data (`sync_panel`), then the requests for the app.
-    pub(super) fn on_launcher_data(&mut self) {
-        self.launcher.on_data();
+    pub(super) fn on_launcher_data(&mut self, wparam: usize) {
+        if wparam == LAUNCHER_ENV_CHANGED {
+            // PATH or `App Paths` may differ: the program names of `>` are read again at the next `>`.
+            self.launcher.environment_changed();
+        }
+        // The kill mode's listing and the run words come with this: the programs are named from the model again.
+        if self.launcher.on_data() && self.launcher.is_open() {
+            self.feed_launcher();
+        }
         self.hand_panel_data();
         self.arm_launcher_timer();
+    }
+
+    /// Gives the launcher the open windows and the owners of the running programs, from the window model with the
+    /// tracker caught up and the titles read now (as for Alt+Tab). Names come from the top bars' cache.
+    fn feed_launcher(&mut self) {
+        let entries = if self.launcher.feeds() {
+            self.switch_entries()
+        } else {
+            Vec::new()
+        };
+        let mut env = SysEnv {
+            names: self.top.names_mut(),
+        };
+        self.launcher.feed(&entries, &self.monitors, &mut env);
+    }
+
+    /// A window came, went or was renamed, or a name was resolved, while the panel may be open: it is handed the new
+    /// list. Nothing happens for a closed panel (its next open takes the list).
+    pub(super) fn refresh_launcher_data(&mut self) {
+        if self.launcher.is_open() && self.launcher.feeds() {
+            self.feed_launcher();
+            self.hand_panel_data();
+        }
+    }
+
+    /// The window model changed (`dock_message`).
+    pub(super) fn on_launcher_apps(&mut self, delta: Delta) {
+        if delta.dock || delta.front {
+            self.refresh_launcher_data();
+        }
     }
 
     /// The panel's work runs and an open panel is handed the launcher's data (`sync_panel`), then the requests for the
@@ -220,7 +287,8 @@ impl App {
     }
 
     fn launcher_request(&mut self, request: AppRequest) {
-        match plan_request(&request, self.quitting, self.settings.launcher.enabled) {
+        let enabled = self.settings.launcher.enabled;
+        match plan_request(&request, self.quitting, enabled, input_since) {
             Reaction::Ignore => {}
             // The footer's "Windows Start": the panel is closed already; Windows' Start opens on the panel's monitor.
             Reaction::WindowsStart => crate::top_bar::open_windows_start(self.panel_monitor()),
@@ -228,6 +296,18 @@ impl App {
             Reaction::Reopen => {
                 let monitor = self.panel_monitor();
                 self.show_launcher(monitor, None, false, None);
+            }
+            Reaction::ReopenRun => {
+                if let AppRequest::RunFailed { line, note, .. } = request {
+                    self.launcher.hold_run_failure(line, note);
+                    let monitor = self.panel_monitor();
+                    self.show_launcher(monitor, None, false, None);
+                    // A panel that was open already took nothing: it must not show the failure at a later open.
+                    self.launcher.take_run_failure();
+                }
+            }
+            Reaction::LogRun => {
+                log::info!("launcher: a run failed after the user went on: the panel stays closed");
             }
         }
     }
@@ -259,6 +339,8 @@ impl App {
         self.switch.set_launcher(enabled && win_key);
         crate::top_bar::set_launcher_start(enabled);
         if enabled && open {
+            // The windows and commands may have been switched: the list follows.
+            self.feed_launcher();
             self.hand_panel_data();
         }
         self.arm_launcher_timer();

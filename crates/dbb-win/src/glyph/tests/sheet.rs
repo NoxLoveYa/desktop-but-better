@@ -64,6 +64,30 @@ fn battery_row(sheet: &mut Canvas, w: usize, mut y: usize) -> usize {
     y
 }
 
+/// The status glyphs side by side at 20 px, as the bar lines them up: display, volume, network, battery.
+fn status_row(sheet: &mut Canvas, w: usize, mut y: usize) -> usize {
+    y += 6;
+    sheet.fill(0, y, w, 30, [62, 72, 92]);
+    let glyphs = [
+        Glyph::Brightness,
+        Glyph::Speaker3,
+        Glyph::Wifi3,
+        Glyph::Battery5,
+    ];
+    for (i, glyph) in glyphs.into_iter().enumerate() {
+        let icon = rasterize(glyph, 20).unwrap();
+        let x = 12 + i as i32 * 34;
+        sheet.blend(
+            &icon.rgba,
+            icon.size,
+            [x, y as i32 + 5],
+            [255, 255, 255],
+            1.0,
+        );
+    }
+    y + 30
+}
+
 /// The top bar's text and island glyphs; returns the `y` below them.
 fn top_bar_row(sheet: &mut Canvas, w: usize, mut y: usize) -> usize {
     // Top bar: app name (semibold), window title (regular, 70 %, cut at 190 px).
@@ -159,6 +183,7 @@ fn writes_the_glyph_sheet() {
     let mut sheet = Canvas::new(w, h, BG);
     let y = glyph_rows(&mut sheet);
     let y = battery_row(&mut sheet, w, y);
+    let y = status_row(&mut sheet, w, y);
     let y = super::peripherals::sheet_row(&mut sheet, w, y);
     let y = top_bar_row(&mut sheet, w, y);
     dock_row(&mut sheet, w, y);

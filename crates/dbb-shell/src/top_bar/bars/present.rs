@@ -113,6 +113,7 @@ fn compose_frame(
         clock: clock_text.to_string(),
         bell: settings.top_bar.notification_icon,
         volume: status.volume,
+        display: status.display,
         network: status.network,
         battery: status.battery.clone(),
         tray: status.tray.as_ref().map(|t| TrayRow {

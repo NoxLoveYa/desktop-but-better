@@ -177,3 +177,28 @@ fn esc_ends_the_arming() {
     assert_eq!(n.esc(false), EscResult::ClearQuery);
     assert_eq!(n.armed_row(&rows), None);
 }
+
+#[test]
+fn a_program_row_arms_first_and_the_second_enter_acts() {
+    let rows = vec![row(Section::Processes, Kind::Process, "proc:c:\\x.exe")];
+    let mut n = nav(&rows, 0, false);
+    assert_eq!(n.enter(&rows, 1_000), EnterResult::Armed);
+    assert_eq!(n.enter(&rows, 1_700), EnterResult::Act);
+}
+
+#[test]
+fn without_a_default_selection_a_query_selects_nothing_and_enter_does_nothing() {
+    let rows = vec![row(Section::Run, Kind::Command, "run:h:0"), app(1)];
+    let mut n = Nav::new(power_of);
+    n.set_default_selection(false);
+    n.reset(&rows, 0, false);
+    assert_eq!(n.focus(), Some(Focus::Field));
+    assert_eq!(n.enter_row(&rows), None);
+    assert_eq!(n.enter(&rows, 0), EnterResult::Nothing);
+    assert_eq!(n.focus(), Some(Focus::Field));
+    n.step(Move::Down, &rows, 0, 8);
+    assert_eq!(n.enter_row(&rows), Some(0), "an explicit move selects");
+    n.set_default_selection(true);
+    n.reset(&rows, 0, false);
+    assert_eq!(n.enter_row(&rows), Some(0));
+}

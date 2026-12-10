@@ -14,12 +14,42 @@ use crate::view::View;
 mod basics;
 mod files;
 mod guard;
+mod kill;
 mod late;
+mod latency;
 mod menus;
+mod notes;
 mod places;
 mod power;
+mod run_mode;
+mod typeahead;
+mod web_calc;
+mod windows;
 
 pub(super) const T0: u64 = 10_000;
+
+/// Window search and the commands on, file search off (no files request in the way).
+pub(super) fn cmd_facts() -> Facts {
+    Facts {
+        file_search: false,
+        windows: true,
+        commands: true,
+        ..facts()
+    }
+}
+
+pub(super) fn cmd_session() -> Session {
+    session_with(base_entries(), cmd_facts())
+}
+
+/// `Need` intents of an outcome.
+pub(super) fn needs(o: &Outcome) -> Vec<Intent> {
+    o.intents
+        .iter()
+        .filter(|i| matches!(i, Intent::Need(_)))
+        .cloned()
+        .collect()
+}
 
 pub(super) fn facts() -> Facts {
     Facts {
@@ -30,6 +60,7 @@ pub(super) fn facts() -> Facts {
         decimal: '.',
         now_day: 100,
         apps_loaded: true,
+        ..Facts::default()
     }
 }
 
@@ -163,6 +194,21 @@ pub(super) fn type_at(s: &mut Session, text: &str, now: u64) {
 
 pub(super) fn type_text(s: &mut Session, text: &str) {
     type_at(s, text, T0);
+}
+
+/// Types `text` and returns every intent the calls emitted.
+pub(super) fn type_intents(s: &mut Session, text: &str) -> Vec<Intent> {
+    let mut all = Vec::new();
+    for c in text.chars() {
+        all.extend(s.text(&c.to_string(), &decompose, T0).intents);
+    }
+    all
+}
+
+pub(super) fn backspaces(s: &mut Session, n: usize) {
+    for _ in 0..n {
+        press(s, VK_BACK);
+    }
 }
 
 pub(super) fn press(s: &mut Session, vk: u32) -> Outcome {

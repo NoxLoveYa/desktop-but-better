@@ -94,6 +94,7 @@ fn each_element_background_is_a_live_layout_change_and_no_look_change() {
         "app",
         "clock",
         "tray",
+        "display",
         "volume",
         "network",
         "battery",
@@ -290,6 +291,9 @@ fn motion_accent_and_bounce_keys_run_their_hooks() {
     for k in [
         "launcher.enabled",
         "launcher.win_key",
+        "launcher.windows",
+        "launcher.commands",
+        "launcher.web_engine",
         "launcher.pinned",
         "dock.pinned",
     ] {

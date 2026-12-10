@@ -23,6 +23,7 @@ pub(super) const VK_DOWN: u32 = 0x28;
 pub(super) const VK_DELETE: u32 = 0x2E;
 pub(super) const VK_A: u32 = 0x41;
 pub(super) const VK_C: u32 = 0x43;
+pub(super) const VK_W: u32 = 0x57;
 pub(super) const VK_X: u32 = 0x58;
 pub(super) const VK_APPS: u32 = 0x5D;
 pub(super) const VK_F10: u32 = 0x79;
@@ -46,6 +47,7 @@ impl Session {
         self.run(|s, _| {
             s.at(now_ms);
             s.ignore_enter = false;
+            s.transient = None;
             s.nav.disarm();
             s.close_menu();
             let before = s.field.text().to_owned();
@@ -74,6 +76,7 @@ impl Session {
             if is_modifier(vk) {
                 return;
             }
+            s.transient = None;
             if vk != VK_RETURN {
                 s.ignore_enter = false;
             }
@@ -101,7 +104,9 @@ impl Session {
             VK_DOWN => self.step(Move::Down),
             VK_PRIOR => self.step(Move::PageUp),
             VK_NEXT => self.step(Move::PageDown),
+            VK_TAB if !shift && self.tab_complete() => {}
             VK_TAB => self.step(Move::Tab { back: shift }),
+            VK_W if ctrl => self.close_selected_window(o),
             VK_LEFT if self.nav.arrows_move_selection() => self.step(Move::Left),
             VK_RIGHT if self.nav.arrows_move_selection() => self.step(Move::Right),
             VK_LEFT => self.edit(EditKey::Left {
@@ -199,6 +204,7 @@ impl Session {
         self.run(|s, o| {
             s.at(now_ms);
             s.ignore_enter = false;
+            s.transient = None;
             if s.view.menu.take().is_some() || !s.exists(f) {
                 return;
             }

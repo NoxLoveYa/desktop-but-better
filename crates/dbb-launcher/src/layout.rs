@@ -9,8 +9,12 @@
 //! line. Rows scroll by whole rows from `View::first_row`; the grid and the first section header belong to row 0 and
 //! scroll away with it. An open menu level replaces the list area.
 
+mod note;
+
 use crate::nav::{FOOTER, GRID_COLUMNS, GRID_MAX};
 use crate::view::{Focus, FooterItem, Hint, Row, Section, View};
+
+pub use note::NOTE_H;
 
 /// Glass width, design px.
 pub const GLASS_W: i32 = 680;
@@ -99,6 +103,7 @@ enum Block {
     Grid,
     Row(usize),
     Hint,
+    Note,
     MenuItem(usize),
 }
 
@@ -122,6 +127,7 @@ pub struct Geometry {
     rows: Vec<(usize, RectI)>,
     tiles: Vec<RectI>,
     hint: Option<RectI>,
+    note: Option<RectI>,
     menu: Vec<RectI>,
     footer: [RectI; 3],
 }
@@ -132,6 +138,7 @@ struct Input<'a> {
     tiles: usize,
     query_empty: bool,
     hint: Option<Hint>,
+    note: Option<note::Place>,
     first_row: usize,
     menu_items: Option<usize>,
 }
@@ -172,6 +179,7 @@ fn input(view: &View, first_row: usize) -> Input<'_> {
         tiles: view.tiles.len(),
         query_empty: view.query.is_empty(),
         hint: view.hint,
+        note: note::place_of(view.note.as_ref()),
         first_row,
         menu_items: view.menu.as_ref().map(|m| m.items.len()),
     }
@@ -269,6 +277,7 @@ fn place(inp: &Input, work: RectI, dpi: u32) -> Geometry {
         rows: Vec::new(),
         tiles: Vec::new(),
         hint: None,
+        note: None,
         menu: Vec::new(),
         footer: footer_rects(footer_row, dpi),
     };
@@ -336,6 +345,9 @@ fn items(inp: &Input, dpi: u32) -> Vec<Item> {
             owner: 0,
         });
     }
+    if inp.note == Some(note::Place::Above) {
+        out.push(note::item(note::Place::Above, inp.rows.len(), dpi));
+    }
     for (i, row) in inp.rows.iter().enumerate() {
         let starts = i == 0 || inp.rows[i - 1].section != row.section;
         if starts && has_header(row.section) {
@@ -363,6 +375,9 @@ fn items(inp: &Input, dpi: u32) -> Vec<Item> {
             owner: inp.rows.len(),
         });
     }
+    if inp.note == Some(note::Place::Below) {
+        out.push(note::item(note::Place::Below, inp.rows.len(), dpi));
+    }
     out
 }
 
@@ -387,6 +402,7 @@ impl Geometry {
                 Block::Header(section) => self.headers.push((section, rect)),
                 Block::Row(i) => self.rows.push((i, rect)),
                 Block::Hint => self.hint = Some(rect),
+                Block::Note => self.note = Some(rect),
                 Block::MenuItem(_) => self.menu.push(rect),
                 Block::Grid => self.place_tiles(inp.tiles.min(GRID_MAX), rect),
             }

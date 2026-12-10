@@ -331,7 +331,7 @@ impl App {
 
     /// The windows of every monitor to switch between, most recent first, with their titles read now. The order is the
     /// model's, caught up with the window in front first: the activation event of the last switch may not be taken yet.
-    fn switch_entries(&mut self) -> Vec<SwitchEntry> {
+    pub(super) fn switch_entries(&mut self) -> Vec<SwitchEntry> {
         let Some(tracker) = self.apps.as_mut() else {
             return Vec::new();
         };

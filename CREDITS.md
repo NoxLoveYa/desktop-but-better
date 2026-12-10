@@ -102,9 +102,30 @@ goes down, so the key's release opens no Windows Start menu.
 No code was read or copied; the technique comes from the documentation
 ([`A_MenuMaskKey`](https://www.autohotkey.com/docs/v2/Variables.htm#MenuMaskKey)).
 
+### Launcher extras: search open windows and commands
+
+Behaviour only, described in our own words in `docs/launcher-extras.md`; no code was read or copied.
+
+- **PowerToys Run** (Microsoft, MIT; [documentation](https://learn.microsoft.com/windows/powertoys/run)): one-character
+  "activation commands" at the start of the query that switch the launcher to one source, the warning that such
+  characters must not collide with paths and arithmetic, and hints of the available prefixes when the box is empty. Its
+  Window Walker searches open windows by title and by the owning process's name, and closes them.
+- **Flow Launcher** (MIT), Process Killer plugin: the word `kill` as the keyword for ending processes, offering one
+  action for every instance of the same program, and listing again after a kill.
+- **Windows' Run dialog (Win+R)**: the command-line semantics the `>` mode copies: environment variables, a quoted or
+  unquoted program path, URLs and `shell:` folders, Ctrl+Shift+Enter to run as administrator, a list of past commands.
+- **Task Manager**: the "Memory" figure (private working set) shown per program, and ending a program as a group.
+
 ### Documentation
 
-Microsoft Learn (Win32, WinRT and DirectX references) and the Win2D documentation, linked throughout `docs/`.
+Microsoft Learn (Win32, WinRT and DirectX references) and the Win2D documentation, linked throughout `docs/`. The
+launcher extras (`docs/launcher-extras.md` §11) also rest on the pages for InternalGetWindowText, SetWinEventHook and
+`EVENT_OBJECT_NAMECHANGE`, the Windows Integrity Mechanism Design (UIPI), DwmRegisterThumbnail, IVirtualDesktopManager,
+ShellExecuteExW and SHELLEXECUTEINFOW, Application Registration (App Paths), ExpandEnvironmentStringsW, Naming Files,
+Paths, and Namespaces, GetDriveTypeW, CreateToolhelp32Snapshot and Process32FirstW, ProcessIdToSessionId, OpenProcess and
+the process access rights, QueryFullProcessImageNameW, GetProcessTimes, IsProcessCritical, GetProcessMemoryInfo and
+PROCESS_MEMORY_COUNTERS_EX2, TerminateProcess, GetFileVersionInfoW, GetMessageExtraInfo and KEYBDINPUT, and
+CreateEnvironmentBlock.
 
 ### Look measurements (macOS Liquid Glass)
 

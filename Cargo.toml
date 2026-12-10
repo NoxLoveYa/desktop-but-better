@@ -115,6 +115,9 @@ windows = { version = "=0.62.2", features = [
     # the Bluetooth audio KS reconnect, D3DKMT for GPU load and temperature. Added up front for the wave 1 packages.
     "Win32_UI_TextServices", "Devices_Radios", "Devices_Bluetooth", "Devices_Bluetooth_GenericAttributeProfile",
     "Devices_Enumeration", "Win32_Media_KernelStreaming", "Wdk_Graphics_Direct3D",
+    # dbb-win display (docs/display-item.md): the CCD API and the Monitor Configuration API (DDC/CI), WMI brightness,
+    # Windows.Graphics.Display (AdvancedColorInfoChanged) and its per-monitor interop.
+    "Win32_Devices_Display", "Win32_System_Wmi", "Graphics_Display", "Win32_System_WinRT_Display",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

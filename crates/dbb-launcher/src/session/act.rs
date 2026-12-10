@@ -29,19 +29,28 @@ impl Session {
         if !ctrl && selected.is_some_and(|f| self.confirms_too_soon(f, now_ms)) {
             return;
         }
-        if !ctrl {
+        if ctrl {
+            self.nav.disarm();
+            self.ctrl_enter(shift, o);
+        } else if shift && self.target_row().is_some_and(|r| r.kind == Kind::Window) {
+            self.open_new_window(o);
+        } else {
             // `Nav::enter` finds the arming the second Enter needs: it is not ended before.
             self.activate(now_ms, o);
-        } else {
-            self.nav.disarm();
-            self.locate(shift, o);
         }
     }
 
-    /// Enter or a click on the selection. A power row that needs a second Enter is armed by the first one.
+    /// Enter or a click on the selection. A power row or a program that needs a second Enter is armed by the first
+    /// one (a program with windows is asked to close then); an elevated program only gets a note.
     pub(super) fn activate(&mut self, now_ms: u64, o: &mut Outcome) {
+        if self.refuse_elevated() {
+            return;
+        }
         match self.nav.enter(&self.rows, now_ms) {
-            EnterResult::Armed => self.armed_at = Some(now_ms),
+            EnterResult::Armed => {
+                self.armed_at = Some(now_ms);
+                self.armed_process(o);
+            }
             EnterResult::Nothing => {}
             EnterResult::Act => self.act_on_selection(o),
         }
@@ -97,6 +106,11 @@ impl Session {
                     launch: Target::Path(path.to_owned()),
                 });
             }
+            // These set `close` themselves: a window switches, a command and the web open, a program stays listed.
+            Kind::Window => return self.act_window(row, o),
+            Kind::Command => return self.act_command(row, false, o),
+            Kind::Process => return self.act_process(row, o),
+            Kind::Web => return self.act_web(o),
         }
         o.close = true;
     }
