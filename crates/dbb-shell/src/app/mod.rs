@@ -23,6 +23,7 @@ mod popovers;
 mod proc;
 mod run;
 mod shell;
+mod status;
 mod summon;
 mod switch;
 
@@ -70,6 +71,9 @@ const SPI_SETHIGHCONTRAST: usize = 0x43;
 const SPI_SETDESKWALLPAPER: usize = 0x14;
 /// `SPI_SETSTICKYKEYS`: Sticky Keys was switched on or off; the launcher's Win key gate reads it again.
 const SPI_SETSTICKYKEYS: usize = 0x3B;
+/// `SPI_SETTHREADLOCALINPUTSETTINGS`: "a different input method for each app window" was switched; the keyboard list's
+/// `per_window` mode is read again (`docs/status-items-extra.md` 4.2).
+const SPI_SETTHREADLOCALINPUTSETTINGS: usize = 0x104F;
 /// How long logoff waits for explorer to take our reservations back (3.4).
 const END_SESSION_WAIT_MS: u64 = 500;
 
@@ -123,6 +127,9 @@ pub enum DevPopover {
     Tray,
     Media,
     Display,
+    Keyboard,
+    Bluetooth,
+    Stats,
 }
 
 impl DevPopover {
@@ -137,6 +144,9 @@ impl DevPopover {
             "tray" => Some(Self::Tray),
             "media" => Some(Self::Media),
             "display" => Some(Self::Display),
+            "keyboard" => Some(Self::Keyboard),
+            "bluetooth" => Some(Self::Bluetooth),
+            "stats" => Some(Self::Stats),
             _ => None,
         }
     }
@@ -220,6 +230,8 @@ struct App {
     watching: bool,
     /// `quit` ran: the UI is ending, so a launcher message still in the queue opens nothing (`launch`).
     quitting: bool,
+    /// What the keyboard layout, Bluetooth and stats items know that is not in a setting (`status`).
+    status: status::StatusState,
 }
 
 /// The device of the monitor that holds the screen point (`x`, `y`) (an anchor's point), if any does.

@@ -1,0 +1,12 @@
+[package]
+name = "layout-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Spike S1: which signals fire when another process changes the keyboard layout, the TSF list and its cost, and how a pick reaches another app. Docs: docs/status-items-extra.md 4.2 to 4.5 and 8."
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+# `#[implement]` expands to paths in `windows_core`.
+windows-core = { workspace = true }

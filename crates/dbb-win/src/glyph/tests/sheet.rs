@@ -210,13 +210,14 @@ fn dock_row(sheet: &mut Canvas, w: usize, mut y: usize) {
 /// label (white with a shadow).
 #[test]
 fn writes_the_glyph_sheet() {
-    // 720 px held the audio rows; the status row adds 36 px below them, so the sheet is 756 px.
-    let (w, h) = (780usize, 756usize);
+    // 720 px held the audio rows; the status row adds 36 px and the peripherals row 42 px below them.
+    let (w, h) = (780usize, 798usize);
     let mut sheet = Canvas::new(w, h, BG);
     let y = glyph_rows(&mut sheet);
     let y = battery_row(&mut sheet, w, y);
     let y = audio_rows(&mut sheet, w, y);
     let y = status_row(&mut sheet, w, y);
+    let y = super::peripherals::sheet_row(&mut sheet, w, y);
     let y = top_bar_row(&mut sheet, w, y);
     dock_row(&mut sheet, w, y);
 

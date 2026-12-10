@@ -1,3 +1,5 @@
+use serde_json::json;
+
 use super::*;
 
 #[test]
@@ -297,4 +299,185 @@ fn dock_monitor_names_are_primary_follow_and_all() {
     let bad = parse(r#"{"dock": {"monitor": "both"}}"#).unwrap();
     assert_eq!(bad.settings.dock.monitor, DockMonitor::Primary);
     assert!(!bad.warnings.is_empty());
+}
+
+/// The keyboard, Bluetooth and stats keys (`docs/status-items-extra.md` 3.2): key, default, a value that differs.
+fn status_keys() -> Vec<(&'static str, Value, Value)> {
+    vec![
+        ("top_bar.keyboard", json!(true), json!(false)),
+        ("top_bar.keyboard_label", json!("code"), json!("name")),
+        ("top_bar.bluetooth", json!(true), json!(false)),
+        ("top_bar.stats", json!(false), json!(true)),
+        ("top_bar.stats_cpu", json!(true), json!(false)),
+        ("top_bar.stats_ram", json!(false), json!(true)),
+        ("top_bar.stats_gpu", json!(true), json!(false)),
+        ("top_bar.stats_gpu_temp", json!(true), json!(false)),
+        ("top_bar.stats_net", json!(false), json!(true)),
+        ("top_bar.stats_style", json!("text"), json!("graph")),
+        ("top_bar.stats_interval", json!(2), json!(4)),
+        (
+            "top_bar.item_background.keyboard",
+            json!(false),
+            json!(true),
+        ),
+        (
+            "top_bar.item_background.bluetooth",
+            json!(false),
+            json!(true),
+        ),
+        ("top_bar.item_background.stats", json!(false), json!(true)),
+    ]
+}
+
+/// A file holding only the dotted `key` (under `top_bar`) set to `value`.
+fn status_file(key: &str, value: &Value) -> String {
+    let leaf = key.rsplit('.').next().unwrap();
+    if key.contains("item_background") {
+        json!({"top_bar": {"item_background": {leaf: value}}})
+    } else {
+        json!({"top_bar": {leaf: value}})
+    }
+    .to_string()
+}
+
+fn at<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    key.split('.').try_fold(v, |v, part| v.get(part))
+}
+
+#[test]
+fn the_status_keys_have_their_defaults_in_the_code_and_in_a_file_that_lacks_them() {
+    let file = to_value(&Settings::default());
+    for (key, default, _) in status_keys() {
+        assert_eq!(at(&file, key), Some(&default), "{key}");
+    }
+    // An old settings file: the keyboard and Bluetooth items are on (they hide themselves with nothing to show), the
+    // stats are off, the label is the code and the interval is two seconds.
+    let old = parse(r#"{"top_bar": {"volume": false}}"#).unwrap();
+    assert!(old.warnings.is_empty(), "{:?}", old.warnings);
+    let t = old.settings.top_bar;
+    assert!(t.keyboard && t.bluetooth && !t.stats);
+    assert_eq!(t.keyboard_label, KeyboardLabel::Code);
+    assert!(t.stats_cpu && t.stats_gpu && t.stats_gpu_temp && !t.stats_ram && !t.stats_net);
+    assert_eq!((t.stats_style, t.stats_interval), (StatsStyle::Text, 2));
+    assert_eq!(
+        t.item_background,
+        ItemBackground::default(),
+        "no plate on the new items"
+    );
+}
+
+#[test]
+fn each_status_key_reads_round_trips_and_is_the_only_one_reported_changed() {
+    for (key, _, other) in status_keys() {
+        let p = parse(&status_file(key, &other)).unwrap();
+        assert!(p.warnings.is_empty(), "{key}: {:?}", p.warnings);
+        assert_eq!(at(&to_value(&p.settings), key), Some(&other), "{key}");
+        assert_eq!(
+            parse(&to_json(&p.settings)).unwrap().settings,
+            p.settings,
+            "{key}: round trip"
+        );
+        assert_eq!(
+            changed_keys(&Settings::default(), &p.settings),
+            [key],
+            "{key}"
+        );
+        let mut root = Obj::new();
+        apply_changes(&mut root, &Settings::default(), &p.settings, &[]);
+        let want: Value = serde_json::from_str(&status_file(key, &other)).unwrap();
+        assert_eq!(Value::Object(root), want, "{key}: written alone");
+    }
+}
+
+#[test]
+fn the_stats_interval_is_whole_seconds_clamped_to_one_to_five_with_a_warning() {
+    for (raw, want, warned) in [
+        ("1", 1, false),
+        ("2", 2, false),
+        ("5", 5, false),
+        ("1.6", 2, false),
+        ("0", 1, true),
+        ("-3", 1, true),
+        ("6", 5, true),
+        ("60", 5, true),
+    ] {
+        let p = parse(&format!(r#"{{"top_bar": {{"stats_interval": {raw}}}}}"#)).unwrap();
+        assert_eq!(p.settings.top_bar.stats_interval, want, "{raw}");
+        assert_eq!(!p.warnings.is_empty(), warned, "{raw}: {:?}", p.warnings);
+        if warned {
+            assert_eq!(p.warnings.len(), 1, "{raw}");
+            assert!(
+                p.warnings[0].starts_with("top_bar.stats_interval:"),
+                "{raw}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unknown_label_or_style_and_a_wrong_kind_take_the_default_with_a_warning() {
+    let bad = parse(
+        r#"{"top_bar": {"keyboard_label": "long", "stats_style": "bars", "keyboard": "yes",
+            "bluetooth": 1, "stats": null, "stats_cpu": "on", "stats_ram": 0, "stats_gpu": [],
+            "stats_gpu_temp": {}, "stats_net": "no", "stats_interval": "fast",
+            "item_background": {"keyboard": "on", "bluetooth": 1, "stats": "yes"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(bad.settings, Settings::default());
+    for (key, _, _) in status_keys() {
+        assert!(
+            bad.warnings
+                .iter()
+                .any(|w| w.starts_with(&format!("{key}:"))),
+            "no warning for {key}: {:?}",
+            bad.warnings
+        );
+    }
+    assert_eq!(bad.warnings.len(), status_keys().len());
+    // Names are exact and lower case.
+    let p = parse(r#"{"top_bar": {"keyboard_label": "Name"}}"#).unwrap();
+    assert_eq!(p.settings.top_bar.keyboard_label, KeyboardLabel::Code);
+    assert_eq!(p.warnings.len(), 1);
+}
+
+#[test]
+fn the_label_and_style_read_every_name() {
+    for (name, want) in [("code", KeyboardLabel::Code), ("name", KeyboardLabel::Name)] {
+        let p = parse(&format!(r#"{{"top_bar": {{"keyboard_label": "{name}"}}}}"#)).unwrap();
+        assert_eq!(
+            (p.settings.top_bar.keyboard_label, p.warnings.len()),
+            (want, 0)
+        );
+    }
+    for (name, want) in [("text", StatsStyle::Text), ("graph", StatsStyle::Graph)] {
+        let p = parse(&format!(r#"{{"top_bar": {{"stats_style": "{name}"}}}}"#)).unwrap();
+        assert_eq!(
+            (p.settings.top_bar.stats_style, p.warnings.len()),
+            (want, 0)
+        );
+    }
+}
+
+#[test]
+fn the_item_plate_check_sees_the_three_new_items() {
+    for (i, plate) in [
+        ItemBackground {
+            keyboard: true,
+            ..ItemBackground::default()
+        },
+        ItemBackground {
+            bluetooth: true,
+            ..ItemBackground::default()
+        },
+        ItemBackground {
+            stats: true,
+            ..ItemBackground::default()
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(plate.any(), "plate {i}");
+    }
+    assert!(!ItemBackground::default().any());
 }

@@ -133,6 +133,9 @@ fn the_app_messages_are_distinct() {
         WM_APP_STICKY_KEYS,
         WM_APP_DISPLAY,
         WM_APP_MIC,
+        WM_APP_KEYBOARD,
+        WM_APP_BLUETOOTH,
+        WM_APP_STATS,
     ];
     for (i, a) in all.iter().enumerate() {
         assert!(all[i + 1..].iter().all(|b| a != b));

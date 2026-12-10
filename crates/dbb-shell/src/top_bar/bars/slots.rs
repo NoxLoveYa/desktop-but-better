@@ -9,6 +9,10 @@ pub(super) const TEXT_CLOCK: usize = 2;
 pub(super) const TEXT_BATTERY: usize = 3;
 pub(super) const TEXT_MEDIA_TITLE: usize = 4;
 pub(super) const TEXT_MEDIA_ARTIST: usize = 5;
+/// The keyboard item's text, then the stats item's labels and values (`MAX_STATS_TEXTS` of them, in order).
+pub(super) const TEXT_KEYBOARD: usize = 6;
+pub(super) const TEXT_STATS: usize = 7;
+pub(super) const MAX_STATS_TEXTS: usize = 10;
 /// Quad slots 0 to 7 are the plates, in [`ITEMS`] order.
 pub(super) const QUAD_LOGO: usize = 8;
 pub(super) const QUAD_BELL: usize = 9;
@@ -53,11 +57,23 @@ pub(super) const QUAD_MEDIA_DIVIDER: usize = 42;
 pub(super) const QUAD_DISPLAY_PLATE: usize = 43;
 pub(super) const QUAD_DISPLAY: usize = 44;
 pub(super) const QUAD_DISPLAY_SHADOW: usize = 45;
+/// The keyboard item's hover plate (its text is in a text slot), the Bluetooth item's plate, glyph and shadow, and the stats
+/// item's plate. Not among the first eight: [`ITEMS`] is full.
+pub(super) const QUAD_KEYBOARD_PLATE: usize = 46;
+pub(super) const QUAD_BLUETOOTH_PLATE: usize = 47;
+pub(super) const QUAD_BLUETOOTH: usize = 48;
+pub(super) const QUAD_BLUETOOTH_SHADOW: usize = 49;
+pub(super) const QUAD_STATS_PLATE: usize = 50;
+/// The stats item's graph segments: graph `n` has bar `i` in quad `QUAD_SPARK + n * SPARK_BARS + i`.
+pub(super) const QUAD_SPARK: usize = 51;
+/// The most graph segments (CPU, memory and GPU; the temperature and the network stay text).
+pub(super) const MAX_SPARKS: usize = 3;
 /// The microphone item: its hover plate, its glyph with the shadow quad, and the in-use dot (a filled circle, no image).
-pub(super) const QUAD_MIC_PLATE: usize = 46;
-pub(super) const QUAD_MIC: usize = 47;
-pub(super) const QUAD_MIC_SHADOW: usize = 48;
-pub(super) const QUAD_MIC_DOT: usize = 49;
+/// After the stats item's graph segments (quads 51 to 80).
+pub(super) const QUAD_MIC_PLATE: usize = 81;
+pub(super) const QUAD_MIC: usize = 82;
+pub(super) const QUAD_MIC_SHADOW: usize = 83;
+pub(super) const QUAD_MIC_DOT: usize = 84;
 /// The tray icons drawn in the bar: icon `n` has the hover plate `QUAD_TRAY_PLATE + n` and the picture `QUAD_TRAY_ICON + n`
 /// (image `IMAGE_TRAY_ICON + n`), `n < MAX_INLINE`.
 pub(super) const QUAD_TRAY_PLATE: usize = 100;
@@ -78,8 +94,10 @@ pub(super) const IMAGE_MEDIA_PLAY: usize = 11;
 pub(super) const IMAGE_MEDIA_NEXT: usize = 12;
 /// The display item's glyph.
 pub(super) const IMAGE_DISPLAY: usize = 13;
+/// The Bluetooth item's glyph.
+pub(super) const IMAGE_BLUETOOTH: usize = 14;
 /// The microphone item's glyph (the plain and the muted one share the slot).
-pub(super) const IMAGE_MIC: usize = 14;
+pub(super) const IMAGE_MIC: usize = 15;
 pub(super) const IMAGE_TRAY_ICON: usize = 100;
 /// Plates under text and glyphs (content sits at 100 and up).
 pub(super) const Z_PLATE: i32 = 100;

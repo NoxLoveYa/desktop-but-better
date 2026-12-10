@@ -10,6 +10,7 @@
 //! * [`audio`]: Core Audio for the top bar's volume item (volume, mute, output devices; event driven, no polling).
 //! * [`media`]: the top bar's media item (the system's media sessions: what plays, cover, controls; event driven).
 //! * [`network`]: the top bar's network item (connectivity, wired or Wi-Fi, signal, visible Wi-Fi networks; event driven).
+//! * [`bluetooth`]: the top bar's Bluetooth item (radio, paired devices, battery, audio connect; event driven).
 //! * [`power`]: the top bar's battery item (battery level, charging, time left, energy saver, effective power mode).
 //! * [`display`]: the top bar's display item (display mode, HDR, brightness over DDC/CI and WMI; event driven, nothing
 //!   runs while the popover is closed).
@@ -54,6 +55,8 @@ pub mod apartment;
 pub mod apps_folder;
 pub mod audio;
 pub mod backdrop;
+/// The Bluetooth radio, paired devices, battery and audio connect for the top bar's Bluetooth item.
+pub mod bluetooth;
 /// Clipboard text for the Start launcher.
 pub mod clipboard;
 pub mod clock;
@@ -72,6 +75,8 @@ pub mod gpu_watch;
 pub mod hit_test;
 pub mod hotkey;
 pub mod input;
+/// The keyboard layout for the top bar's keyboard item: current layout, the user's input methods, switching.
+pub mod keyboard;
 pub mod media;
 pub mod monitor;
 pub mod network;
@@ -92,6 +97,8 @@ pub mod search_index;
 pub mod session;
 /// The Settings page files for the Start launcher.
 pub mod settings_pages;
+/// CPU, memory, GPU load, GPU temperature and network rate for the top bar's stats item.
+pub mod stats;
 pub mod surface;
 pub mod text;
 pub mod thumbnail;

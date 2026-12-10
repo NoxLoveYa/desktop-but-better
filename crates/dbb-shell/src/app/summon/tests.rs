@@ -132,6 +132,30 @@ fn the_summoned_monitor_is_the_one_whose_state_is_summoned() {
 }
 
 #[test]
+fn a_bar_the_launcher_summoned_over_a_game_counts_as_visible_for_the_stats() {
+    let mut game = FullscreenState::default();
+    game.observe(true);
+    let states = HashMap::from([("A".to_string(), game), ("B".to_string(), summoned(B))]);
+    let hidden = hidden_devices(&states);
+    assert_eq!(hidden, ["A"], "only the bars behind the game are down");
+    let placed = |device: &str| vec![device.to_string()];
+    assert!(!crate::stats::visible_bar(&placed("A"), &hidden));
+    assert!(
+        crate::stats::visible_bar(&placed("B"), &hidden),
+        "the summoned bar shows live values"
+    );
+    // The summon ends with the game still in front: the bars go down again.
+    let mut ended = summoned(B);
+    ended.observe_panel(Facts::default().input(fullscreen::Reach::Game, B, false));
+    assert!(ended.hidden() && !ended.summoned());
+    let states = HashMap::from([("B".to_string(), ended)]);
+    assert!(!crate::stats::visible_bar(
+        &placed("B"),
+        &hidden_devices(&states)
+    ));
+}
+
+#[test]
 fn the_panel_is_told_where_the_cursor_is_only_when_the_monitor_changes() {
     let mut sent = Some(A);
     assert!(!follow_due(&mut sent, A), "it opened on A");

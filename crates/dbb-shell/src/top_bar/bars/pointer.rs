@@ -420,7 +420,10 @@ impl TopBars {
             | Action::DisplayPopover
             | Action::MicPopover
             | Action::NetworkPopover
+            | Action::BluetoothPopover
             | Action::BatteryPopover
+            | Action::KeyboardPopover
+            | Action::StatsPopover
             | Action::TrayPopover => {
                 let Some(st) = self.states.get(device) else {
                     return;
@@ -450,7 +453,10 @@ impl TopBars {
                     (Action::DisplayPopover, _) => menus::open_display(anchor),
                     (Action::MicPopover, _) => menus::open_microphone(anchor),
                     (Action::NetworkPopover, _) => menus::open_network(anchor),
+                    (Action::BluetoothPopover, _) => menus::open_bluetooth(anchor),
                     (Action::BatteryPopover, _) => menus::open_battery(anchor),
+                    (Action::KeyboardPopover, _) => menus::open_keyboard(anchor),
+                    (Action::StatsPopover, _) => menus::open_stats(anchor),
                     (Action::TrayPopover, _) => menus::open_tray(anchor),
                     (Action::MediaPopover, _) => menus::open_media(anchor),
                     (_, Some(f)) => menus::open_app_menu(

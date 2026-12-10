@@ -25,6 +25,17 @@ fn summoned_monitor<'a>(
         .find(|m| states.get(&m.device).is_some_and(FullscreenState::summoned))
 }
 
+/// The devices whose bars are out of topmost behind a fullscreen app. A monitor whose bars the launcher or the cursor
+/// holds up over the game is not one of them (`FullscreenState::hidden` is `false` while summoned): its bars are on
+/// screen, so the stats gate counts them as visible.
+pub(super) fn hidden_devices(states: &HashMap<String, FullscreenState>) -> Vec<String> {
+    states
+        .iter()
+        .filter(|(_, s)| s.hidden())
+        .map(|(device, _)| device.clone())
+        .collect()
+}
+
 /// The panel and the mouse as one judging reads them. `closed`: how the panel closed since the last judging (`Some(keep)`).
 /// `hook_active`, `hook_failed`: the mouse hook runs, or could not be installed. `press`: the last button press since the
 /// last judging. `ours_at`: a window of ours is at a screen point. A close keeps the bars only when the hook is there to
