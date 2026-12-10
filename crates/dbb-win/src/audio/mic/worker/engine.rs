@@ -18,7 +18,7 @@ use windows::{
 };
 
 use super::sessions::{device_by_id, Sessions};
-use crate::audio::device::{describe, device_id, DeviceFlow};
+use crate::audio::device::{belongs, describe, device_id, flow_of, DeviceFlow};
 use crate::audio::mic::events::{DeviceEvents, LevelEvents};
 use crate::audio::mic::users::{mute_targets, muted_of, toggle_of, users_of};
 use crate::audio::mic::{Job, MicState, EVENT_CONTEXT};
@@ -118,6 +118,12 @@ impl Core {
             .and_then(|d| device_id(&d))
     }
 
+    /// The endpoint `id` of a device notification is a capture one (or one this worker listed and that is gone now).
+    pub(super) fn is_capture(&self, id: &str) -> bool {
+        let known = self.devices.iter().any(|d| d.id == id);
+        belongs(flow_of(&self.enumerator, id), known, DeviceFlow::Capture)
+    }
+
     /// The active capture endpoints with their descriptions.
     fn endpoints(&self) -> Vec<(IMMDevice, Device)> {
         // SAFETY: plain COM calls.
@@ -140,10 +146,9 @@ impl Core {
         }
     }
 
-    /// Scans again. `devices`: follow the capture endpoints and the defaults first. Every session's events are put on
-    /// again either way (a session came, went, or the endpoints changed).
+    /// Scans again. `devices`: follow the capture endpoints and the defaults first. The sessions are compared with the
+    /// ones watched either way (a session came, went, or the endpoints changed): only the difference is touched.
     pub(super) fn rescan(&mut self, devices: bool) {
-        self.sessions.unwatch();
         if devices {
             let found = self.endpoints();
             let ids: Vec<_> = found
@@ -154,7 +159,7 @@ impl Core {
             self.devices = found.into_iter().map(|(_, c)| c).collect();
             self.bind_targets();
         }
-        self.sessions.watch();
+        self.sessions.sync();
     }
 
     fn open_target(&self, id: &str) -> Option<Target> {

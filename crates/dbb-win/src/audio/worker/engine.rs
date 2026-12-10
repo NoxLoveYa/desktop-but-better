@@ -16,7 +16,7 @@ use windows::{
     },
 };
 
-use crate::audio::device::{describe, device_id, DeviceFlow};
+use crate::audio::device::{belongs, describe, device_id, flow_of, DeviceFlow};
 use crate::audio::policy::PolicyConfig;
 use crate::audio::roles::roles_to_set;
 use crate::audio::service::is_service_error;
@@ -92,6 +92,12 @@ impl Core {
 
     fn note(&mut self, e: &windows::core::Error) {
         self.service_error |= is_service_error(e.code().0);
+    }
+
+    /// The endpoint `id` of a device notification is an output one (or one this worker listed and that is gone now).
+    pub(super) fn is_render(&self, id: &str) -> bool {
+        let known = self.devices.iter().any(|d| d.id == id);
+        belongs(flow_of(&self.enumerator, id), known, DeviceFlow::Render)
     }
 
     fn default_id(&self, role: ERole) -> Option<String> {

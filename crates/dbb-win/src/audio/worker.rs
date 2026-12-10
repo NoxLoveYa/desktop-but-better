@@ -134,6 +134,9 @@ impl Run<'_> {
             Job::SetVolume(_) | Job::SetMuted(_) if self.core.is_none() => self.link.applied(1),
             _ if self.core.is_none() => {}
             Job::Refresh { devices } => read.devices = devices,
+            Job::DeviceEvent(id) => {
+                read.devices = self.core.as_ref().is_some_and(|c| c.is_render(&id));
+            }
             Job::Level { volume, muted } => read.level = Some((volume.clamp(0.0, 1.0), muted)),
             Job::SetVolume(v) => {
                 let (v, n) = coalesce(&self.link.queue, v, &mut self.queued);

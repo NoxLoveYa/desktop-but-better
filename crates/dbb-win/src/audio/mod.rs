@@ -123,6 +123,9 @@ enum Job {
     Refresh {
         devices: bool,
     },
+    /// An endpoint (of either flow) was added, removed or changed state: read the device list again when it is an
+    /// output one.
+    DeviceEvent(String),
     /// The system reported this volume and mute for the default device (a change by hardware keys or another program).
     Level {
         volume: f32,
@@ -311,7 +314,9 @@ pub fn set_switch_enabled(enabled: bool) {
 
 // --- the worker ---------------------------------------------------------------------------------------------------
 
-/// The device events: every one asks the worker for a new read.
+/// The device events: each asks the worker for a new read. An id carries no flow, so a capture device event also comes
+/// here: it is sent on as [`Job::DeviceEvent`] and the worker (not this callback: no COM call from inside one) looks the
+/// endpoint up and ignores the other flow's.
 #[implement(IMMNotificationClient)]
 struct DeviceEvents {
     jobs: Sender<Job>,
@@ -322,17 +327,29 @@ impl DeviceEvents {
         let _ = self.jobs.send(Job::Refresh { devices: true });
         Ok(())
     }
+
+    /// An endpoint was added, removed or changed state. An id that cannot be read is taken as ours.
+    fn device(&self, id: &PCWSTR) -> Result<()> {
+        // SAFETY: Core Audio passes a NUL-terminated string.
+        match unsafe { id.to_string().ok() } {
+            Some(id) => {
+                let _ = self.jobs.send(Job::DeviceEvent(id));
+                Ok(())
+            }
+            None => self.changed(),
+        }
+    }
 }
 
 impl IMMNotificationClient_Impl for DeviceEvents_Impl {
-    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        self.changed()
+    fn OnDeviceStateChanged(&self, id: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        self.device(id)
     }
-    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
-        self.changed()
+    fn OnDeviceAdded(&self, id: &PCWSTR) -> Result<()> {
+        self.device(id)
     }
-    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
-        self.changed()
+    fn OnDeviceRemoved(&self, id: &PCWSTR) -> Result<()> {
+        self.device(id)
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, id: &PCWSTR) -> Result<()> {
         // The bars follow the console role; the same change comes again for the multimedia and communications roles.

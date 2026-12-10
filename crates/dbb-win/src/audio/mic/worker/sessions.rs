@@ -1,7 +1,6 @@
 //! The capture sessions of the microphone worker: a session manager on every active capture endpoint with our
 //! notification, and our events on each session that is not the system sounds one (`docs/audio-items.md` 5.2).
 
-use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 
 use windows::{
@@ -13,14 +12,15 @@ use windows::{
             IAudioSessionControl2, IAudioSessionEvents, IAudioSessionManager2,
             IAudioSessionNotification, IMMDevice, IMMDeviceEnumerator,
         },
-        System::Com::CLSCTX_ALL,
+        System::Com::{CoTaskMemFree, CLSCTX_ALL},
     },
 };
 
+use super::plan::{plan, Plan, ProcessCache};
 use crate::audio::app::Process;
 use crate::audio::mic::events::{Created, SessionEvents};
 use crate::audio::mic::{Activity, Job, Session};
-use crate::audio::process::process_of;
+use crate::audio::process::{created_of, process_of};
 
 /// The session manager of a capture endpoint, with our notification registered on it.
 struct Capture {
@@ -38,6 +38,8 @@ impl Capture {
 
 /// A session of an app with our events on it.
 struct Watched {
+    /// The session's instance identifier: the same session has the same one in every listing.
+    key: String,
     control: IAudioSessionControl,
     events: IAudioSessionEvents,
     device_id: String,
@@ -48,6 +50,7 @@ pub(super) struct Sessions {
     jobs: Sender<Job>,
     captures: Vec<Capture>,
     watched: Vec<Watched>,
+    processes: ProcessCache,
 }
 
 impl Sessions {
@@ -56,16 +59,18 @@ impl Sessions {
             jobs,
             captures: Vec::new(),
             watched: Vec::new(),
+            processes: ProcessCache::default(),
         }
     }
 
-    /// Follows the active capture endpoints (`ids` and their devices): a manager for each new one, none for a gone one.
-    /// Call [`Sessions::unwatch`] before it.
+    /// Follows the active capture endpoints (`ids` and their devices): a manager for each new one, none for a gone one
+    /// (the sessions watched on it are let go with it).
     pub(super) fn follow(&mut self, endpoints: &[(IMMDevice, String)]) {
         let (keep, gone): (Vec<Capture>, Vec<Capture>) = std::mem::take(&mut self.captures)
             .into_iter()
             .partition(|c| endpoints.iter().any(|(_, id)| *id == c.id));
         for c in gone {
+            self.unwatch_where(|w| w.device_id == c.id);
             c.release();
         }
         self.captures = keep;
@@ -98,18 +103,28 @@ impl Sessions {
         }
     }
 
-    pub(super) fn unwatch(&mut self) {
-        for w in self.watched.drain(..) {
-            // SAFETY: unregisters the events registered by `watch`.
+    /// Takes our events off every session whose watch `gone` names.
+    fn unwatch_where(&mut self, mut gone: impl FnMut(&Watched) -> bool) {
+        self.watched.retain(|w| {
+            if !gone(w) {
+                return true;
+            }
+            // SAFETY: unregisters the events registered by `sync`.
             let _ = unsafe { w.control.UnregisterAudioSessionNotification(&w.events) };
-        }
+            false
+        });
     }
 
-    /// Watches the sessions of every capture endpoint (the system sounds session and expired ones excepted). Call
-    /// [`Sessions::unwatch`] before it.
-    pub(super) fn watch(&mut self) {
-        let mut processes: HashMap<u32, Process> = HashMap::new();
-        let mut found = Vec::new();
+    /// Takes our events off every session.
+    pub(super) fn unwatch(&mut self) {
+        self.unwatch_where(|_| true);
+    }
+
+    /// Brings the watched sessions in line with the sessions of every capture endpoint (the system sounds session and
+    /// expired ones excepted). A session that came is watched, one that went is let go, and the others are not touched:
+    /// no events are put on again and no process is looked up again ([`plan`]).
+    pub(super) fn sync(&mut self) {
+        let mut listed = Vec::new();
         for capture in &self.captures {
             // SAFETY: plain COM calls on the manager's interfaces.
             let Ok(list) = (unsafe { capture.manager.GetSessionEnumerator() }) else {
@@ -120,31 +135,43 @@ impl Sessions {
                 let Ok(control) = (unsafe { list.GetSession(i) }) else {
                     continue;
                 };
-                let Some(pid) = app_pid(&control) else {
-                    continue;
-                };
-                let process = processes
-                    .entry(pid)
-                    .or_insert_with(|| process_of(pid))
-                    .clone();
-                found.push((control, capture.id.clone(), process));
+                if let Some((key, pid)) = app_session(&control, &capture.id) {
+                    listed.push((key, control, capture.id.clone(), pid));
+                }
             }
         }
-        for (control, device_id, process) in found {
-            let events: IAudioSessionEvents = SessionEvents {
-                jobs: self.jobs.clone(),
-            }
-            .into();
-            // SAFETY: the events stay registered until `unwatch`.
-            if unsafe { control.RegisterAudioSessionNotification(&events) }.is_ok() {
-                self.watched.push(Watched {
-                    control,
-                    events,
-                    device_id,
-                    process,
-                });
+        let have: Vec<&str> = self.watched.iter().map(|w| w.key.as_str()).collect();
+        let now: Vec<&str> = listed.iter().map(|l| l.0.as_str()).collect();
+        let Plan { drop, add } = plan(&have, &now);
+        let mut index = 0;
+        self.unwatch_where(|_| {
+            index += 1;
+            drop.binary_search(&(index - 1)).is_ok()
+        });
+        for (i, (key, control, device_id, pid)) in listed.into_iter().enumerate() {
+            if add.binary_search(&i).is_ok() {
+                self.watch(key, control, device_id, pid);
             }
         }
+    }
+
+    fn watch(&mut self, key: String, control: IAudioSessionControl, device_id: String, pid: u32) {
+        let events: IAudioSessionEvents = SessionEvents {
+            jobs: self.jobs.clone(),
+        }
+        .into();
+        // SAFETY: the events stay registered until `unwatch_where`.
+        if unsafe { control.RegisterAudioSessionNotification(&events) }.is_err() {
+            return;
+        }
+        let process = self.processes.get(pid, created_of(pid), process_of);
+        self.watched.push(Watched {
+            key,
+            control,
+            events,
+            device_id,
+            process,
+        });
     }
 
     /// The watched sessions with their state now; a session that cannot answer is left out. `failed`: the error of a
@@ -188,17 +215,31 @@ impl Sessions {
     }
 }
 
-/// The process id of a session that belongs to an app: not the system sounds session, not expired.
-fn app_pid(control: &IAudioSessionControl) -> Option<u32> {
+/// The instance identifier and the process id of a session that belongs to an app: not the system sounds session, not
+/// expired. A session whose identifier cannot be read is named after its device and process.
+fn app_session(control: &IAudioSessionControl, device_id: &str) -> Option<(String, u32)> {
     let control2 = control.cast::<IAudioSessionControl2>().ok()?;
     // SAFETY: plain COM calls. `S_OK` is "this is the system sounds session".
-    unsafe {
+    let pid = unsafe {
         if control2.IsSystemSoundsSession() == S_OK
             || control.GetState().ok()? == AudioSessionStateExpired
         {
             return None;
         }
-        control2.GetProcessId().ok().filter(|pid| *pid != 0)
+        control2.GetProcessId().ok().filter(|pid| *pid != 0)?
+    };
+    let key = instance_id(&control2).unwrap_or_else(|| format!("{device_id}#pid{pid}"));
+    Some((key, pid))
+}
+
+/// `GetSessionInstanceIdentifier`: a string only this session has, the same in every listing.
+fn instance_id(control: &IAudioSessionControl2) -> Option<String> {
+    // SAFETY: the string is allocated by Core Audio for the caller, read once and freed once.
+    unsafe {
+        let id = control.GetSessionInstanceIdentifier().ok()?;
+        let text = id.to_string().ok().filter(|s| !s.is_empty());
+        CoTaskMemFree(Some(id.0.cast()));
+        text
     }
 }
 

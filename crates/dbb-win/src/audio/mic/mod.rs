@@ -14,8 +14,8 @@
 //! A mute reaches the console capture default and, when it is another device, the communications default
 //! ([`users::mute_targets`]); [`MicState::muted`] is "every target is muted". [`toggle_muted`] mutes all unless all are
 //! muted. The level is the console default's, and an app's AGC moves it many times a second during a call: it is read and
-//! published **only while [`want_level`] is on** (the popover is open). With it off, an AGC callback costs a job on the
-//! worker and no message to the UI.
+//! published **only while [`want_level`] is on** (the popover is open). With it off, an AGC callback that leaves the mute
+//! as it was is dropped in the callback itself (`events::needs_read`): no job on the worker and no message to the UI.
 //!
 //! # No polling
 //!
@@ -97,6 +97,8 @@ enum Job {
     Rescan {
         devices: bool,
     },
+    /// An endpoint (of either flow) was added, removed or changed state: scan again when it is a capture one.
+    DeviceEvent(String),
     /// A session started or stopped, or a target's level or mute changed from outside: read again.
     Changed,
     SetMuted(bool),

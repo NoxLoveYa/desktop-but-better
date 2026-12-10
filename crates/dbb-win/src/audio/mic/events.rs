@@ -21,9 +21,10 @@ use windows::{
 
 use super::{Job, EVENT_CONTEXT, WANT_LEVEL};
 
-/// The list of devices changed (an id carries no flow, so a render device event also comes here: the worker takes it as
-/// a change of the capture devices too and does a full rescan: endpoints, defaults, targets and sessions), or a capture
-/// default moved.
+/// The list of devices changed, or a capture default moved. An id carries no flow, so a render device event also comes
+/// here: it is sent on as [`Job::DeviceEvent`] and the worker (not this callback: no COM call from inside one) looks the
+/// endpoint up and ignores the other flow's. A capture default or communications change is a full rescan: endpoints,
+/// defaults, targets and sessions.
 #[implement(IMMNotificationClient)]
 pub(super) struct DeviceEvents {
     pub(super) jobs: Sender<Job>,
@@ -34,17 +35,29 @@ impl DeviceEvents {
         let _ = self.jobs.send(Job::Rescan { devices: true });
         Ok(())
     }
+
+    /// An endpoint was added, removed or changed state. An id that cannot be read is taken as ours.
+    fn device(&self, id: &PCWSTR) -> Result<()> {
+        // SAFETY: Core Audio passes a NUL-terminated string.
+        match unsafe { id.to_string().ok() } {
+            Some(id) => {
+                let _ = self.jobs.send(Job::DeviceEvent(id));
+                Ok(())
+            }
+            None => self.changed(),
+        }
+    }
 }
 
 impl IMMNotificationClient_Impl for DeviceEvents_Impl {
-    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        self.changed()
+    fn OnDeviceStateChanged(&self, id: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        self.device(id)
     }
-    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
-        self.changed()
+    fn OnDeviceAdded(&self, id: &PCWSTR) -> Result<()> {
+        self.device(id)
     }
-    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
-        self.changed()
+    fn OnDeviceRemoved(&self, id: &PCWSTR) -> Result<()> {
+        self.device(id)
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, id: &PCWSTR) -> Result<()> {
         if flow != eCapture {
