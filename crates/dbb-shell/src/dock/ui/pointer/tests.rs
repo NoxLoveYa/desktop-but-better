@@ -1,5 +1,6 @@
 use super::*;
 use crate::apps::{launch::Target, AppId, AppInfo};
+use crate::dock::items::Special;
 
 fn item(target: Target, app: Option<AppInfo>) -> Item {
     Item {
@@ -7,7 +8,7 @@ fn item(target: Target, app: Option<AppInfo>) -> Item {
         target: Some(target),
         app,
         pinned: true,
-        start: false,
+        special: Special::None,
         name: "App".into(),
     }
 }

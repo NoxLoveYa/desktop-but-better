@@ -1,3 +1,5 @@
+mod special;
+
 use super::*;
 
 /// The original design numbers (padding 12); the shipped default padding is 18 since 2026-12-05.

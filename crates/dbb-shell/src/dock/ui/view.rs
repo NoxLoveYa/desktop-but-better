@@ -11,7 +11,7 @@ use crate::anim::{Anim, Animator, FrameLimit, Magnify};
 use crate::appbar::Placed;
 use crate::bar::window::BarWindow;
 use crate::bar::{scale, Piece, Rect};
-use crate::dock::items::{self, Slot};
+use crate::dock::items::{self, Item, Slot};
 use crate::dock::layout::{self, Frame, Pose};
 use crate::dock::render::{self, Drawing};
 use crate::dock::reorder::{self};
@@ -265,7 +265,7 @@ impl View {
                 self.slots
                     .first()
                     .and_then(Slot::item)
-                    .is_some_and(|it| it.start),
+                    .is_some_and(Item::is_start),
             );
             self.set_hover(bar.glass(), Some(i + start_tile));
         }
