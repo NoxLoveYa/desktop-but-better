@@ -7,6 +7,7 @@
 //! bars are laid out, [`Corners::raise_all`]), [`Corners::set_fullscreen`] when a monitor's fullscreen state changes,
 //! [`Corners::raise_covered`] on a foreground change, and [`Corners::on_message`] for `WM_APP_CORNER`.
 
+pub(crate) mod actions;
 mod geometry;
 mod machine;
 mod window;
