@@ -69,6 +69,8 @@ pub mod gpu_watch;
 pub mod hit_test;
 pub mod hotkey;
 pub mod input;
+/// The keyboard layout for the top bar's keyboard item: current layout, the user's input methods, switching.
+pub mod keyboard;
 pub mod media;
 pub mod monitor;
 pub mod network;
