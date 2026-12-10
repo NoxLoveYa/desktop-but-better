@@ -801,6 +801,8 @@ Acceptance:
 
 ### Decisions for the owner
 
+**Answered (owner, 2026-12-10):** every recommendation is taken (D1–D9; D5 DuckDuckGo).
+
 | # | Question | Recommendation |
 |---|---|---|
 | D1 | Windows against apps: separate "Windows" section with the top-hit rule, or app rows with window sub-rows? | **Separate section + top-hit rule** (§2.2) |
