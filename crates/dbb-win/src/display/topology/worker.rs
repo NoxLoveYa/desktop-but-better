@@ -3,9 +3,10 @@
 //!
 //! It follows `dbb_win::network`: a `Job` channel, a generation counter (`stop` never waits, so a hung mode-set call can
 //! neither block the UI nor publish late), the results behind a mutex ([`take`]) and a `notify` that only posts a
-//! message. It is MTA (the WMI jobs of WP3 will run on it) and ends on its own 5 s after its last job, unless it holds a
-//! saved configuration: that is kept for [`SAVED_KEPT`] (the app's revert timer is 15 s, and there is no "keep" job), so
-//! an idle worker cannot lose a pending revert. The next [`send`] starts it again.
+//! message. It is MTA and runs the laptop panel's jobs too (`Read`, `Write`, `Watch`: `super::panel`). It ends on its own
+//! 5 s after its last job, unless it holds a saved configuration (kept for [`SAVED_KEPT`]: the app's revert timer is
+//! 15 s, and there is no "keep" job, so an idle worker cannot lose a pending revert) or the panel's event query runs
+//! (`Job::Watch(true)` until `Job::Watch(false)`). The next [`send`] starts it again.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,11 +19,15 @@ use windows::Win32::{
     System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED},
 };
 
+use super::panel::Holder;
 use super::{apply, revert, validate_all, Modes, Saved, Win32Error};
 use crate::display::{hdr, Job, Notify, TargetId, Topology};
 
 /// How long an idle worker lives.
 const IDLE: Duration = Duration::from_secs(5);
+/// How long a worker that holds the panel's event query blocks for a job: the popover that wants the events is open, so
+/// the worker stays (the app's `Job::Watch(false)` ends the wait for it). Not a poll: it only bounds one block.
+const WATCHING: Duration = Duration::from_secs(3600);
 /// How long a saved configuration is kept: the app's revert deadline (15 s) and a margin.
 const SAVED_KEPT: Duration = Duration::from_secs(20);
 
@@ -52,11 +57,18 @@ pub(super) trait Ccd {
     fn apply(&mut self, mode: Topology) -> Result<Saved, Win32Error>;
     fn revert(&mut self, saved: &Saved) -> Result<(), Win32Error>;
     fn hdr_write(&mut self, target: TargetId, on: bool) -> Result<(), Win32Error>;
+    /// Runs `Read`, `Write` or `Watch` on the laptop panel. `true` while its event query runs.
+    fn panel(&mut self, job: Job) -> bool;
 }
 
-struct System;
+struct System {
+    panel: Holder,
+}
 
 impl Ccd for System {
+    fn panel(&mut self, job: Job) -> bool {
+        self.panel.run(job)
+    }
     fn validate_all(&mut self) -> Modes {
         validate_all()
     }
@@ -71,14 +83,16 @@ impl Ccd for System {
     }
 }
 
-/// The worker's state: the configuration `Job::Topology` saved, and when.
+/// The worker's state: the configuration `Job::Topology` saved, and when; whether the panel's event query runs.
 #[derive(Default)]
 pub(super) struct Core {
     saved: Option<(Saved, Instant)>,
+    watching: bool,
 }
 
 impl Core {
-    /// Runs one job. `None` for the jobs this worker does not handle (the WMI jobs, `Stop`).
+    /// Runs one job. The CCD jobs return their outcome; the panel jobs (`Read`, `Write`, `Watch`) publish through the
+    /// panel itself and return `None`, as does `Stop`.
     pub(super) fn handle(
         &mut self,
         job: Job,
@@ -111,14 +125,20 @@ impl Core {
                 on,
                 result: system.hdr_write(target, on),
             }),
-            Job::Read | Job::Write | Job::Watch(_) | Job::Stop => None,
+            Job::Read | Job::Write | Job::Watch(_) => {
+                self.watching = system.panel(job);
+                None
+            }
+            Job::Stop => None,
         }
     }
 
-    /// How long to block for the next job: until the saved configuration expires, else the idle time.
+    /// How long to block for the next job: until the saved configuration expires, else a long time while the panel's
+    /// event query runs, else the idle time.
     pub(super) fn wait(&self, now: Instant) -> Duration {
         match &self.saved {
             Some((_, at)) => (*at + SAVED_KEPT).saturating_duration_since(now),
+            None if self.watching => WATCHING,
             None => IDLE,
         }
     }
@@ -134,8 +154,14 @@ impl Core {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn holds_saved(&self) -> bool {
         self.saved.is_some()
+    }
+
+    /// The worker may not leave: a saved configuration waits for its revert, or the popover watches the panel.
+    pub(super) fn busy(&self) -> bool {
+        self.saved.is_some() || self.watching
     }
 }
 
@@ -238,7 +264,7 @@ fn next_job(generation: u64, queue: &Receiver<Job>, core: &mut Core) -> Option<J
             Err(RecvTimeoutError::Disconnected) => return None,
             Err(RecvTimeoutError::Timeout) => {
                 core.expire(Instant::now());
-                if core.holds_saved() {
+                if core.busy() {
                     continue;
                 }
                 let mut service = lock(&SERVICE);
@@ -254,21 +280,35 @@ fn next_job(generation: u64, queue: &Receiver<Job>, core: &mut Core) -> Option<J
     }
 }
 
+/// The `notify` of the panel: silent once the worker was stopped, as its outcomes are.
+fn publisher(generation: u64, notify: &Notify) -> Notify {
+    let notify = Arc::clone(notify);
+    Arc::new(move || {
+        if GENERATION.load(Ordering::Acquire) == generation {
+            notify();
+        }
+    })
+}
+
 fn worker(generation: u64, queue: Receiver<Job>, notify: Notify) {
     // SAFETY: balanced by the `CoUninitialize` below.
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mut core = Core::default();
-    let mut system = System;
+    let mut system = System {
+        panel: Holder::new(publisher(generation, &notify)),
+    };
     while let Some(job) = next_job(generation, &queue, &mut core) {
         if job == Job::Stop {
             break;
         }
-        match core.handle(job, &mut system, Instant::now()) {
-            Some(outcome) if !publish(generation, outcome, &notify) => break,
-            Some(_) => {}
-            None => log::debug!("display: the control worker does not handle {job:?}"),
+        if let Some(outcome) = core.handle(job, &mut system, Instant::now()) {
+            if !publish(generation, outcome, &notify) {
+                break;
+            }
         }
     }
+    // The panel (and its event query) goes before COM does.
+    drop(system);
     if com {
         // SAFETY: balances the successful `CoInitializeEx`.
         unsafe { CoUninitialize() };

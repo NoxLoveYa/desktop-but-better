@@ -359,7 +359,14 @@ listed first and the primary carries a dim "Main" after its name.
 
 Both kinds follow `dbb_win::network`: `start(notify)`, a `Job` channel, a generation counter (`stop` never waits; a hung
 I²C or mode-set call cannot block the UI or publish late), state behind a mutex, `notify` posts `WM_APP_DISPLAY`
-(new, `msgs.rs`), which the app answers with `on_display()` → `popup::content_changed` / `external_changed`.
+(built: `msgs/display.rs`), which the app answers with `on_display()` → `popup::content_changed` / `external_changed`.
+
+Built (WP6): the popover and the confirmation reach the app through `crate::display` (`display.rs`): `send(Job)`,
+`notify()`, `request_mode(mode)`, `pending()`, `revert_deadline()`, `take_outcomes()` (the `Validated` and `Hdr`
+outcomes; the app keeps `Applied` and `Reverted`), `take_mode_error()`, `item_on()`, `confirm_token()`, and the answers
+`msgs::post_confirm(Confirm::Keep | Revert | Dismissed(token))`. The panel's brightness: `topology::panel_shared()`
+(`offer`, `brightness`) and `Job::Read` / `Write` / `Watch(bool)` through `display::send`. The mode change's state is
+`display::Pending`; the app turns it into jobs, `TIMER_DISPLAY_REVERT` and the popup (`app/display.rs`).
 
 ## 8. Idle cost and every event used
 

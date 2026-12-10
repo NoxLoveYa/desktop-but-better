@@ -131,6 +131,7 @@ fn the_app_messages_are_distinct() {
         WM_APP_MEDIA,
         WM_APP_LAUNCHER_START,
         WM_APP_STICKY_KEYS,
+        WM_APP_DISPLAY,
     ];
     for (i, a) in all.iter().enumerate() {
         assert!(all[i + 1..].iter().all(|b| a != b));
