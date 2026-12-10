@@ -398,7 +398,14 @@ impl DockUi {
             }
             wm::TRIGGER_BUTTON => {
                 let (window, msg) = crate::glass_window::unpack_input(wparam);
-                self.on_trigger_button(bars, window, msg, lparam);
+                // The band is a window of ours that never activates and its press does not go through `App::on_input`:
+                // it closes a panel that holds no mouse capture (the launcher's) the same way.
+                crate::glass_window::around_press(
+                    msg,
+                    crate::popup::dismiss_unheld,
+                    crate::top_bar::set_press_through,
+                    || self.on_trigger_button(bars, window, msg, lparam),
+                );
                 Delta::default()
             }
             wm::AUTOHIDE => {

@@ -180,13 +180,18 @@ impl App {
         {
             Outcome::Nothing => {}
             Outcome::Fire(fired) => self.run_corner(&fired),
-            // The press on the corner pixel goes on to the bar that has input there; where none has, it is lost (D4).
+            // The press on the corner pixel goes on to the bar that has input there (its input window then closes a panel
+            // that holds no mouse capture, `on_input`); where none has, it is lost (D4), but it is still a click away from
+            // that panel: the corner window never activates, so nothing else would close it.
             Outcome::Press(press) => {
                 if !corners::hand_over(hwnd, &press) {
                     log::debug!(
                         "hot corner: no bar of ours at {:?}; the press is lost",
                         press.point
                     );
+                    if crate::glass_window::is_press(press.msg) {
+                        crate::popup::dismiss_unheld();
+                    }
                 }
             }
         }

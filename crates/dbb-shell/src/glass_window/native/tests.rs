@@ -32,3 +32,44 @@ fn the_buttons_messages_are_told_into_presses_and_releases() {
     assert!(is_release(WM_LBUTTONUP) && is_release(WM_RBUTTONUP) && is_release(WM_MBUTTONUP));
     assert!(!is_release(WM_LBUTTONDOWN) && !is_release(WM_MOUSEMOVE));
 }
+
+/// What `around_press` did for `msg`, in order: `dismiss`, `set(..)` and `route`; `closes` is what `dismiss` answers.
+fn around(msg: u32, closes: bool) -> Vec<String> {
+    use std::cell::RefCell;
+    let log = RefCell::new(Vec::new());
+    around_press(
+        msg,
+        || {
+            log.borrow_mut().push("dismiss".to_string());
+            closes
+        },
+        |on| log.borrow_mut().push(format!("set {on}")),
+        || log.borrow_mut().push("route".to_string()),
+    );
+    log.into_inner()
+}
+
+#[test]
+fn a_press_closes_the_panel_then_tells_it_then_routes() {
+    use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN;
+    assert_eq!(
+        around(WM_LBUTTONDOWN, true),
+        ["dismiss", "set true", "route"]
+    );
+    assert_eq!(
+        around(WM_RBUTTONDOWN, false),
+        ["dismiss", "set false", "route"],
+        "a press that closed nothing is no press through"
+    );
+}
+
+#[test]
+fn a_release_routes_then_clears_and_closes_nothing() {
+    assert_eq!(around(WM_LBUTTONUP, true), ["route", "set false"]);
+}
+
+#[test]
+fn any_other_message_only_routes() {
+    use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+    assert_eq!(around(WM_MOUSEMOVE, true), ["route"]);
+}

@@ -79,6 +79,17 @@ fn a_click_on_one_of_our_windows_is_not_a_click_away_and_any_other_is() {
 }
 
 #[test]
+fn a_press_away_closes_the_open_panel_and_nothing_else_does() {
+    let ours = |x: i32, _: i32| x < 100;
+    let closes =
+        |open, press| press_away_closes_panel(&facts(open, None, true, false, None, press, ours));
+    assert!(closes(true, Some((300, 10))), "on a topmost overlay");
+    assert!(!closes(true, Some((10, 10))), "on one of our windows");
+    assert!(!closes(true, None), "no press");
+    assert!(!closes(false, Some((300, 10))), "no panel to close");
+}
+
+#[test]
 fn the_hook_is_aimed_at_the_monitor_under_the_cursor() {
     let nearest = |_| panic!("the list holds the monitor");
     assert_eq!(aim(&monitors(), Some((100, 100)), nearest), Some(A));
