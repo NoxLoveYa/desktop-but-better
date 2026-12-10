@@ -88,10 +88,8 @@ can add the badge later (§15, D2).
 | Input | Does |
 |---|---|
 | Left click | Opens the display popover under the item (`Anchor::BelowCentred`), or closes it when open; pin id `"display"` |
-| Wheel | Brightness of **this bar's monitor** ±5 % a notch (`volume::Wheel` adds up precision deltas). Nothing when that monitor has no brightness control. In Duplicate mode the bar's monitor is several physical monitors: all of them move |
+| Wheel | Nothing (owner, 2026-12-10, D6: no wheel on the glyph) |
 | Right click | Nothing (as the other status items) |
-
-The wheel with the popover closed starts that monitor's brightness worker (§4.2); the screen itself is the feedback.
 
 ## 4. Brightness
 
@@ -554,6 +552,9 @@ row status and §7.2 key row, `CREDITS.md` (the note below). No build.
 - `windows` 0.62 may lack the newest structs and features [U]; local definitions are the fallback.
 
 ## 15. Owner decisions
+
+**Answered (owner, 2026-12-10):** D1 on for everyone; D2 plain sun; D3 every change, 15 s; **D4 no refresh rate (WP8
+dropped)**; D5 no "all" slider; **D6 no wheel on the glyph**; D7 Windows' Win+P names.
 
 | Id | Question | Recommended |
 |---|---|---|
