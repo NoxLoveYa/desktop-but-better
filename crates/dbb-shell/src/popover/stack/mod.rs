@@ -102,10 +102,8 @@ pub enum Contents {
     /// The first listing is on its way (and there was no earlier one): an empty grid, no text.
     #[default]
     Pending,
-    #[allow(dead_code)] // first caller: DK2
     Listed(Listing),
     /// The folder is missing or denied: "Folder not available", no footer.
-    #[allow(dead_code)] // first caller: DK2
     Unavailable,
 }
 
@@ -152,13 +150,11 @@ thread_local! {
 }
 
 /// Keeps what the popover opens with; the app's turn of the loop opens it (`popover::Request`). UI thread only.
-#[allow(dead_code)] // first caller: DK2
 pub fn submit(snapshot: Snapshot) {
     SNAPSHOT.with(|s| *s.borrow_mut() = Some(snapshot));
 }
 
 /// A new listing (or the failure of one) for the open popover, which swaps it in. Nothing happens when none is open.
-#[allow(dead_code)] // first caller: DK2
 pub fn update(contents: Contents) {
     if is_open() {
         UPDATE.with(|u| *u.borrow_mut() = Some(contents));
@@ -167,7 +163,6 @@ pub fn update(contents: Contents) {
 }
 
 /// The popover is open: the app holds the folder's change notification meanwhile.
-#[allow(dead_code)] // first caller: DK2
 pub fn is_open() -> bool {
     OPEN.with(Cell::get)
 }

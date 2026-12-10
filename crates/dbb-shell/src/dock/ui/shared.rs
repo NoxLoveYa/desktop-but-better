@@ -199,6 +199,8 @@ pub(super) struct Shared {
     pub(super) monitors: Vec<Rect>,
     /// The hover preview's rules and the open it has not done yet (`preview`).
     pub(super) preview: super::preview::Preview,
+    /// The folder stacks, the Recycle Bin and the drop target (`extras`).
+    pub(super) extras: super::extras::Extras,
 }
 
 impl Shared {
@@ -215,13 +217,19 @@ impl Shared {
     }
 
     pub(super) fn rebuild(&mut self) {
-        self.slots = items::with_start(
+        let apps = items::with_start(
             items::build(
                 &self.settings.pinned,
                 &self.apps,
                 self.settings.show_running,
             ),
             self.settings.start_button,
+        );
+        // The stacks and the bin follow the apps, after a divider of their own (`docs/dock-extras.md` 2.1).
+        self.slots = items::with_trailing(
+            apps,
+            &self.settings.stacks,
+            self.settings.recycle_bin,
         );
     }
 

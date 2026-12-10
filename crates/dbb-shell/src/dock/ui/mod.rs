@@ -24,6 +24,8 @@
 
 mod dock_hide;
 mod dock_ui;
+mod dropping;
+mod extras;
 mod frame;
 mod hide;
 mod icons;
@@ -31,10 +33,12 @@ mod pointer;
 mod preview;
 mod shared;
 mod slide;
+mod special;
 mod strip;
 mod tick;
 mod view;
 
+pub use extras::Request;
 pub(crate) use shared::launch_done;
 use shared::{Drag, Label, Shared, Slide};
 
@@ -44,6 +48,7 @@ use std::time::{Duration, Instant};
 
 use dbb_config::{Dock, FpsRatio};
 use dbb_win::frame_clock::FrameClock;
+use dbb_win::ole::{DropReg, SharedZones};
 use windows::Win32::{
     Foundation::{HWND, LPARAM},
     UI::WindowsAndMessaging::IsWindow,
@@ -220,6 +225,12 @@ struct View {
     start_here: bool,
     /// Why the dock is held up for [`View::start_here`] (Start, the launcher, the cursor on a game monitor), for the log.
     start_why: &'static str,
+    /// The drop target of the input window (`dock::drop`); `None` while OLE is not up.
+    input_drop: Option<DropReg>,
+    /// What the input window's drop target answers (the Recycle Bin's zone), written at each layout.
+    zones: SharedZones,
+    /// A drag is over the input window (0) or the trigger window (1): the autohide rule counts it as the cursor.
+    drag_over: [bool; 2],
 }
 
 #[cfg(test)]

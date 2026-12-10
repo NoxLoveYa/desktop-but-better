@@ -15,7 +15,7 @@ use crate::apps::{
     launch, Hwnd,
 };
 use crate::bar::window::BarWindow;
-use crate::dock::items::{self, Item, Slot};
+use crate::dock::items::{self, Item, Slot, Special};
 use crate::dock::layout::{self};
 use crate::dock::menus::{self, Anchor, Request};
 use crate::dock::render::{self, LABEL_SLOT};
@@ -90,7 +90,7 @@ impl View {
             } => self.click(sh, bar, item, button, shift, ctrl),
             Effect::Context(i) => {
                 sh.preview.close();
-                self.context(bar, i, m)
+                self.context(sh, bar, i, m)
             }
             Effect::DragStart(i) => {
                 sh.preview.close();
@@ -375,6 +375,14 @@ impl View {
             }
             return;
         }
+        // A stack or the bin: only the left button does anything, and no app is launched or activated.
+        if matches!(item.special, Special::Stack(_) | Special::Bin) {
+            sh.preview.close();
+            if button == Button::Left {
+                self.special_click(sh, bar, i);
+            }
+            return;
+        }
         let action = action_of(item, button, shift, ctrl, self.settings.multi_window_click);
         log::debug!("dock click on {}: {action:?}", item.name);
         if let ClickAction::OpenList { windows, front } = action {
@@ -427,7 +435,7 @@ impl View {
     }
 
     /// Right click: a menu request for the icon, or for the empty dock. The menus are W14's.
-    fn context(&mut self, bar: &mut BarWindow, i: Option<usize>, m: input::Mouse) {
+    fn context(&mut self, sh: &mut Shared, bar: &mut BarWindow, i: Option<usize>, m: input::Mouse) {
         // The Start button has no menu of ours: the real taskbar's right click is the power user menu.
         if let Some(action) = i
             .and_then(|i| self.slots.get(i))
@@ -435,6 +443,10 @@ impl View {
             .and_then(|it| it.start_action(true))
         {
             run_start(action, self.monitor);
+            return;
+        }
+        // A stack or the bin: their own menus (`dock::ui::Request`).
+        if self.special_context(sh, bar, i) {
             return;
         }
         let window = bar.glass().rect();

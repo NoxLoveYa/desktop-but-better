@@ -159,8 +159,14 @@ impl View {
                 }
                 continue;
             }
-            let Some(target) = &item.target else { continue };
-            let img = sh.icons.borrow_mut().get_for(Asker::Dock, target, px);
+            // A stack's folder and the bin's two states have their own keys (`Shared::special_image`).
+            let img = match sh.special_image(item, px) {
+                Some(img) => img,
+                None => {
+                    let Some(target) = &item.target else { continue };
+                    sh.icons.borrow_mut().get_for(Asker::Dock, target, px)
+                }
+            };
             crate::trace::step("dock icons cache get");
             if let Some(img) = img {
                 match glass.set_image(i, &img.rgba, img.w, img.h, Alpha::Premultiplied) {

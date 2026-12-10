@@ -238,3 +238,24 @@ fn newest_stops_when_cancelled() {
         Err(ListError::Cancelled)
     );
 }
+
+#[test]
+fn the_total_counts_every_listed_kind_of_entry_and_none_of_the_excluded() {
+    let mut picker = Picker::new(2, Sort::Name);
+    for e in [
+        entry("a", 1, 1, 0),
+        entry("b", 2, 2, DIRECTORY),
+        entry("c", 3, 3, 0),
+        entry("desktop.ini", 4, 4, 0),
+        entry("secret", 5, 5, HIDDEN),
+        entry("movie.crdownload", 6, 6, 0),
+    ] {
+        picker.push(e);
+    }
+    assert_eq!(picker.total(), 3, "kept or cut, never the excluded");
+    assert_eq!(names(&picker.finish()), ["a", "b"]);
+    // A cap of 0 still counts.
+    let mut none = Picker::new(0, Sort::Added);
+    none.push(entry("x", 1, 1, 0));
+    assert_eq!((none.total(), none.finish().len()), (1, 0));
+}

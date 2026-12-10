@@ -130,6 +130,7 @@ fn shared(pins: &[&str]) -> Shared {
         front: dodge::Fronts::default(),
         monitors: Vec::new(),
         preview: Default::default(),
+        extras: Default::default(),
     };
     sh.rebuild();
     sh
