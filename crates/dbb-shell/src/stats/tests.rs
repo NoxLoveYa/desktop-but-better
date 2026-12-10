@@ -60,11 +60,41 @@ fn a_change_of_the_workers_own_state_always_wakes() {
 
 #[test]
 fn the_popover_flag_is_set_and_read() {
+    // The popover's tests set it too: they take turns.
+    let _turn = lock(&WORKER_TESTS);
     // No app window exists in a test: the post does nothing.
     set_popover(true);
     assert!(popover_shown());
     set_popover(false);
     assert!(!popover_shown());
+}
+
+#[test]
+fn apply_tells_the_popover_the_bar_interval() {
+    let _turn = lock(&WORKER_TESTS);
+    stop();
+    let gate = Gate {
+        setting: true,
+        any_value_on: true,
+        shown_on_a_visible_bar: true,
+        popover_shown: false,
+        display_on: true,
+        unlocked: true,
+        awake: true,
+        interval: Duration::from_secs(4),
+    };
+    // Heard even while no worker runs: the popover reads it from the settings the app applied.
+    apply(&gate, Wanted::NONE, false);
+    assert_eq!(interval(), Duration::from_secs(4));
+    apply(
+        &Gate {
+            interval: Duration::from_secs(2),
+            ..gate
+        },
+        Wanted::NONE,
+        false,
+    );
+    assert_eq!(interval(), Duration::from_secs(2));
 }
 
 #[test]
