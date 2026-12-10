@@ -175,6 +175,21 @@ fn rows_keep_their_places_and_a_new_app_goes_last_before_the_system_sounds() {
 }
 
 #[test]
+fn a_new_system_sounds_row_takes_the_place_of_the_old_one() {
+    let moved = key("system", "Headset");
+    let old = [k("a"), k("system"), k("b")];
+    // The pointer holds the order: the old row would stay, and the new one must not be a second one.
+    let held = merge(&old, &[k("a"), k("b"), moved.clone()], true);
+    assert_eq!(held, [k("a"), moved.clone(), k("b")]);
+    assert_eq!(held.iter().filter(|x| x.group == "system").count(), 1);
+    // The pointer is out: the old one closes up and the new one is last.
+    assert_eq!(
+        merge(&old, &[k("a"), k("b"), moved.clone()], false),
+        [k("a"), k("b"), moved]
+    );
+}
+
+#[test]
 fn a_row_that_ended_stays_while_the_pointer_is_on_the_section_and_closes_up_after() {
     let old = [k("a"), k("b"), k("c")];
     let new = [k("a"), k("c")];

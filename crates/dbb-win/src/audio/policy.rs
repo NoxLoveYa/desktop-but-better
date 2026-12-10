@@ -7,10 +7,13 @@
 
 use windows::{
     core::{Result, GUID, PCWSTR},
-    Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+    Win32::{
+        Media::Audio::ERole,
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+    },
 };
 
-use super::roles::Roles;
+use super::roles::{apply, Step};
 
 /// `CPolicyConfigClient`.
 const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
@@ -107,14 +110,15 @@ impl PolicyConfig {
         }
     }
 
-    /// Makes the endpoint `id` the default for `roles`, console first. Stops at the first error. `id` must be one
-    /// the caller just read from the enumeration.
-    pub(super) fn set_default(&self, id: &str, roles: Roles) -> Result<()> {
-        let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
-        for role in roles.list() {
+    /// Makes the endpoint `id` the default for the roles of `steps`, console first, all or nothing: when a role fails
+    /// the ones already moved go back to the device they had ([`apply`]). `id` must be one the caller just read from
+    /// the enumeration.
+    pub(super) fn set_default(&self, id: &str, steps: &[Step]) -> Result<()> {
+        let set = |device: &str, role: ERole| {
+            let wide: Vec<u16> = device.encode_utf16().chain(Some(0)).collect();
             // SAFETY: `wide` is a NUL-terminated string that outlives the call.
-            unsafe { self.0.set_default(PCWSTR(wide.as_ptr()), role) }.ok()?;
-        }
-        Ok(())
+            unsafe { self.0.set_default(PCWSTR(wide.as_ptr()), role) }.ok()
+        };
+        apply(id, steps, set)
     }
 }

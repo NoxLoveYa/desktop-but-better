@@ -4,6 +4,7 @@ use crate::apps::Tracker;
 use crate::bar::Rect;
 use crate::guard::GuardLink;
 use crate::msgs;
+use crate::top_bar::compose::Item;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::{App, DevPopover};
@@ -160,24 +161,31 @@ impl App {
             return;
         };
         let strip = bar.glass().rect();
+        let device = bar.device.clone();
+        // The items that sit left of the microphone move with it (it comes and goes): their real slot, else the guess.
+        let slot =
+            |item: Item, guess: (i32, i32)| self.top.item_span(&device, item).unwrap_or(guess);
         let (left, right) = match kind {
             DevPopover::Calendar => (strip.right - 140, strip.right - 10),
             DevPopover::About => (strip.left + 10, strip.left + 50),
             // The right group from the edge inwards, with the typical plate widths at 100 % (a glyph plus 14 px; the bell
             // 30, the keyboard text about 30, the battery with its percentage about 62, the stats about 110), every item on:
             // bell, keyboard, battery, network, Bluetooth, speaker, microphone, display, stats, then the tray row and the
-            // media item. Rough places for the debugging flags: the real ones move with the texts and the items that are off.
+            // media item. The microphone, display and media item use their real slot when they are shown; the rest are
+            // rough places for the debugging flags: the real ones move with the texts and the items that are off.
             DevPopover::Keyboard => (strip.right - 68, strip.right - 38),
             DevPopover::Battery => (strip.right - 130, strip.right - 68),
             DevPopover::Network => (strip.right - 162, strip.right - 130),
             DevPopover::Bluetooth => (strip.right - 194, strip.right - 162),
             DevPopover::Volume => (strip.right - 226, strip.right - 194),
-            DevPopover::Microphone => (strip.right - 258, strip.right - 226),
-            DevPopover::Display => (strip.right - 290, strip.right - 258),
+            DevPopover::Microphone => {
+                slot(Item::Microphone, (strip.right - 258, strip.right - 226))
+            }
+            DevPopover::Display => slot(Item::Display, (strip.right - 290, strip.right - 258)),
             DevPopover::Stats => (strip.right - 400, strip.right - 290),
             DevPopover::Tray => (strip.right - 432, strip.right - 400),
             // The media item is the innermost of the right group, left of the tray row.
-            DevPopover::Media => (strip.right - 600, strip.right - 440),
+            DevPopover::Media => slot(Item::MediaInfo, (strip.right - 600, strip.right - 440)),
         };
         let item = Rect {
             left,

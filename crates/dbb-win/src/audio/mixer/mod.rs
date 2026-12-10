@@ -186,11 +186,6 @@ pub fn state() -> MixerState {
     }
 }
 
-/// `true` while the worker runs.
-pub fn running() -> bool {
-    lock(&SERVICE).is_some()
-}
-
 /// Starts the worker (the popover is open). Nothing happens when it runs already; one that ended is started again.
 /// `notify` is called from the worker thread each time [`state`] changed: keep it short (a posted message).
 pub fn start(notify: impl Fn() + Send + 'static) -> Result<(), String> {

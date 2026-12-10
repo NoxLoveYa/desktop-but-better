@@ -204,11 +204,6 @@ pub fn state() -> MicState {
     lock(&SHARED).state.clone()
 }
 
-/// `true` while the worker runs.
-pub fn running() -> bool {
-    lock(&SERVICE).is_some()
-}
-
 /// Starts the worker (nothing happens when it runs already; one that ended, because Core Audio was not there, is
 /// started again). `notify` is called from the worker thread each time [`state`] changed: keep it short (a posted
 /// message). Call [`set_ignore`] and [`super::set_switch_enabled`] with the settings' values before it.
@@ -305,6 +300,11 @@ pub fn want_level(want: bool) {
     if want {
         send(Job::Changed);
     }
+}
+
+/// The popover is open ([`want_level`]): [`MicState::volume`] is live. Closed, it is the last one published.
+pub fn level_wanted() -> bool {
+    WANT_LEVEL.load(Ordering::SeqCst)
 }
 
 /// The image names of apps that never count as "in use" (`top_bar.microphone_ignore`; compared without case, a path is

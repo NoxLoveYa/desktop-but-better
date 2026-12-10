@@ -47,7 +47,9 @@ pub struct Hooks {
     pub prefs: fn() -> Prefs,
     /// Hides (`true`) or shows again (`false`) an output in `top_bar.volume_hidden`.
     pub save_hidden: fn(&str, bool),
-    /// The text of a resource string (`@dll,-n`) a session named itself with.
+    /// The text of a resource string (`@dll,-n`) a session named itself with. The string came from any process, so only
+    /// a package reference or a `System32` file is loaded (`settings_pages::resolve_untrusted`); `None` falls back to
+    /// the program's file name.
     pub indirect: fn(&str) -> Option<String>,
 }
 
@@ -67,7 +69,7 @@ impl Hooks {
             set_app_muted: mixer::set_muted,
             prefs: read_prefs,
             save_hidden,
-            indirect: dbb_win::settings_pages::resolve,
+            indirect: dbb_win::settings_pages::resolve_untrusted,
         }
     }
 }

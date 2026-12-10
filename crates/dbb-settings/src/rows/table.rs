@@ -2,7 +2,7 @@
 
 use dbb_config::range;
 
-use super::{opt, px, row, when, when_label, ChoiceOpt, Control, Gate, Row};
+use super::{opt, px, row, when, when_either, when_label, ChoiceOpt, Control, Gate, Row};
 use crate::page::Page;
 
 const SCHEMES: &[ChoiceOpt] = &[
@@ -284,7 +284,8 @@ pub const ROWS: &[Row] = &[
         Control::Toggle,
     ),
     when("top_bar.volume", "true", row(Page::TopBar, "Sound", "top_bar.volume_apps", "Apps in the sound popover", "A volume slider for each app that plays sound, under the output devices.", Control::Toggle)),
-    when("top_bar.volume", "true", row(Page::TopBar, "Sound", "top_bar.volume_switch", "Switch the output from the popover", "Uses an undocumented part of Windows; turn off if switching misbehaves.", Control::Toggle)),
+    // The switch also covers the microphone popover's input switching, so either item opens it.
+    when_either("top_bar.volume", "top_bar.microphone", row(Page::TopBar, "Sound", "top_bar.volume_switch", "Switch the output from the popover", "Uses an undocumented part of Windows; turn off if switching misbehaves.", Control::Toggle)),
     when("top_bar.microphone", "true", row(Page::TopBar, "Microphone", "top_bar.microphone_show", "Show the microphone icon", "While in use or muted: the icon shows only while an app uses the microphone or it is muted. Always: it stays in the bar.", Control::Choice(MIC_SHOWS))),
     when(
         "top_bar.microphone",
@@ -294,7 +295,7 @@ pub const ROWS: &[Row] = &[
             "Microphone",
             "top_bar.microphone_hotkey",
             "Mute shortcut",
-            "Mutes and unmutes the microphone from anywhere, also in a game. Type Ctrl, Alt, Shift or Win with a key, such as Ctrl+Alt+M, or a key alone: A to Z, 0 to 9, F1 to F24, Pause, ScrollLock, Insert, Home, End, PageUp, PageDown. Empty means none. If nothing happens, another program uses this shortcut.",
+            "Mutes and unmutes the microphone from anywhere, also in a game. Type Ctrl, Alt, Shift or Win with a key, such as Ctrl+Alt+M (keys: A to Z, 0 to 9, F1 to F24, Insert, Home, End, PageUp, PageDown). Pause, ScrollLock and F13 to F24 also work alone. Empty means none. If nothing happens, another program uses this shortcut.",
             Control::Text { presets: MIC_HOTKEYS },
         ),
     ),

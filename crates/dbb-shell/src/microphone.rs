@@ -60,12 +60,13 @@ pub fn view(show: MicShow, state: &MicState) -> Option<MicView> {
     })
 }
 
-/// "Microphone · Muted" or "Microphone · 80 %", then " · in use by Discord, OBS Studio" while apps capture.
-pub fn tip_text(muted: bool, percent: u32, apps: &[String]) -> String {
-    let mut text = if muted {
-        "Microphone · Muted".to_string()
-    } else {
-        format!("Microphone · {percent} %")
+/// "Microphone · Muted", or "Microphone · 80 %" (`percent`; `None` leaves it out: "Microphone"), then
+/// " · in use by Discord, OBS Studio" while apps capture.
+pub fn tip_text(muted: bool, percent: Option<u32>, apps: &[String]) -> String {
+    let mut text = match (muted, percent) {
+        (true, _) => "Microphone · Muted".to_string(),
+        (false, Some(percent)) => format!("Microphone · {percent} %"),
+        (false, None) => "Microphone".to_string(),
     };
     if !apps.is_empty() {
         text.push_str(" · in use by ");
@@ -74,14 +75,15 @@ pub fn tip_text(muted: bool, percent: u32, apps: &[String]) -> String {
     text
 }
 
-/// The tip of the item now.
-pub fn tip_line(state: &MicState) -> String {
+/// The tip of the item now. The level is in it only while `level_live` (the popover is open, `mic::level_wanted`): the
+/// service does not refresh the level otherwise, so a number would be an old one.
+pub fn tip_line(state: &MicState, level_live: bool) -> String {
     let apps: Vec<String> = unique_users(state)
         .into_iter()
         .filter(|u| !u.ignored)
         .map(user_name)
         .collect();
-    tip_text(state.muted, state.percent(), &apps)
+    tip_text(state.muted, level_live.then(|| state.percent()), &apps)
 }
 
 /// One user per app: the same app on two endpoints is one row (`MicUser::group`). The order of the state (ignored last).
@@ -171,14 +173,30 @@ pub fn hotkey_step(registered: Option<&str>, wanted: &str) -> HotkeyStep {
 thread_local! {
     /// The text the registered combination was made from. UI thread only.
     static REGISTERED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The text whose registration failed and was reported ([`warn_once`]). UI thread only.
+    static REPORTED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Whether a failed registration of `text` is reported: once for each text, not on every settings change that registers
+/// it again (`reported` is the text of the last report; a text that works, or none, clears it).
+fn warn_once(reported: &mut Option<String>, text: &str) -> bool {
+    if reported.as_deref() == Some(text) {
+        return false;
+    }
+    *reported = Some(text.to_string());
+    true
 }
 
 /// Brings the registration in line with the setting `wanted` ("" none) on the app window `app`: nothing happens when it
-/// is the one registered. A combination another program owns is one `warn` line and no shortcut.
+/// is the one registered. A combination another program owns is no shortcut and one `warn` line per text; the next
+/// change of any `top_bar.microphone*` key tries it again without a second line.
 pub fn sync_hotkey(app: isize, wanted: &str) {
     let registered = REGISTERED.with(|r| r.borrow().clone());
     let step = hotkey_step(registered.as_deref(), wanted);
     if step == HotkeyStep::Keep {
+        if registered.is_none() && hotkey::parse(wanted.trim()).is_none() {
+            REPORTED.with(|r| *r.borrow_mut() = None);
+        }
         return;
     }
     let hwnd = Some(HWND(app as *mut _));
@@ -188,6 +206,7 @@ pub fn sync_hotkey(app: isize, wanted: &str) {
         REGISTERED.with(|r| *r.borrow_mut() = None);
     }
     let HotkeyStep::Register(hk) = step else {
+        REPORTED.with(|r| *r.borrow_mut() = None);
         return;
     };
     // SAFETY: plain call with our own window, a fixed id and the parsed combination.
@@ -200,11 +219,18 @@ pub fn sync_hotkey(app: isize, wanted: &str) {
         )
     };
     match result {
-        Ok(()) => REGISTERED.with(|r| *r.borrow_mut() = Some(wanted.trim().to_string())),
-        Err(e) => log::warn!(
-            "microphone: cannot register {:?} ({e}); another program may use this shortcut",
-            wanted.trim()
-        ),
+        Ok(()) => {
+            REGISTERED.with(|r| *r.borrow_mut() = Some(wanted.trim().to_string()));
+            REPORTED.with(|r| *r.borrow_mut() = None);
+        }
+        Err(e) => {
+            if REPORTED.with(|r| warn_once(&mut r.borrow_mut(), wanted.trim())) {
+                log::warn!(
+                    "microphone: cannot register {:?} ({e}); another program may use this shortcut",
+                    wanted.trim()
+                );
+            }
+        }
     }
 }
 
