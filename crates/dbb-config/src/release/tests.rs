@@ -150,6 +150,15 @@ fn the_media_volume_slider_is_on_in_the_code_and_the_release_defaults() {
 }
 
 #[test]
+fn the_display_item_is_on_in_the_code_and_the_release_defaults_without_a_release_entry() {
+    // docs/display-item.md 12 (owner decision D1): on for every install, so the release file needs no key for it.
+    assert!(Settings::default().top_bar.display);
+    assert!(release_defaults().top_bar.display);
+    assert!(!release_defaults().top_bar.item_background.display);
+    assert!(!RELEASE_DEFAULTS_JSON.contains("\"display\""));
+}
+
+#[test]
 fn the_launcher_is_off_in_the_code_defaults_and_on_in_the_release_defaults() {
     let (code, release) = (Settings::default(), release_defaults());
     assert!(!code.launcher.enabled && release.launcher.enabled);

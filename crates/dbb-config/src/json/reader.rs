@@ -332,6 +332,7 @@ pub(super) fn item_background(root: &Obj, warnings: &mut Vec<String>) -> ItemBac
         app: r.flag("app", d.app),
         clock: r.flag("clock", d.clock),
         tray: r.flag("tray", d.tray),
+        display: r.flag("display", d.display),
         volume: r.flag("volume", d.volume),
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),

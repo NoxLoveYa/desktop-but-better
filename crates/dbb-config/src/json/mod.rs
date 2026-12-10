@@ -115,6 +115,7 @@ fn read_top_bar(root: &Obj, w: &mut Vec<String>) -> TopBar {
         media_artist: r.flag("media_artist", d.media_artist),
         media_cover: r.flag("media_cover", d.media_cover),
         media_volume: r.flag("media_volume", d.media_volume),
+        display: r.flag("display", d.display),
         volume: r.flag("volume", d.volume),
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),

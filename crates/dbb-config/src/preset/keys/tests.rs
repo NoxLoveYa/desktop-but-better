@@ -118,7 +118,7 @@ fn the_part_1_keys_and_the_item_backgrounds_are_preset_keys() {
         assert!(is_preset_key(key), "{key}");
     }
     for part in [
-        "windows", "app", "clock", "tray", "volume", "network", "battery", "bell",
+        "windows", "app", "clock", "tray", "display", "volume", "network", "battery", "bell",
     ] {
         assert!(is_preset_key(&format!("top_bar.item_background.{part}")));
     }
