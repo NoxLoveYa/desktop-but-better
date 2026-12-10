@@ -31,7 +31,7 @@ document and Microsoft's documentation, never from Seelen UI's source.
 | 10 | Pins | A list of its own, `launcher.pinned`, **copied once from the dock's pins** at the first open, separate after (decision 2). Drag to reorder as in the dock; pin and unpin from the right-click menu. |
 | 11 | Power | Lock `LockWorkStation`; sign out `ExitWindowsEx(EWX_LOGOFF)`; restart and shut down `InitiateShutdownW` (hybrid when Fast Startup is on); sleep `SetSuspendState`. **"Update and restart" and "Update and shut down"** (decision 7) appear only while the Windows Update Agent says a restart is pending (`ISystemInformation::RebootRequired`), and call `InitiateShutdownW` with `SHUTDOWN_INSTALL_UPDATES`. Never forced: apps with unsaved work get Windows' own end-session handling. Search rows that end the session need a second Enter; the footer button opens a small menu whose pick is the confirmation. |
 | 12 | Placement | Centred horizontally on the monitor (the cursor's for the keyboard, the clicked bar's for a click), glass top at 18 % of the work area's height, 680 design px wide. |
-| 13 | Dock | The auto-hiding dock stays hidden while the launcher is open (decision 5): the panel takes no hold on it. |
+| 13 | Dock | The open panel holds the auto-hiding dock of its monitor revealed (decision 5, changed by the owner 2026-12-10; §8.7). |
 | 14 | Settings | `launcher.enabled`, `launcher.win_key`, `launcher.file_search`, `launcher.recent_files`, `launcher.history`, `launcher.pinned`; all local (never in presets). **On for new installs** (release defaults), off for existing settings files that lack the keys (code defaults) (decision 1). A "Launcher" page in the settings window. |
 | 15 | Build | 19 packages in 5 waves (§11): a scaffold with the shared types, thirteen parallel library and host packages, then the hook, the launcher core and the pure session, then the panel, then the wiring. |
 
@@ -42,7 +42,7 @@ document and Microsoft's documentation, never from Seelen UI's source.
 | Source | Requirement |
 |---|---|
 | Owner (brief) | Search-first glass panel; Win alone, Ctrl+Esc and a click on the top bar's Windows logo open it; every Win combination works as in Windows; feature off, dbb exiting or crashing gives Windows' Start back at once; explorer never patched or injected. Contents: pinned apps, app search (always), files (Windows Search index), Settings pages, recent files, sleep / restart / shut down / sign out / lock, calculator and quick answers. |
-| Owner (decisions 2026-12-08, §12) | On by default for new installs only; pins copied once from the dock; Windows' Start over admin windows (no elevated hook); Win + click / wheel is a shortcut; the auto-hiding dock stays hidden; the glass follows `glass.mode` and stays stable while typing; Control Panel items and "Update and shut down / restart" in v1; the footer's "Windows Start" button is the only deliberate way to Windows' Start. |
+| Owner (decisions 2026-12-08, §12) | On by default for new installs only; pins copied once from the dock; Windows' Start over admin windows (no elevated hook); Win + click / wheel is a shortcut; the auto-hiding dock stays hidden (changed 2026-12-10: the open panel holds its monitor's dock revealed); the glass follows `glass.mode` and stays stable while typing; Control Panel items and "Update and shut down / restart" in v1; the footer's "Windows Start" button is the only deliberate way to Windows' Start. |
 | `AGENTS.md` | Event-driven, no polling, near-zero idle CPU, small memory; nothing activates unless the user opened it; taskbar always restorable; measure before and after; file ≤ 500 non-blank lines, function ≤ 80 (tests ≤ 120), tests in sibling files; clean room; credits. |
 | `window-switching.md` §3.3 | The hook procedure does no allocation, no lock, no log, no window or COM call; target under 50 µs; `LowLevelHooksTimeout` is at most 1000 ms and a slow hook is removed silently [V]. Own injected keys carry a tag in `dwExtraInfo` and the machines skip exactly those (`switcher::rules::is_own_key`: `MASK_TAG` "DBMK", `dbb_activate::LADDER_TAG` "DBLD"). The hook is uninstalled while locked and, unless `switcher.in_fullscreen`, while a fullscreen app is in front; the launcher's Win machine keeps the hook there (§2.4). |
 | `shell-design.md` §4.4 | "Fullscreen" is the per-monitor judgement of `fullscreen::judge`; the hook already reads it through `switcher::set_front_fullscreen`. Windows' Start over a fullscreen game restores that monitor's bars (owner, 2026-12-06): unchanged (Windows' Start still opens there for the footer button and over an elevated window). |
@@ -876,9 +876,10 @@ host's rule); the next open lays out again. Dark and light follow the glass sche
 
 ### 8.7 The auto-hiding dock
 
-Decided (owner, decision 5): **an auto-hiding dock stays hidden while the launcher is open.** The panel takes no hold on
-the dock and posts nothing to it; the dock's own reveal while Windows' Start is in front does not apply (the launcher is
-not Windows' Start host). **Exception (owner, 2026-12-09): over a fullscreen app.** On the monitor with the cursor that runs
+Decided (owner, 2026-12-10, replacing decision 5): **an open panel holds the auto-hiding dock of its monitor revealed**, with
+or without a fullscreen app there (reason "the launcher is open", `DockUi::start_on`; `shell-design.md` 4.4). The hold follows
+the panel to another monitor and ends when the panel closes; the dock then follows its own rule. A dock that does not
+auto-hide, or a monitor with no dock, is unchanged. **Over a fullscreen app (owner, 2026-12-09)** the bars come back too. On the monitor with the cursor that runs
 one, the panel brings the bars back and the auto-hiding dock is revealed (`fullscreen::summon`, `shell-design.md` 4.4: the
 call is `DockUi::start_on`, as for Start), and it stays up while the cursor is on that monitor after a click on a bar closed
 the panel (that click is also the bar's: it launches the app or opens the menu, 8.1); the panel itself follows the cursor to
@@ -1711,7 +1712,7 @@ pub struct View {
 | D13 | `glass.mode = refraction`: a cold open (no popup for two minutes) and a warm open (within a minute): open → liquid ms from the trace; type 20 characters over a bright and a dark window: no scheme flip, no blur jump, no capture session started after the open (trace); dbb-shell 3D engine % while typing (`Get-Counter`, 30 s) against §8.2.3. With `glass.mode = dwm`: option B only, no source |
 | D14 | Control Panel: "device manager", "mouse", "power options", "programs and features" in the display language; open each; a policy-hidden item (if the PC has one) does not show |
 | D15 | Updates: when Windows' Start shows "Update and shut down", ours shows both update rows (and the dot); when it does not, ours shows none. Note the trace's `reboot_required` answers. The owner alone decides whether to run one |
-| D16 | Auto-hiding dock on: open the launcher by Win, by the logo and by the dock's Start item: the dock stays hidden (or hides when the pointer leaves it); the footer's "Windows Start" opens Windows' Start, and our panel does not reopen |
+| D16 | Auto-hiding dock on: open the launcher by Win, by the logo and by the dock's Start item: the dock is revealed while the panel is open on its monitor and follows its own rule after the close; the footer's "Windows Start" opens Windows' Start, and our panel does not reopen |
 | D17 | Win taps with other software watching the keyboard: a windowed `mstsc` session with "Windows key combinations on the remote computer" set to "On the remote computer", a Hyper-V VMConnect window in front, and PowerToys (Keyboard Manager) running. Tap Win ten times in each, also Win+E and Ctrl+Win: no Win key stays stuck down (on the remote side, in the VM, or locally: press Esc and a letter and look for Start or odd shortcuts), and the log shows no failed mask |
 
 ---
@@ -1747,7 +1748,7 @@ pub struct View {
 | 2 | The launcher's pins are **copied once from the dock's pins**; after that the two lists are separate | §6, L11 `pins.rs` |
 | 3 | Over admin windows **Windows' Start opens**; the admin helper hosts no keyboard hook | §2.5 |
 | 4 | Win + click and Win + wheel count as a shortcut: no launcher | §2.2, §2.3, L1 |
-| 5 | The auto-hiding dock stays hidden while the launcher is open | §8.7, D16 |
+| 5 | The open panel holds its monitor's auto-hiding dock revealed (was: stays hidden; changed 2026-12-10) | §8.7, D16 |
 | 6 | The panel's glass **follows `glass.mode`** (refraction when the bar and dock use it, plain glass otherwise), stable while typing | §8.2, L13, L15, D13 |
 | 7 | **Control Panel items** and **"Update and shut down" / "Update and restart"** are in v1 | §4.5, §7, §7.1, L6b, L7c, L2, L14, D14, D15 |
 | 8 | The footer's **"Windows Start"** button is the only deliberate way to Windows' Start while the launcher is on | §2.10, §8.1, L15, L12, D16 |

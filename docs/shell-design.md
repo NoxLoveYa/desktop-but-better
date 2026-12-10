@@ -463,6 +463,11 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
   fullscreen app stay down. When the cursor crosses to another monitor, the panel follows it
   (`start-launcher.md` 8.1) and so do the bars: the monitor it left drops out of topmost (`Step::Hide`), the one it entered comes
   up. A game on a monitor the cursor never enters keeps its bars hidden.
+- **Any open panel holds its monitor's dock** (owner, 2026-12-10), with or without a fullscreen app there: while the panel is
+  open, the auto-hiding dock of the monitor it is on (`App::follow_sent`: where it opened or was last told to follow) is
+  revealed through `DockUi::start_on` with the reason "the launcher is open" (`summon::held_dock`: Windows' Start first, then
+  the panel's monitor, then the summon's). When the panel follows the cursor, the hold moves with it (the new monitor's dock
+  slides in, the old one goes back to its own rule); when it closes the dock does too. No new timer, hook or thread.
 - **When the panel closes** with a click on one of our windows (the dismissing click landed on a bar: `Ports::press_on_ours`;
   that click is also passed on to the bar, which acts on it at once: `start-launcher.md` 8.1) or with a pick that hands the
   foreground to an app (`gives_foreground`: also when the close arrives as a dismissal, the app having taken the focus during

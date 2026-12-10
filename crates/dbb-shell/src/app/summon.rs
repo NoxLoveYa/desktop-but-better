@@ -94,6 +94,33 @@ fn follow_due(sent: &mut Option<Rect>, here: Rect) -> bool {
     true
 }
 
+/// The monitor the panel is on while it is open (`sent`: where it was opened or last told to be). `None`: it is closed,
+/// or `sent` is no monitor of the list.
+fn open_panel_monitor(
+    monitors: &[MonitorDesc],
+    open: bool,
+    sent: Option<Rect>,
+) -> Option<&MonitorDesc> {
+    let sent = sent.filter(|_| open)?;
+    monitors.iter().find(|m| m.rect == sent)
+}
+
+/// The log reason for the dock held up because the launcher panel is open on its monitor.
+const PANEL_REASON: &str = "the launcher is open";
+
+/// The monitor whose auto-hiding dock is held revealed, with the reason for the log: the one Windows' Start is open on,
+/// else the one the open panel is on, else the one the summon holds (`summon`: its device and reason).
+fn held_dock<'a>(
+    start: Option<&'a MonitorDesc>,
+    panel: Option<&'a MonitorDesc>,
+    summon: Option<(&'a str, &'static str)>,
+) -> Option<(&'a str, &'static str)> {
+    start
+        .map(|m| (m.device.as_str(), crate::dock::autohide::START_REASON))
+        .or_else(|| panel.map(|m| (m.device.as_str(), PANEL_REASON)))
+        .or(summon)
+}
+
 /// What one judging of all monitors found, for [`App::judge_fullscreen_with`].
 #[derive(Default)]
 struct Round {
@@ -278,8 +305,8 @@ impl App {
 
     /// After a judging: the one mouse hook exists while the panel is open or a summon is active and is aimed at the
     /// monitor the cursor is on, the open panel follows the cursor to another monitor, and the auto-hiding dock of the
-    /// monitor Start or the summon holds up is revealed (the others go back to their own rule). `cursor`: the one the
-    /// judging read.
+    /// monitor Start, the open panel or the summon holds up is revealed (the others go back to their own rule). `cursor`:
+    /// the one the judging read.
     /// `watching`: a monitor's front window is a fullscreen app that is not the foreground window.
     fn sync_summon(&mut self, start: Option<isize>, cursor: Option<(i32, i32)>, watching: bool) {
         let summoned = summoned_monitor(&self.monitors, &self.fullscreen);
@@ -303,16 +330,16 @@ impl App {
             mouse::sync(None);
             self.follow_sent = None;
         }
-        // Start's monitor first (its reason is Start); else the summoned one, with the summon's reason.
+        // Start's monitor first (its reason is Start), then the open panel's monitor, then the summoned one.
         let start_monitor = start.and_then(|h| self.monitors.iter().find(|m| m.handle == h));
-        let held = match (start_monitor, summoned) {
-            (Some(m), _) => Some((m.device.as_str(), crate::dock::autohide::START_REASON)),
-            (None, Some(m)) => self
-                .fullscreen
+        // `follow_sent` is where the panel is, or is on its way to (it is set at the open and at each follow).
+        let panel_monitor = open_panel_monitor(&self.monitors, open, self.follow_sent);
+        let summon = summoned.and_then(|m| {
+            self.fullscreen
                 .get(&m.device)
-                .map(|s| (m.device.as_str(), s.summon_reason())),
-            (None, None) => None,
-        };
+                .map(|s| (m.device.as_str(), s.summon_reason()))
+        });
+        let held = held_dock(start_monitor, panel_monitor, summon);
         self.dock_ui.start_on(&mut self.docks, held);
         // The reveal began a slide: the refraction source of that dock pauses for it.
         self.sync_follow_after_slide();

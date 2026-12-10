@@ -147,6 +147,56 @@ fn the_panel_is_told_where_the_cursor_is_only_when_the_monitor_changes() {
     assert_eq!(none, Some(A));
 }
 
+/// The device the dock hold lands on, with the reason, for the panel at `sent`, Start on `start` and a summon of `summon`.
+fn hold(
+    open: bool,
+    sent: Option<Rect>,
+    start: Option<&str>,
+    summon: Option<(&'static str, &'static str)>,
+) -> Option<(String, &'static str)> {
+    let ms = monitors();
+    let find = |d: &str| ms.iter().find(|m| m.device == d);
+    let panel = open_panel_monitor(&ms, open, sent);
+    held_dock(start.and_then(find), panel, summon).map(|(d, why)| (d.to_string(), why))
+}
+
+#[test]
+fn an_open_panel_holds_the_dock_of_its_monitor() {
+    let held = hold(true, Some(A), None, None);
+    assert_eq!(held, Some(("A".into(), "the launcher is open")));
+}
+
+#[test]
+fn the_hold_moves_with_the_panel_and_ends_when_it_closes() {
+    let mut sent = Some(A);
+    assert_eq!(hold(true, sent, None, None).map(|h| h.0), Some("A".into()));
+    // The cursor crossed to B: the panel is told, the hold follows.
+    assert!(follow_due(&mut sent, B));
+    assert_eq!(hold(true, sent, None, None).map(|h| h.0), Some("B".into()));
+    // Closed: `sent` may still be set (the hook stays for a summon), nothing is held.
+    assert_eq!(hold(false, sent, None, None), None);
+    // A panel monitor the list does not hold: nothing.
+    assert_eq!(hold(true, Some(C), None, None), None);
+    assert_eq!(hold(true, None, None, None), None);
+}
+
+#[test]
+fn starts_monitor_wins_over_the_panel_and_the_panel_over_the_summon() {
+    let summon = Some(("B", "the cursor is on a game monitor"));
+    let held = hold(true, Some(A), Some("B"), summon).unwrap();
+    assert_eq!(held, ("B".into(), crate::dock::autohide::START_REASON));
+    let held = hold(true, Some(A), None, summon).unwrap();
+    assert_eq!(held, ("A".into(), "the launcher is open"));
+}
+
+#[test]
+fn a_summon_alone_holds_its_monitor_as_before() {
+    let summon = Some(("B", "the cursor is on a game monitor"));
+    let held = hold(false, Some(A), None, summon).unwrap();
+    assert_eq!(held, ("B".into(), "the cursor is on a game monitor"));
+    assert_eq!(hold(false, None, None, None), None);
+}
+
 #[test]
 fn a_failed_hook_is_passed_on_to_the_rule() {
     assert!(facts(false, None, false, true, None, None, |_, _| true).hook_failed);
