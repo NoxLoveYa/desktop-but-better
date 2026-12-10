@@ -8,6 +8,7 @@
 //! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
+//! display/      DisplayPopover  the display item's popover: brightness, HDR, display mode; `confirm.rs` keeps or reverts a change
 //! tray.rs       Tray        the tray chevron's popover: the icons of the background apps (`top_bar.tray`, `crate::tray`)
 //! media.rs      Media       the media item's popover: what is playing and its controls (`crate::media`)
 //! window_list/  WindowList  the dock's window list: the windows of an app as cards with live thumbnails (not pinnable)
@@ -33,12 +34,15 @@
 pub mod about;
 pub mod battery;
 pub mod calendar;
+pub mod display;
 pub mod media;
 pub mod network;
 pub mod pin;
 pub mod tray;
 pub mod volume;
 pub mod window_list;
+
+mod make;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -102,10 +106,10 @@ pub enum Request {
     Tray { anchor: Anchor },
     /// What is playing, its cover and its controls, under the media item.
     Media { anchor: Anchor },
-    /// Brightness, HDR and the display mode, under the display item (WP7a: `display::Display`).
+    /// Brightness, HDR and the display mode, under the display item (`display::Display`).
     Display { anchor: Anchor },
     /// "Keep these display settings?", opened by the app (`App::open_confirm`) at the centre of the primary monitor, active,
-    /// then pinned after an outside click (WP7a: `display::Confirm`; `pin_id` = `crate::display::CONFIRM_ID`).
+    /// then pinned after an outside click (`display::Confirm`; `pin_id` = `crate::display::CONFIRM_ID`).
     DisplayConfirm { anchor: Anchor },
     /// The windows of the app of a dock icon, above it (the snapshot is kept by `window_list::submit`).
     Windows { anchor: Anchor },
@@ -319,43 +323,13 @@ fn open_as(
     }
     let mut tries = 0;
     loop {
-        let mut content: Box<dyn popup::Content> = match request {
-            Request::Calendar { .. } => Box::new(pin::Pin::new(
-                calendar::Calendar::new(anchor, work, dpi),
-                pinned,
-            )),
-            Request::About { .. } => Box::new(pin::Pin::new(
-                about::About::new(anchor, work, dpi, version, credits.clone()),
-                pinned,
-            )),
-            Request::Volume { .. } => Box::new(pin::Pin::new(
-                volume::Volume::new(anchor, work, dpi),
-                pinned,
-            )),
-            Request::Network { .. } => Box::new(pin::Pin::new(
-                network::Network::new(anchor, work, dpi),
-                pinned,
-            )),
-            Request::Battery { .. } => Box::new(pin::Pin::new(
-                battery::Battery::new(anchor, work, dpi),
-                pinned,
-            )),
-            Request::Tray { .. } => {
-                Box::new(pin::Pin::new(tray::Tray::new(anchor, work, dpi), pinned))
-            }
-            Request::Media { .. } => {
-                Box::new(pin::Pin::new(media::Media::new(anchor, work, dpi), pinned))
-            }
-            // WP7a replaces this arm with `display::Display::new` and `display::Confirm::new`.
-            Request::Display { .. } | Request::DisplayConfirm { .. } => {
-                return Err("popover: the display popover is not built yet".into())
-            }
-            // Never pinned: a pick or a click elsewhere ends it, like a menu.
-            Request::Windows { .. } => Box::new(window_list::WindowList::new(anchor, work, dpi)),
-            Request::Preview { .. } => {
-                Box::new(window_list::WindowList::new_preview(anchor, work, dpi))
-            }
-        };
+        let mut content = make::content(
+            request,
+            anchor,
+            (work, dpi),
+            pinned,
+            (version, credits.clone()),
+        );
         // Larger than the work area (a high scale on a small screen): made again at the scale that fits.
         let fit = content.plan().first().map_or(dpi, |p| {
             fit_dpi(dpi, (p.glass.width(), p.glass.height()), work)

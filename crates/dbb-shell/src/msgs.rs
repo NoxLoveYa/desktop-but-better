@@ -11,7 +11,6 @@ use windows::Win32::{
 };
 
 mod display;
-#[allow(unused_imports)] // first caller: the confirmation popup (WP7a)
 pub use display::post_confirm;
 pub use display::{
     post_display, take_confirms, take_display, Confirm, TIMER_DISPLAY_REVERT, WM_APP_DISPLAY,

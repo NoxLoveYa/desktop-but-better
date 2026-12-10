@@ -25,7 +25,6 @@ static CONFIRMS: Mutex<Vec<Confirm>> = Mutex::new(Vec::new());
 
 /// What the confirmation popup (`popover::display::confirm`) tells the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first constructor: the confirmation popup (WP7a)
 pub enum Confirm {
     /// The Keep button, or Enter: the new mode stays.
     Keep,
@@ -53,7 +52,6 @@ fn confirms() -> MutexGuard<'static, Vec<Confirm>> {
 
 /// The confirmation popup's answer. The answers wait for the handler, which takes them in order. Not posted twice for one
 /// message: [`post_display`]'s flag is not used, an answer must never be lost to a message that is already queued.
-#[allow(dead_code)] // first caller: the confirmation popup (WP7a)
 pub fn post_confirm(answer: Confirm) {
     confirms().push(answer);
     post(WM_APP_DISPLAY, 0, 0);
