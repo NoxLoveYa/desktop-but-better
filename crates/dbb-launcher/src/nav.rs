@@ -74,6 +74,9 @@ pub struct Nav {
     armed: Option<Armed>,
     /// The keys of the rows the selection index points into (the last rows passed to `reset` or `rows_changed`).
     keys: Vec<String>,
+    /// Whether a query selects its first row by itself. Off for the command modes' bare prefixes (`>`, `?`,
+    /// `kill `), where Enter with the field selected does nothing (`launcher-extras.md` §3.7).
+    default_selection: bool,
 }
 
 impl Nav {
@@ -85,6 +88,24 @@ impl Nav {
             query_empty: true,
             armed: None,
             keys: Vec::new(),
+            default_selection: true,
+        }
+    }
+
+    /// Whether a query selects its first row ([`Nav::reset`]) and Enter on the field acts on it ([`Nav::enter`]).
+    /// Takes effect at the next call of either.
+    pub fn set_default_selection(&mut self, on: bool) {
+        self.default_selection = on;
+    }
+
+    /// The row Enter acts on: the selected row, or the first one when the field is selected over a query.
+    pub fn enter_row(&self, rows: &[Row]) -> Option<usize> {
+        match self.focus.unwrap_or(Focus::Field) {
+            Focus::Row(i) => (i < rows.len()).then_some(i),
+            Focus::Field if !self.query_empty && self.default_selection && !rows.is_empty() => {
+                Some(0)
+            }
+            _ => None,
         }
     }
 
@@ -94,11 +115,13 @@ impl Nav {
         self.query_empty = query_empty;
         self.armed = None;
         self.keys = row_keys(rows);
-        self.focus = Some(if !query_empty && !rows.is_empty() {
-            Focus::Row(0)
-        } else {
-            Focus::Field
-        });
+        self.focus = Some(
+            if !query_empty && !rows.is_empty() && self.default_selection {
+                Focus::Row(0)
+            } else {
+                Focus::Field
+            },
+        );
     }
 
     /// The selection highlight.
@@ -185,7 +208,7 @@ impl Nav {
     /// query, the top hit is the selection. `now_ms` is a monotonic 64-bit clock in milliseconds (never wall time).
     pub fn enter(&mut self, rows: &[Row], now_ms: u64) -> EnterResult {
         let mut focus = self.focus.unwrap_or(Focus::Field);
-        if focus == Focus::Field && !self.query_empty && !rows.is_empty() {
+        if focus == Focus::Field && self.enter_row(rows).is_some() {
             focus = Focus::Row(0);
             self.focus = Some(focus);
         }
@@ -227,8 +250,14 @@ impl Nav {
         }
     }
 
+    /// Power rows that end the session and every program row of the kill mode arm first. The session never lets an
+    /// elevated program's row reach `enter` (it shows "Needs administrator" instead).
     fn needs_arming(&self, row: &Row) -> bool {
-        row.kind == Kind::Action && (self.power_of)(&row.key).is_some_and(Power::arms_first)
+        match row.kind {
+            Kind::Action => (self.power_of)(&row.key).is_some_and(Power::arms_first),
+            Kind::Process => true,
+            _ => false,
+        }
     }
 
     fn arm_or_act(&mut self, row: &Row, now_ms: u64) -> EnterResult {

@@ -27,6 +27,17 @@ pub fn fold_title(title: &str) -> Folded {
     fold(spaced.trim_end())
 }
 
+/// Whether the query is long enough for windows to take part at all, in the Windows section and in the top-hit rule:
+/// two or more characters that are not separators ("d" stays an app search).
+pub fn applies(query: &Folded) -> bool {
+    fold_title(&query.text)
+        .text
+        .chars()
+        .filter(|c| !is_separator(*c))
+        .count()
+        >= MIN_QUERY_CHARS
+}
+
 /// The key of a window's row (`win:<hwnd decimal>`); never recorded in the usage history.
 pub fn key(hwnd: i64) -> String {
     format!("win:{hwnd}")
@@ -44,10 +55,10 @@ fn window_score(window: &WinItem, query: &Folded) -> Option<i32> {
 /// first (ties: the more recently active window, then the shorter title). A query with fewer than two characters that
 /// are not separators gives nothing.
 pub fn rank_windows(windows: &[WinItem], query: &Folded) -> Vec<(usize, i32)> {
-    let query = fold_title(&query.text);
-    if query.text.chars().filter(|c| !is_separator(*c)).count() < MIN_QUERY_CHARS {
+    if !applies(query) {
         return Vec::new();
     }
+    let query = fold_title(&query.text);
     let mut scored: Vec<(usize, i32)> = windows
         .iter()
         .enumerate()

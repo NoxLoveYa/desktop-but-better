@@ -240,3 +240,16 @@ fn the_section_holds_four_rows() {
     assert_eq!(section(&wins, Some(Top::Entry(0))), [0, 1, 2, 3]);
     assert_eq!(section(&wins, None), [0, 1, 2, 3]);
 }
+
+#[test]
+fn windows_apply_from_two_characters_that_are_not_separators() {
+    assert!(!applies(&fold("d")));
+    assert!(!applies(&fold(" d ")));
+    assert!(applies(&fold("di")));
+    assert!(
+        !applies(&fold("#g")),
+        "punctuation is spacing, like in a title"
+    );
+    assert!(applies(&fold("g#h")));
+    assert!(!applies(&fold("")));
+}
