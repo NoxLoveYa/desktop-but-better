@@ -144,7 +144,7 @@ pub(super) fn in_corner(pixels: &[u8], w: u32, h: u32) -> bool {
 }
 
 /// The pixels of `icon`: its colour bitmap, with the alpha it carries, or from its mask when it carries none.
-fn read_icon(icon: HICON) -> windows::core::Result<IconImage> {
+pub(super) fn read_icon(icon: HICON) -> windows::core::Result<IconImage> {
     let mut parts = ICONINFO::default();
     // SAFETY: `parts` is a live local; the two bitmaps it receives are ours and deleted below.
     unsafe { GetIconInfo(icon, &mut parts) }?;
