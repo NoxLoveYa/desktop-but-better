@@ -98,6 +98,20 @@ impl DockUi {
         }
     }
 
+    /// `WM_APP_BIN_KEY`: Explorer rewrote the bin's icon key.
+    pub fn on_bin_key(&mut self) {
+        if let Some(bin) = &mut self.shared.extras.bin {
+            bin.on_icon_key();
+        }
+    }
+
+    /// The session was unlocked (`WM_WTSSESSION_CHANGE`): an extra trigger for the bin's state.
+    pub fn on_unlock(&mut self) {
+        if let Some(bin) = &mut self.shared.extras.bin {
+            bin.on_unlock();
+        }
+    }
+
     /// `TIMER_BIN_SETTLE`: quiet after the last notification: one query.
     pub fn on_bin_timer(&mut self) {
         if let Some(bin) = &mut self.shared.extras.bin {

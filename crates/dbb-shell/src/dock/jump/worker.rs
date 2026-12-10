@@ -5,11 +5,12 @@
 //! items, the custom file and the documented lists, and cut them into sections. [`Worker`] is the thread around it: it
 //! parks on its channel (no timer, no watch), and every answer goes to a small mailbox before `notify(ticket)` tells
 //! the UI (`WM_APP_JUMP`). An answer nobody waits for any more only fills the cache. After [`IDLE`] without a job the
-//! thread ends, the cache with it; the next request starts it again (`dock::menus::jump`).
+//! thread ends; the cache and the log set ([`Memory`]) stay with the owner, and the next request starts a thread on them
+//! again (`dock::menus::jump`).
 
 use std::{
     collections::{HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -102,23 +103,37 @@ impl Source for System {
     }
 }
 
-/// The work of the worker thread.
-pub struct Engine<S> {
-    source: S,
+/// What the worker remembers: the cache and the AppIDs whose failure is already logged. It belongs to the UI side and
+/// outlives the thread (the thread ends after [`IDLE`]; the next one gets the same memory, so a right click after a quiet
+/// spell still hits the cache and a failure is not logged as new again).
+#[derive(Default)]
+pub struct Memory {
     cache: Cache<Sources>,
-    pick: PickNewWindow,
     /// AppIDs (hashed) whose failure is already logged.
     logged: HashSet<String>,
 }
 
+/// [`Memory`] shared by the owner and the thread that runs. Only one thread uses it at a time.
+pub type SharedMemory = Arc<Mutex<Memory>>;
+
+/// The work of the worker thread.
+pub struct Engine<S> {
+    source: S,
+    memory: SharedMemory,
+    pick: PickNewWindow,
+}
+
 impl<S: Source> Engine<S> {
-    pub fn new(source: S, pick: PickNewWindow) -> Self {
+    pub fn new(source: S, pick: PickNewWindow, memory: SharedMemory) -> Self {
         Self {
             source,
-            cache: Cache::default(),
+            memory,
             pick,
-            logged: HashSet::new(),
         }
+    }
+
+    fn memory(&self) -> MutexGuard<'_, Memory> {
+        self.memory.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The first candidate with a jump list file and the write times of its files.
@@ -131,9 +146,10 @@ impl<S: Source> Engine<S> {
 
     /// A failure is a `warn` once per AppID, then a `debug`; the text holds neither a path nor an item name (the AppID of
     /// an unpackaged exe is a path, so the log names its hash).
-    fn note(&mut self, app_id: &str, what: &str, error: &Error) {
+    fn note(&self, app_id: &str, what: &str, error: &Error) {
         let hash = appid::hash(app_id);
-        if self.logged.insert(format!("{hash}/{what}")) {
+        let first = self.memory().logged.insert(format!("{hash}/{what}"));
+        if first {
             log::warn!("jump list {hash}: {what}: {error}");
         } else {
             log::debug!("jump list {hash}: {what}: {error}");
@@ -141,7 +157,7 @@ impl<S: Source> Engine<S> {
     }
 
     /// Reads everything the sections need. Each part fails alone (3.9): the others still show.
-    fn read(&mut self, app_id: &str, stamp: Stamp) -> Sources {
+    fn read(&self, app_id: &str, stamp: Stamp) -> Sources {
         let mut sources = Sources::default();
         if stamp.automatic.is_some() {
             match self.source.pinned(app_id) {
@@ -169,7 +185,7 @@ impl<S: Source> Engine<S> {
     }
 
     /// The answer to one request: from the cache when the write times are unchanged, else read and cached.
-    pub fn answer(&mut self, req: &JumpRequest) -> Answer {
+    pub fn answer(&self, req: &JumpRequest) -> Answer {
         let Some((app_id, stamp)) = self.find(&req.ids) else {
             return Answer {
                 ticket: req.ticket,
@@ -177,11 +193,13 @@ impl<S: Source> Engine<S> {
                 list: JumpList::default(),
             };
         };
-        let sources = match self.cache.get(&app_id, stamp) {
+        // The lock is not held across the read: `note` takes it too.
+        let hit = self.memory().cache.get(&app_id, stamp);
+        let sources = match hit {
             Some(hit) => hit,
             None => {
                 let read = Arc::new(self.read(&app_id, stamp));
-                self.cache.put(&app_id, stamp, read.clone());
+                self.memory().cache.put(&app_id, stamp, read.clone());
                 read
             }
         };
@@ -200,8 +218,8 @@ impl<S: Source> Engine<S> {
 
     /// Removes one item from the Recent and Frequent lists of `app_id` and drops its cache entry. A failure is a `warn`;
     /// the row comes back on the next open.
-    pub fn remove(&mut self, app_id: &str, parsing_name: &str) -> bool {
-        self.cache.remove(app_id);
+    pub fn remove(&self, app_id: &str, parsing_name: &str) -> bool {
+        self.memory().cache.remove(app_id);
         match self.source.remove(app_id, parsing_name) {
             Ok(found) => found,
             Err(e) => {
@@ -247,8 +265,8 @@ enum Job {
     },
 }
 
-/// The `dbb-jump` thread. It ends after [`IDLE`] without a job, with its cache (the next right click reads the files
-/// again); [`Worker::is_running`] says so and the owner starts another one.
+/// The `dbb-jump` thread. It ends after [`IDLE`] without a job; its [`Memory`] stays with the owner, so the next thread
+/// (started by the owner when [`Worker::is_running`] says so) answers from the same cache.
 pub struct Worker {
     jobs: Outbox<Job>,
     mailbox: Arc<Mutex<Mailbox>>,
@@ -278,15 +296,21 @@ impl Drop for Sta {
 impl Worker {
     /// Starts the thread. `notify(ticket)` runs on it after the answer is in the mailbox (post `WM_APP_JUMP` with the
     /// ticket in `wParam`). `None` when the thread cannot start (the menu then has no jump list).
-    pub fn start(notify: impl Fn(u64) + Send + 'static, pick: PickNewWindow) -> Option<Self> {
-        Self::spawn(notify, pick, IDLE)
+    pub fn start(
+        notify: impl Fn(u64) + Send + 'static,
+        pick: PickNewWindow,
+        memory: SharedMemory,
+    ) -> Option<Self> {
+        Self::spawn(System, notify, pick, IDLE, memory)
     }
 
-    /// [`Worker::start`] with the idle time `idle` (the tests use a short one).
-    fn spawn(
+    /// [`Worker::start`] with the source `source` and the idle time `idle` (the tests use a fake and a short one).
+    pub(in crate::dock) fn spawn(
+        source: impl Source + Send + 'static,
         notify: impl Fn(u64) + Send + 'static,
         pick: PickNewWindow,
         idle: Duration,
+        memory: SharedMemory,
     ) -> Option<Self> {
         let (jobs, inbox) = idle_inbox::channel::<Job>();
         let mailbox = Arc::new(Mutex::new(Mailbox::default()));
@@ -295,7 +319,7 @@ impl Worker {
             .name("dbb-jump".into())
             .spawn(move || {
                 let _sta = Sta::enter();
-                let mut engine = Engine::new(System, pick);
+                let engine = Engine::new(source, pick, memory);
                 // Parked on the channel between jobs; ends when the `Worker` is dropped or after the idle time.
                 while let Some(job) = inbox.next(idle) {
                     match job {

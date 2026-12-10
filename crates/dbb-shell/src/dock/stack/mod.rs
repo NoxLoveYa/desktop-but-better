@@ -139,12 +139,19 @@ impl Stacks {
 
     /// Sends the request to the worker, started with the first one and again after its idle exit (the answers the old
     /// one left stay readable until it is replaced). A thread that ended between the check and the send is replaced once.
-    fn send(&mut self, mut request: Request) {
+    fn send(&mut self, request: Request) {
+        self.send_with(request, &mut || {
+            Worker::start(|| {
+                msgs::post(WM_APP_STACK, 0, 0);
+            })
+        });
+    }
+
+    /// [`Stacks::send`] with the way a thread is started (the tests start one with a short idle time).
+    fn send_with(&mut self, mut request: Request, start: &mut dyn FnMut() -> Option<Worker>) {
         for _ in 0..2 {
             if self.worker.as_ref().is_none_or(|w| !w.is_running()) {
-                self.worker = Worker::start(|| {
-                    msgs::post(WM_APP_STACK, 0, 0);
-                });
+                self.worker = start();
             }
             let Some(worker) = &self.worker else { return };
             match worker.send(request) {

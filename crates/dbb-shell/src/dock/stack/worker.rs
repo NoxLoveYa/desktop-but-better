@@ -69,7 +69,7 @@ impl Worker {
     }
 
     /// [`Worker::start`] with the idle time `idle` (the tests use a short one).
-    fn spawn(notify: impl Fn() + Send + 'static, idle: Duration) -> Option<Self> {
+    pub(super) fn spawn(notify: impl Fn() + Send + 'static, idle: Duration) -> Option<Self> {
         let (jobs, inbox) = idle_inbox::channel::<Request>();
         let answers: Mailbox = Arc::default();
         let out = answers.clone();

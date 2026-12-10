@@ -58,19 +58,26 @@ fn a_queued_job_is_served_before_the_exit() {
 }
 
 #[test]
-fn no_job_is_lost_when_sends_race_the_exit() {
-    // Every send either lands in the queue of a thread that serves it, or comes back as `Err`: counted over many races.
-    for _ in 0..200 {
-        let (out, inbox) = channel();
-        let served = std::thread::spawn(move || {
-            let mut n = 0;
-            while inbox.next(Duration::from_millis(1)).is_some() {
-                n += 1;
-            }
-            n
-        });
-        std::thread::sleep(Duration::from_millis(1));
-        let sent = (0..3).filter(|i| out.send(*i).is_ok()).count();
-        assert_eq!(served.join().unwrap(), sent);
+fn a_job_that_lands_while_the_gate_is_held_is_served_not_dropped() {
+    let (out, inbox) = channel();
+    {
+        // The exit's moment: the gate is locked. A job put in the queue now has to be served, not lost.
+        let _held = open(&out.gate);
+        out.jobs.send(1).unwrap();
+        assert_eq!(inbox.next(Duration::ZERO), Some(1));
     }
+    assert!(out.is_running(), "a served job leaves the gate open");
+    assert_eq!(inbox.next(Duration::ZERO), None);
+    assert!(!out.is_running(), "the empty queue closes it");
+    assert_eq!(out.send(2), Err(2));
+}
+
+#[test]
+fn a_dead_thread_closes_the_gate_so_the_next_request_starts_another() {
+    let (out, inbox) = channel();
+    // A worker that panicked dropped its inbox without closing the gate.
+    drop(inbox);
+    assert!(out.is_running(), "nothing has noticed yet");
+    assert_eq!(out.send(1), Err(1), "the job comes back");
+    assert!(!out.is_running(), "and the owner sees an ended thread");
 }

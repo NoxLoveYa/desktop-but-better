@@ -10,8 +10,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::appbar::{self, ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use crate::dock::wm as dock_wm;
 use crate::msgs::dock_extras::{
-    TIMER_BIN_SETTLE, TIMER_JUMP_BUDGET, TIMER_STACK_SETTLE, WM_APP_BIN, WM_APP_BIN_NOTIFY,
-    WM_APP_CORNER, WM_APP_DRAG_OUT, WM_APP_DROP, WM_APP_JUMP, WM_APP_STACK,
+    TIMER_BIN_SETTLE, TIMER_JUMP_BUDGET, TIMER_STACK_SETTLE, WM_APP_BIN, WM_APP_BIN_KEY,
+    WM_APP_BIN_NOTIFY, WM_APP_CORNER, WM_APP_DRAG_OUT, WM_APP_DROP, WM_APP_JUMP, WM_APP_STACK,
 };
 use crate::msgs::{self, *};
 use crate::reentry::Tag;
@@ -20,9 +20,9 @@ use crate::top_bar;
 
 use super::launch::LAUNCHER_ENV_CHANGED;
 use super::{
-    arm_relayout, extras, post_clock, post_wallpaper_changed, setting_is, wake_app, with_app, Quit,
-    END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SPI_SETSTICKYKEYS,
-    SPI_SETTHREADLOCALINPUTSETTINGS, SPI_SETWORKAREA, TASKBAR_CREATED,
+    arm_relayout, extras, post_clock, post_wallpaper_changed, setting_is, switch, wake_app,
+    with_app, Quit, END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST,
+    SPI_SETSTICKYKEYS, SPI_SETTHREADLOCALINPUTSETTINGS, SPI_SETWORKAREA, TASKBAR_CREATED,
 };
 
 pub(super) unsafe extern "system" fn app_proc(
@@ -248,6 +248,10 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
             with_app(tag, move |a| {
                 a.on_switch_session(change);
                 a.admin_environment_changed();
+                // The bin may have changed while the session was locked: one more query.
+                if switch::session_effect(change).locked == Some(false) {
+                    a.dock_ui.on_unlock();
+                }
                 // A locked or disconnected session reads no stats.
                 a.on_status_session(change);
             });
@@ -364,6 +368,7 @@ fn extras_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
             let (w, l) = (wp.0, lp.0);
             with_app(tag, move |a| a.dock_ui.on_bin_notify(w, l))
         }
+        WM_APP_BIN_KEY => with_app(tag, |a| a.dock_ui.on_bin_key()),
         WM_TIMER if wp.0 == TIMER_BIN_SETTLE => with_app(tag, |a| a.dock_ui.on_bin_timer()),
         WM_APP_BIN => with_app(tag, |a| a.dock_ui.on_bin(&mut a.docks)),
         WM_APP_CORNER => {

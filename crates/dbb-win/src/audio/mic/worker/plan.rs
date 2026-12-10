@@ -28,6 +28,18 @@ pub(super) fn plan<K: PartialEq>(have: &[K], now: &[K]) -> Plan {
     }
 }
 
+/// The watched sessions to let go when the session `key` disconnected: its watch (ascending). The session behind it is
+/// dead even if a new one is listed under the same key, so the next [`plan`] adds that one again.
+pub(super) fn forget<K: PartialEq>(have: &[K], key: &K) -> Vec<usize> {
+    (0..have.len()).filter(|&i| have[i] == *key).collect()
+}
+
+/// The key of a session whose instance identifier cannot be read: its device, its process and its place in the
+/// endpoint's listing, so two sessions of one process are two keys.
+pub(super) fn fallback_key(device_id: &str, pid: u32, index: u32) -> String {
+    format!("{device_id}#pid{pid}#{index}")
+}
+
 /// The processes looked up, by pid and creation time: an app that opens and closes the microphone again and again is
 /// one lookup, and a reused pid (another creation time) is looked up again.
 #[derive(Debug, Default)]

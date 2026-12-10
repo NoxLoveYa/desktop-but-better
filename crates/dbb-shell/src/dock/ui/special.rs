@@ -99,9 +99,13 @@ impl View {
                 name: item.name.clone(),
                 anchor,
             },
-            // The "Empty" row needs the count: the last known one (no query; the shell's notifications keep it).
+            // The "Empty" row needs the count: the last known one (no query on this thread); the worker queries meanwhile.
             Special::Bin => Request::Bin {
-                items: sh.extras.bin.as_ref().map_or(0, recycle::State::items),
+                items: sh
+                    .extras
+                    .bin
+                    .as_mut()
+                    .map_or(0, recycle::State::menu_opened),
                 anchor,
             },
             Special::None | Special::Start => return false,

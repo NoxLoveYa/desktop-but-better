@@ -131,8 +131,8 @@ pub fn drag_paths(owner: HWND, paths: &[PathBuf]) -> Result<DropEffect, String>;
 
 | Worker | Apartment | Starts | Parks | Ends |
 |---|---|---|---|---|
-| `dbb-jump` (jump lists) | STA | first dock icon menu with `dock.jump_lists` | on its channel | with the app |
-| `dbb-stack` (folder listing) | none (file APIs only) | first stack popover | on its channel | with the app |
+| `dbb-jump` (jump lists) | STA | first dock icon menu with `dock.jump_lists`, and again by the next one after an idle exit | on its channel | after 30 s without a job (`idle_inbox::IDLE`), or with the app; its cache and log set stay with the UI side |
+| `dbb-stack` (folder listing) | none (file APIs only) | first stack popover, and again by the next one after an idle exit | on its channel | after 30 s without a request, or with the app |
 | stack thumbnails | STA, an `IconCache` of the popover's own (`apps::icons::IconCache::new`) | popover open | — | dropped with the popover (the cache's worker ends) |
 | `dbb-recycle` (bin state, delete, empty) | STA | dock start with `dock.recycle_bin` | on its channel | with the app or when the setting goes off |
 | `dbb-recycle-ops` (delete only, bin off) | STA | first delete with `dock.recycle_bin` off | on its channel | with the app |
@@ -151,6 +151,7 @@ A parked thread costs no CPU; its stack is reserved, not committed.
 | `WM_APP + 0x88` | `WM_APP_CORNER` | corner window procedure | enter, dwell done, leave, button (§6.3) |
 | `WM_APP + 0x89` | `WM_APP_DROP` | drop target | `DropEvent` (payload in a thread-local queue, as `popup` does) |
 | `WM_APP + 0x8A` | `WM_APP_DRAG_OUT` | stack popover's `closed` | start `ole::drag_paths` on the next turn |
+| `WM_APP + 0x8B` | `WM_APP_BIN_KEY` | a thread-pool wait on the bin's `DefaultIcon` key | Explorer rewrote the key (§5.3) |
 | timer 18 | `TIMER_JUMP_BUDGET` (15 is the display's revert timer) | | the menu stops waiting for the jump list |
 | timer 16 | `TIMER_STACK_SETTLE` | | 200 ms quiet after a folder change, then one re-list |
 | timer 17 | `TIMER_BIN_SETTLE` | | 300 ms quiet after a bin notification, then one query |
@@ -303,7 +304,10 @@ arrive after the menu opened redraw it (the app already tells popups on `WM_APP_
   (log `debug`). An answer that comes later fills the cache only.
 - Cache in `dbb-jump`: per AppID the last `JumpList` with the write times of both files; a request whose files have the
   same write times answers from the cache (two `GetFileAttributesExW`, well under 1 ms). At most 32 AppIDs, least
-  recently used goes first. A removal or a changed write time drops the entry. No watch on the folders.
+  recently used goes first. A removal or a changed write time drops the entry. No watch on the folders. The cache (and
+  the set of AppIDs whose failure is already logged) is held on the UI side in an `Arc<Mutex<…>>` and handed to each
+  `dbb-jump` thread, so it outlives the thread's idle exit (§2.3): the first right click after a quiet spell still hits
+  it and stays inside the 150 ms budget.
 - Cost of a cold read [U, measure in JL1]: one `GetList` per known category, one compound file of at most a few hundred
   KB, one custom file of at most 1 MiB.
 
@@ -320,7 +324,8 @@ arrive after the menu opened redraw it (the app already tells popups on `WM_APP_
 
 ### 3.10 Idle cost
 
-None. No watch, no timer. The worker exists from the first right-click and parks. Memory: the cache, a few KB per app.
+None. No watch, no timer. The worker starts with the right click, parks on its channel and ends after 30 s without a job;
+the next right click starts a thread again on the same cache. Memory at rest: the cache, a few KB per app, and no thread.
 
 ---
 
@@ -432,8 +437,9 @@ restarts it, the taskbar stays restorable). That is why it is behind Shift and n
 
 ### 4.9 Idle cost
 
-Popover closed: nothing (no watch, no timer; `dbb-stack` parked; the thumbnail cache dropped). Open: one wait handle,
-one listing per change burst, thumbnails once.
+Popover closed: nothing (no watch, no timer; `dbb-stack` parked, and ended after 30 s without a request, started again by
+the next click; the thumbnail cache dropped). The last listing of each folder is kept on the UI side (§4.4), so the
+popover still opens with it after the thread ended. Open: one wait handle, one listing per change burst, thumbnails once.
 
 ---
 
@@ -468,10 +474,17 @@ full) stays. Here the two states are **two keys** read once each:
   (SHGetKnownFolderIDList(FOLDERID_RecycleBinFolder)), fRecursive: TRUE }])` [V for the call]. The handler takes the
   event with `SHChangeNotification_Lock` / `_Unlock` [V] and only arms `TIMER_BIN_SETTLE` (300 ms); the timer asks for one
   query. Whatever the event, the query is the truth. [U: which events a delete from Explorer, from another app's
-  `IFileOperation`, and an empty from Explorer each deliver for this registration.] `SHCNE_UPDATEIMAGE` is not
-  registered (the shell sends it for any icon update anywhere; full to empty arrives as create and delete events in the
-  bin), and an event id outside the registered set starts nothing.
-- Extra trigger: the end of our own delete or empty. The bin's right-click and the session unlock ask for no query.
+  `IFileOperation`, and an empty from Explorer each deliver for this registration; each event leaves one trace line
+  (`recycle bin: shell event 0x…`, `DBB_TRACE`) so the owner can check by hand.] `SHCNE_UPDATEIMAGE` is not registered
+  (the shell sends it for any icon update anywhere, and its item cannot be matched to the bin's icon reliably), and an
+  event id outside the registered set starts nothing.
+- Safety net for a full/empty change that arrives as no bin event: `IconKeyWatch` (`dbb-win`, `recycle_bin/icon_key.rs`)
+  watches the `DefaultIcon` key of §5.2 with `RegNotifyChangeKeyValue` (thread-agnostic, one-shot, re-armed on each
+  signal) on a thread-pool wait (`RegisterWaitForSingleObject`): no thread of ours, no timer, zero idle cost. A change
+  posts `WM_APP_BIN_KEY` and arms `TIMER_BIN_SETTLE` like a bin event (trace line `recycle bin: icon key changed`).
+  [U: that Explorer rewrites this key when the bin turns full or empty; the key may not exist, then nothing is watched.]
+- Extra triggers, all user-driven: the end of our own delete or empty; the bin's right-click (the worker queries while
+  the menu shows the last count); the session unlock. None runs at rest.
 - Start: one query when the dock starts with the bin on. `dock.recycle_bin` off: `SHChangeNotifyDeregister`, worker
   ends.
 

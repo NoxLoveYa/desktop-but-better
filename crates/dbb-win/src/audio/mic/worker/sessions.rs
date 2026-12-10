@@ -16,7 +16,7 @@ use windows::{
     },
 };
 
-use super::plan::{plan, Plan, ProcessCache};
+use super::plan::{fallback_key, forget, plan, Plan, ProcessCache};
 use crate::audio::app::Process;
 use crate::audio::mic::events::{Created, SessionEvents};
 use crate::audio::mic::{Activity, Job, Session};
@@ -135,7 +135,7 @@ impl Sessions {
                 let Ok(control) = (unsafe { list.GetSession(i) }) else {
                     continue;
                 };
-                if let Some((key, pid)) = app_session(&control, &capture.id) {
+                if let Some((key, pid)) = app_session(&control, &capture.id, i.unsigned_abs()) {
                     listed.push((key, control, capture.id.clone(), pid));
                 }
             }
@@ -143,11 +143,7 @@ impl Sessions {
         let have: Vec<&str> = self.watched.iter().map(|w| w.key.as_str()).collect();
         let now: Vec<&str> = listed.iter().map(|l| l.0.as_str()).collect();
         let Plan { drop, add } = plan(&have, &now);
-        let mut index = 0;
-        self.unwatch_where(|_| {
-            index += 1;
-            drop.binary_search(&(index - 1)).is_ok()
-        });
+        self.unwatch_indexes(&drop);
         for (i, (key, control, device_id, pid)) in listed.into_iter().enumerate() {
             if add.binary_search(&i).is_ok() {
                 self.watch(key, control, device_id, pid);
@@ -155,9 +151,27 @@ impl Sessions {
         }
     }
 
+    /// The session `key` disconnected: lets its watch go without waiting for the next listing (the object is dead, and a
+    /// session that comes under the same key must be watched afresh).
+    pub(super) fn forget(&mut self, key: &str) {
+        let have: Vec<&str> = self.watched.iter().map(|w| w.key.as_str()).collect();
+        let drop = forget(&have, &key);
+        self.unwatch_indexes(&drop);
+    }
+
+    /// Takes our events off the watched sessions at `drop` (ascending indexes into the watched list).
+    fn unwatch_indexes(&mut self, drop: &[usize]) {
+        let mut index = 0;
+        self.unwatch_where(|_| {
+            index += 1;
+            drop.binary_search(&(index - 1)).is_ok()
+        });
+    }
+
     fn watch(&mut self, key: String, control: IAudioSessionControl, device_id: String, pid: u32) {
         let events: IAudioSessionEvents = SessionEvents {
             jobs: self.jobs.clone(),
+            key: key.clone(),
         }
         .into();
         // SAFETY: the events stay registered until `unwatch_where`.
@@ -216,8 +230,13 @@ impl Sessions {
 }
 
 /// The instance identifier and the process id of a session that belongs to an app: not the system sounds session, not
-/// expired. A session whose identifier cannot be read is named after its device and process.
-fn app_session(control: &IAudioSessionControl, device_id: &str) -> Option<(String, u32)> {
+/// expired. A session whose identifier cannot be read is named after its device, its process and its `index` in the
+/// endpoint's listing ([`fallback_key`]).
+fn app_session(
+    control: &IAudioSessionControl,
+    device_id: &str,
+    index: u32,
+) -> Option<(String, u32)> {
     let control2 = control.cast::<IAudioSessionControl2>().ok()?;
     // SAFETY: plain COM calls. `S_OK` is "this is the system sounds session".
     let pid = unsafe {
@@ -228,7 +247,7 @@ fn app_session(control: &IAudioSessionControl, device_id: &str) -> Option<(Strin
         }
         control2.GetProcessId().ok().filter(|pid| *pid != 0)?
     };
-    let key = instance_id(&control2).unwrap_or_else(|| format!("{device_id}#pid{pid}"));
+    let key = instance_id(&control2).unwrap_or_else(|| fallback_key(device_id, pid, index));
     Some((key, pid))
 }
 

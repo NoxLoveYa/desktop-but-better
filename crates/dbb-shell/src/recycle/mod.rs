@@ -13,7 +13,10 @@
 //! `TIMER_BIN_SETTLE`, 300 ms); the timer asks the worker for one query ([`State::on_timer`]); the worker answers with
 //! `WM_APP_BIN` ([`State::on_events`]). Our own delete and empty end with a query of their own. No timer runs at rest.
 //! Only these start a query: the start, a bin event (`SHCNE_UPDATEIMAGE`, which the shell sends for any icon anywhere,
-//! is not registered), and our own delete or empty. Opening the bin's menu and unlocking the session ask for none.
+//! is not registered), a change of the bin's icon key in the registry (`WM_APP_BIN_KEY`, the safety net for a full/empty
+//! change that arrives as no bin event), our own delete or empty, and two user-driven moments: opening the bin's menu
+//! ([`State::menu_opened`]) and unlocking the session ([`State::on_unlock`]). Each of those asks the worker, so nothing
+//! waits on the UI thread, and none runs at rest. Every shell event and key change leaves one trace line.
 //!
 //! # The icon
 //!
@@ -27,10 +30,10 @@ mod worker;
 
 use std::path::PathBuf;
 
-use dbb_win::recycle_bin::{self, BinIcons, IconLocation, Registration};
+use dbb_win::recycle_bin::{self, BinIcons, IconKeyWatch, IconLocation, Registration};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
-use crate::msgs::dock_extras::{TIMER_BIN_SETTLE, WM_APP_BIN, WM_APP_BIN_NOTIFY};
+use crate::msgs::dock_extras::{TIMER_BIN_SETTLE, WM_APP_BIN, WM_APP_BIN_KEY, WM_APP_BIN_NOTIFY};
 use machine::{Machine, Out, Timer, SETTLE_MS};
 pub use recycler::Recycler;
 use worker::{Event, Job, Worker};
@@ -68,6 +71,8 @@ pub struct State {
     icons: Option<BinIcons>,
     /// `SHChangeNotifyRegister`; without it the state refreshes on the extra triggers only.
     _registration: Option<Registration>,
+    /// The watch on the bin's icon key (a pool wait, nothing runs at rest).
+    _icon_key: Option<IconKeyWatch>,
 }
 
 impl State {
@@ -83,16 +88,33 @@ impl State {
                 None
             }
         };
+        let icon_key = IconKeyWatch::start(move || {
+            crate::msgs::post(WM_APP_BIN_KEY, 0, 0);
+        });
+        if icon_key.is_none() {
+            log::debug!("recycle bin: the icon key is not watched");
+        }
         let mut state = Self {
             app,
             machine: Machine::default(),
             worker,
             icons: None,
             _registration: registration,
+            _icon_key: icon_key,
         };
-        let out = state.machine.ask();
-        state.apply(out);
+        state.ask();
         state
+    }
+
+    /// A query out of turn, answered through the worker: the bin's menu opened, the session was unlocked.
+    fn ask(&mut self) {
+        let out = self.machine.ask();
+        self.apply(out);
+    }
+
+    /// The session was unlocked (`WM_WTSSESSION_CHANGE`): the bin may have changed while it was locked.
+    pub fn on_unlock(&mut self) {
+        self.ask();
     }
 
     /// `WM_APP_BIN_NOTIFY` (`wParam`, `lParam` as the shell posted them): whatever the bin event, the query is the truth,
@@ -100,10 +122,20 @@ impl State {
     /// registered set starts nothing.
     pub fn on_notify(&mut self, wparam: usize, lparam: isize) {
         let event = recycle_bin::notification_event(WPARAM(wparam), LPARAM(lparam));
-        log::trace!("recycle bin: shell event {event:?}");
+        match event {
+            Some(id) => log::trace!("recycle bin: shell event {id:#x}"),
+            None => log::trace!("recycle bin: shell event unreadable"),
+        }
         if !worth_a_query(event) {
             return;
         }
+        let out = self.machine.notified();
+        self.apply(out);
+    }
+
+    /// `WM_APP_BIN_KEY`: Explorer rewrote the bin's icon key, so the bin changed state: the settle timer starts.
+    pub fn on_icon_key(&mut self) {
+        log::trace!("recycle bin: icon key changed");
         let out = self.machine.notified();
         self.apply(out);
     }
@@ -152,10 +184,12 @@ impl State {
         self.send(Job::Empty { owner: self.app });
     }
 
-    /// The last known item count, for the bin's menu ("Empty Recycle Bin" is off at 0). Opening a menu asks for no query:
-    /// the count is kept current by the shell's notifications, and the walk of every bin is not free. The only action
-    /// that empties the bin ends with a query of its own ([`State::empty`]).
-    pub fn items(&self) -> i64 {
+    /// The bin's menu is opening: the last known item count for it ("Empty Recycle Bin" is off at 0). It never queries on
+    /// this thread (the walk of every bin can take long); the worker's query, asked here, brings the count and the icon
+    /// up to date, and the next menu shows it. A user-driven moment, so it costs nothing at rest. "Empty" ends with a
+    /// query of its own ([`State::empty`]).
+    pub fn menu_opened(&mut self) -> i64 {
+        self.ask();
         self.machine.items()
     }
 

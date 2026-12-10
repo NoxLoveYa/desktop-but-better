@@ -99,6 +99,8 @@ enum Job {
     },
     /// An endpoint (of either flow) was added, removed or changed state: scan again when it is a capture one.
     DeviceEvent(String),
+    /// The watched session with this key (its instance identifier) disconnected: let it go, then scan again.
+    Disconnected(String),
     /// A session started or stopped, or a target's level or mute changed from outside: read again.
     Changed,
     SetMuted(bool),

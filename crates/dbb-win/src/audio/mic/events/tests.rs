@@ -47,3 +47,18 @@ fn the_mute_codes_differ_from_unseen() {
     assert_ne!(mute_code(true), MUTE_UNSEEN);
     assert_ne!(mute_code(false), mute_code(true));
 }
+
+#[test]
+fn a_disconnect_tells_the_worker_which_session_went() {
+    use windows::Win32::Media::Audio::{DisconnectReasonDeviceRemoval, IAudioSessionEvents};
+
+    let (jobs, rx) = std::sync::mpsc::channel();
+    let events: IAudioSessionEvents = SessionEvents {
+        jobs,
+        key: "device#session-1".into(),
+    }
+    .into();
+    // SAFETY: an in-process call on our own object; it only sends a job.
+    unsafe { events.OnSessionDisconnected(DisconnectReasonDeviceRemoval) }.unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Job::Disconnected(k)) if k == "device#session-1"));
+}
