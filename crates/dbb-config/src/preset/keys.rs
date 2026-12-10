@@ -94,6 +94,9 @@ pub const LOCAL_KEYS: &[&str] = &[
     "launcher.file_search",
     "launcher.recent_files",
     "launcher.history",
+    "launcher.windows",
+    "launcher.commands",
+    "launcher.web_engine",
     "launcher.pinned",
     // A pasted preset must never ask for an administrator helper (`docs/window-switching.md` 2.8).
     "apps.admin_windows",

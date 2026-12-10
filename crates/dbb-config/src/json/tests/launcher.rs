@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::Launcher;
+use crate::{Launcher, WebEngine};
 
 fn at<'a>(v: &'a Value, dotted: &str) -> Option<&'a Value> {
     dotted.split('.').try_fold(v, |v, part| v.get(part))
@@ -21,6 +21,9 @@ fn the_code_defaults_keep_the_launcher_off_and_its_options_on() {
             file_search: true,
             recent_files: true,
             history: true,
+            windows: true,
+            commands: true,
+            web_engine: WebEngine::DuckDuckGo,
             pinned: None,
         }
     );
@@ -40,26 +43,32 @@ fn the_written_defaults_name_every_key_but_the_absent_pins() {
         ("launcher.file_search", true),
         ("launcher.recent_files", true),
         ("launcher.history", true),
+        ("launcher.windows", true),
+        ("launcher.commands", true),
     ] {
         assert_eq!(at(&v, key), Some(&json!(want)), "{key}");
     }
+    assert_eq!(at(&v, "launcher.web_engine"), Some(&json!("duckduckgo")));
     assert_eq!(at(&v, "launcher.pinned"), None);
 }
 
 #[test]
 fn every_launcher_key_survives_a_round_trip() {
-    for pinned in [
-        None,
-        Some(Vec::new()),
-        Some(vec![
-            pin(Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), None),
-            Pin {
-                path: Some(r"C:\Program Files\App\app.exe".into()),
-                args: Some("--x".into()),
-                name: Some("App".into()),
-                ..Pin::default()
-            },
-        ]),
+    let full = vec![
+        pin(Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App"), None),
+        Pin {
+            path: Some(r"C:\Program Files\App\app.exe".into()),
+            args: Some("--x".into()),
+            name: Some("App".into()),
+            ..Pin::default()
+        },
+    ];
+    for (pinned, web_engine) in [
+        (None, WebEngine::Google),
+        (Some(Vec::new()), WebEngine::Bing),
+        (Some(full), WebEngine::Brave),
+        (None, WebEngine::Startpage),
+        (None, WebEngine::DuckDuckGo),
     ] {
         let s = Settings {
             launcher: Launcher {
@@ -68,6 +77,9 @@ fn every_launcher_key_survives_a_round_trip() {
                 file_search: false,
                 recent_files: false,
                 history: false,
+                windows: false,
+                commands: false,
+                web_engine,
                 pinned,
             },
             ..Settings::default()
@@ -136,6 +148,30 @@ fn bad_values_fall_back_with_a_warning_each() {
 }
 
 #[test]
+fn the_new_keys_fall_back_with_a_warning_each() {
+    // An engine this build does not know (a name from a newer version, a typo, a wrong type) loads as DuckDuckGo.
+    for bad in [r#""ecosia""#, r#""Google""#, "3", "null", r#""""#] {
+        let p = parse(&format!(
+            r#"{{"launcher": {{"web_engine": {bad}, "windows": "no", "commands": 1}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(p.settings.launcher, Launcher::default(), "{bad}");
+        assert_eq!(p.warnings.len(), 3, "{bad}: {:?}", p.warnings);
+        let engine: Vec<_> = p
+            .warnings
+            .iter()
+            .filter(|w| w.starts_with("launcher.web_engine:"))
+            .collect();
+        assert_eq!(engine.len(), 1, "{bad}: {:?}", p.warnings);
+        assert!(engine[0].contains("duckduckgo, google, bing, brave, startpage"));
+    }
+    let p = parse(r#"{"launcher": {"web_engine": "startpage", "windows": false}}"#).unwrap();
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert_eq!(p.settings.launcher.web_engine, WebEngine::Startpage);
+    assert!(!p.settings.launcher.windows && p.settings.launcher.commands);
+}
+
+#[test]
 fn a_pin_with_neither_aumid_nor_path_is_dropped_and_the_list_stays_the_users() {
     let p = parse(r#"{"launcher": {"pinned": [{"name": "x"}]}}"#).unwrap();
     assert_eq!(p.settings.launcher.pinned, Some(Vec::new()));
@@ -166,6 +202,15 @@ fn the_diff_names_each_launcher_key() {
         ["launcher.recent_files"]
     );
     assert_eq!(change(|s| s.launcher.history = false), ["launcher.history"]);
+    assert_eq!(change(|s| s.launcher.windows = false), ["launcher.windows"]);
+    assert_eq!(
+        change(|s| s.launcher.commands = false),
+        ["launcher.commands"]
+    );
+    assert_eq!(
+        change(|s| s.launcher.web_engine = WebEngine::Brave),
+        ["launcher.web_engine"]
+    );
     // Absent to empty is a change, and so is the way back; the dock's pins are another key.
     assert_eq!(
         change(|s| s.launcher.pinned = Some(Vec::new())),
@@ -194,12 +239,16 @@ fn a_launcher_key_is_written_into_the_file_only_when_it_changes() {
     let old = Settings::default();
     let mut new = old.clone();
     new.launcher.enabled = true;
+    new.launcher.web_engine = WebEngine::Google;
+    new.launcher.commands = false;
     new.launcher.pinned = Some(Vec::new());
     let mut root = Obj::new();
     apply_changes(&mut root, &old, &new, &[]);
     assert_eq!(
         Value::Object(root),
-        json!({"launcher": {"enabled": true, "pinned": []}})
+        json!({"launcher": {
+            "enabled": true, "commands": false, "web_engine": "google", "pinned": []
+        }})
     );
 }
 
