@@ -718,6 +718,8 @@ Behaviour and technique only, no code:
 
 ## 11. Decisions for the owner
 
+**Answered (owner, 2026-12-10):** every recommendation is taken (D1–D11 all **(a)**).
+
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
 | D1 | Order in the right group | (a) `… chevron, stats, volume, Bluetooth, network, battery, keyboard, bell` (§3.1); (b) keyboard next to the clock side like Windows (innermost); (c) stats left of the tray row | **(a)**: stats goes first on a narrow bar, the keyboard code stays near the edge like macOS's input menu, and the chevron still never moves |
