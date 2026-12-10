@@ -1,12 +1,22 @@
-//! The real [`Runner`]: the shell's own launch thread, "Show in Explorer", the clipboard and the power call.
+//! The real [`Runner`]: the shell's own launch thread, "Show in Explorer", the clipboard, the power call, the run
+//! lines, `WM_CLOSE` and the end of processes.
 
+use dbb_launcher::intent::ProcRef;
+use dbb_win::process::{self, EndError};
 use dbb_win::session::PowerAction;
 use dbb_win::{clipboard, session};
 
-use super::{PowerDone, Runner};
+use super::{EndDone, PowerDone, RunDone, Runner};
 use crate::actions::{self, Step};
-use crate::apps::launch::{self, allow_foreground, Target};
-use crate::apps::pending;
+use crate::apps::launch::{self, allow_foreground, Line, Target};
+use crate::apps::{focus, pending};
+use crate::launcher::commands::run::{self, RunError};
+use crate::launcher::commands::Ended;
+
+/// `ERROR_FILE_NOT_FOUND`: the answer for a line with nothing to run.
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+/// `ERROR_CANCELLED`: the UAC prompt was declined.
+const ERROR_CANCELLED: u32 = 1223;
 
 /// What the launcher does for real.
 pub(in crate::launcher) struct RealRunner;
@@ -92,6 +102,63 @@ impl Runner for RealRunner {
                 log::warn!("launcher: {action:?} did not start: {e}");
             }
             done(result);
+        });
+    }
+
+    fn run_line(&self, line: String, admin: bool, done: RunDone) {
+        allow_foreground();
+        spawn("dbb-launch-run", move || {
+            let result = match run::prepare(&line, admin) {
+                Some(prepared) => launch::execute_line(&prepared).map_err(|code| RunError {
+                    code,
+                    file: prepared.file,
+                }),
+                None => Err(RunError {
+                    code: ERROR_FILE_NOT_FOUND,
+                    file: line,
+                }),
+            };
+            done(result);
+        });
+    }
+
+    fn execute(&self, line: Line, what: &'static str) {
+        allow_foreground();
+        spawn("dbb-launch-line", move || {
+            match launch::execute_line(&line) {
+                Ok(()) => {}
+                // The UAC prompt was declined.
+                Err(ERROR_CANCELLED) => log::debug!("launcher: {what}: cancelled"),
+                Err(code) => log::warn!("launcher: {what} failed: error {code}"),
+            }
+        });
+    }
+
+    fn system_dir(&self) -> Option<String> {
+        dbb_win::run::system_dir()
+    }
+
+    fn close_window(&self, hwnd: i64) {
+        focus::close(hwnd as isize);
+    }
+
+    fn end_processes(&self, procs: Vec<ProcRef>, done: EndDone) {
+        spawn("dbb-launcher-end", move || {
+            let refused = procs
+                .iter()
+                .filter(|p| match process::end(p.pid, p.created) {
+                    Ok(()) | Err(EndError::Gone) => false,
+                    Err(e) => {
+                        log::debug!("launcher: a process was not ended: {e:?}");
+                        true
+                    }
+                })
+                .copied()
+                .collect();
+            done(Ended {
+                refused,
+                list: process::list(),
+            });
         });
     }
 }

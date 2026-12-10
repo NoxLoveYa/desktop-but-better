@@ -51,7 +51,7 @@ impl FileIndex for Index {
 
 /// Runs `body` on a thread named `name`; a thread that cannot start is one `warn` line and the work is skipped.
 /// Whether the thread started.
-fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> bool {
+pub(super) fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> bool {
     match std::thread::Builder::new().name(name.into()).spawn(body) {
         Ok(_) => true,
         Err(e) => {
@@ -183,6 +183,18 @@ impl Os for System {
                 mail.push(Msg::User(name));
             }
         });
+    }
+
+    fn read_procs(&self, mail: Arc<Mailbox>, token: u64) {
+        super::cmd_reads::spawn_procs(mail, token);
+    }
+
+    fn read_run_words(&self, mail: Arc<Mailbox>, token: u64) -> bool {
+        super::cmd_reads::spawn_words(mail, token)
+    }
+
+    fn tick(&self) -> u32 {
+        crate::apps::focus::tick_now()
     }
 
     fn recent_tracking(&self) -> bool {

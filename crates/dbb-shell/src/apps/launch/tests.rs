@@ -15,6 +15,13 @@ fn a_launch_never_runs_on_the_calling_thread() {
 }
 
 #[test]
+fn a_win32_error_comes_out_of_its_hresult() {
+    assert_eq!(win32_code(0x8007_0002_u32 as i32), 2, "file not found");
+    assert_eq!(win32_code(0x8007_04C7_u32 as i32), 1223, "cancelled");
+    assert_eq!(win32_code(0x8000_4005_u32 as i32), 0x8000_4005, "another HRESULT stays whole");
+}
+
+#[test]
 fn attempts_prefer_the_aumid_then_the_path() {
     let t = Target {
         aumid: Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()),

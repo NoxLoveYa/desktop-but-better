@@ -271,3 +271,37 @@ fn without_a_folder_nothing_is_read_or_written() {
     assert!(h.usage().weight("app:notepad", 10) > 0.0);
     h.apply(true, false);
 }
+
+#[test]
+fn a_run_line_is_written_with_the_picks_and_read_back() {
+    let dir = TempDir::new("hist-run");
+    let mut h = history(&dir);
+    h.apply(true, true);
+    let t0 = Instant::now();
+    h.record_run("notepad x.txt", t0);
+    h.record_run("cmd /k ver", t0);
+    h.record_run("NOTEPAD X.TXT", t0);
+    assert_eq!(h.deadline(), Some(at(t0, 5)));
+    h.write_if_due(at(t0, 5));
+    assert_eq!(on_file(&dir).runs(), ["cmd /k ver", "NOTEPAD X.TXT"]);
+}
+
+#[test]
+fn run_lines_are_forgotten_one_by_one_and_never_recorded_with_the_history_off() {
+    let dir = TempDir::new("hist-run-off");
+    let mut h = history(&dir);
+    let t0 = Instant::now();
+    h.record_run("notepad", t0);
+    assert!(h.usage().runs().is_empty());
+    assert_eq!(h.deadline(), None);
+    h.apply(true, true);
+    h.record_run("notepad", t0);
+    h.record_run("cmd", t0);
+    h.flush();
+    h.forget_run("Notepad", at(t0, 1));
+    assert_eq!(h.usage().runs(), ["cmd"]);
+    assert_eq!(h.deadline(), Some(at(t0, 6)));
+    h.apply(true, false);
+    assert!(h.usage().runs().is_empty());
+    assert!(!dir.path(FILE_NAME).exists(), "the runs go with the file");
+}

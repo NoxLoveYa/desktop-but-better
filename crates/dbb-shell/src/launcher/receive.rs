@@ -1,6 +1,6 @@
 //! What the mailbox delivers (`docs/start-launcher.md` 3, 4.2, 4.5, 5, 7, 7.1): the lists of the workers (apps, Control
 //! Panel, places), the file
-//! answers, the recent files, the Windows Update answer, the account name and the answer of a power call, taken on
+//! answers, the recent files, the Windows Update answer, the account name, the answer of a power call, the process listing, the run words and the answer of a run, taken on
 //! the UI thread's turn. A message of a worker that was stopped (another epoch), an answer of an older file
 //! generation and a read that a newer one supersedes are dropped here.
 
@@ -69,6 +69,12 @@ impl Launcher {
             Msg::Updates { epoch, answer } => return self.updates.answered(epoch, answer, now),
             Msg::User(name) => return std::mem::replace(&mut self.user, name.clone()) != name,
             Msg::Power { action, result } => return self.power_result(action, result, now),
+            Msg::Procs { token, answer } => return self.procs_answer(token, answer),
+            Msg::Ended { refused } => return self.ended(&refused),
+            Msg::RunWords { token, words } => {
+                return self.cmd.on && self.cmd.words.answered(token, words, now);
+            }
+            Msg::Ran { line, tick, result } => return self.ran(line, tick, result),
         }
         false
     }
