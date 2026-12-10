@@ -16,7 +16,8 @@ pub const SPARK_BARS: usize = 10;
 /// The most glyphs the item shows: CPU, memory, GPU and the thermometer (or, without the GPU's load, a GPU glyph in front
 /// of the thermometer).
 pub const MAX_STAT_GLYPHS: usize = 4;
-/// The opacity of the GPU temperature (its thermometer and its value), and of the divider before it.
+/// The opacity of the GPU temperature (its thermometer and its value), and of the divider before it. In high contrast the
+/// painter draws all three solid (`bars::paint_status`).
 pub const TEMP_OPACITY: f32 = 0.62;
 pub const DIVIDER_OPACITY: f32 = 0.28;
 /// A bar's width and the space between two bars, at 100 %.
@@ -246,7 +247,13 @@ pub(super) fn item(
         item: Item::Stats,
         rect: g.plate(left, left + width),
     });
-    let divider_h = divider_height(measure, style);
+    // Measured only when a divider is placed: the line height costs a GDI call.
+    let has_divider = parts.iter().any(|m| m.lead.contains(&Piece::Divider));
+    let divider_h = if has_divider {
+        divider_height(measure, style)
+    } else {
+        0
+    };
     let mut placed = StatsPlaced {
         texts: Vec::new(),
         sparks: Vec::new(),
@@ -262,7 +269,8 @@ pub(super) fn item(
     Some(placed)
 }
 
-/// The height of the divider: its share of the text's ink height (`0` when nothing can be measured).
+/// The height of the divider: its share of the text's line height, the image's height less its two paddings (`0` when
+/// nothing can be measured).
 fn divider_height(measure: &dyn Measure, style: TextStyle) -> i32 {
     let ink = measure
         .image("0", style)

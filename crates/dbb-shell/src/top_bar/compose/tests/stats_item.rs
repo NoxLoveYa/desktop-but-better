@@ -101,7 +101,30 @@ fn the_divider_is_one_pixel_wide_about_55_percent_of_the_text_tall_and_centred()
     // The text's ink is 21 - 2 * 2 = 17 px tall: 55 % is 9 px.
     assert_eq!((divider.width(), divider.height()), (1, 9));
     assert_eq!(divider.top, (37 - 9) / 2);
-    assert_eq!((DIVIDER_OPACITY, TEMP_OPACITY), (0.28, 0.62));
+}
+
+#[test]
+fn at_144_dpi_the_glyphs_are_24_px_and_the_thermometer_18() {
+    let f = frame(&Inputs {
+        dpi: 144,
+        strip_h: scale(37, 144),
+        stats: Some(stats_of(["12%", "40%", "62°"])),
+        ..everything()
+    });
+    let placed = f.stats.unwrap();
+    assert_eq!(
+        drawn(&placed),
+        [
+            (Glyph::StatCpu, 24),
+            (Glyph::StatGpu, 24),
+            (Glyph::StatTemp, 18)
+        ]
+    );
+    // The divider's 1 px scales like every design size.
+    assert_eq!(placed.divider.unwrap().width(), scale(1, 144));
+    for g in &placed.glyphs {
+        assert_eq!(g.rect.top, (scale(37, 144) - g.rect.height()) / 2);
+    }
 }
 
 #[test]
