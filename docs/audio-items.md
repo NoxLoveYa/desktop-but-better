@@ -248,7 +248,11 @@ where the user can change it. Revisit if the owner asks.
 
 - **Place:** right group, **left of the speaker**. From the edge inwards: bell, battery, network, volume, **microphone**,
   then the tray row and the media item. The speaker, which the wheel targets most, never moves when the mic glyph comes
-  and goes; only what is left of it shifts, as it does when the tray row changes. The other order (mic right of the
+  and goes; only what is left of it shifts, as it does when the tray row changes. **Built (WP6):** the display item (the
+  sun, `top_bar.display`) is left of the microphone, so the order is bell, battery, network, volume, microphone, display,
+  tray row, media. The microphone is next to the speaker because it matters more on a narrow bar: the bar gives up the
+  media item, the tray row and the sun before it. The sun shifts by one slot when the microphone comes and goes; it is
+  the rarest click of the group. The other order (mic right of the
   speaker, `[🔊][🎤][wifi]`) is decision D6. On a narrow bar the mic is given up after the tray row and before the
   speaker.
 - **Box:** `MIC_PX` 18, like `VOLUME_PX`, in a plate `2 × pad` wider. New glyphs, our own drawings: `Glyph::Mic` (capsule
@@ -484,7 +488,8 @@ pub fn set_default(id: &str);   // Job::SetDefault { id }: §4.2 and §4.3
   - Enumerator is `PKEY_Device_EnumeratorName`: `ROOT` overrides the form factor with Virtual. VB-Audio, Steam
     Streaming and NVIDIA Broadcast are expected to be root-enumerated `[U]`; WP0 records the real values on the owner's
     PC. `BTHENUM`, `BTHHFENUM`, `BTHLEDEVICE`, `USB` and `HDAUDIO` keep the form factor.
-  - The table is extended only from WP0's measurements.
+  - The table is extended only from WP0's measurements. **WP0 corrected it (§12.3): a capture side (Microphone (4), and
+    LineLevel is not a speaker there) and `SWD` → Virtual. Build WP1 from §12.3, not from the list above.**
 - **`label_of(desc, adapter, friendly) -> (String, Option<String>)`** (pure): the main text is `desc`, the dimmed text
   is `adapter`. Missing parts fall back to splitting `friendly` at its last " (" pair, then to the whole friendly name.
 - The device list is **not** capped in the service. The popover sorts, hides and caps (§3.2), so the default can never
@@ -776,7 +781,170 @@ its files.
 
 ## 12. Measurements (filled in by WP0)
 
-*Empty until the probe runs on the owner's PC.*
+`spikes/audio-probe`, run once on the owner's PC (Windows 11 build 26300, 2026-12-10, `audio-probe.exe` with no
+arguments, read-only; `--switch` was built and **not run**). Ids are shortened to `r:` (render) or `c:` (capture) plus the
+first 8 hex digits of the endpoint GUID; the full id is `{0.0.0.00000000}.{guid}` (render) or `{0.0.1.00000000}.{guid}`
+(capture). Image paths are shortened to the file name.
+
+### 12.1 Endpoints
+
+Render: **24 endpoints, 7 active** (14 NOTPRESENT stale entries from past drivers and USB ports, 2 UNPLUGGED, 1 DISABLED).
+The all-states list is more than three times the active one. Capture: **13 endpoints, 4 active**. Active ones:
+
+| id | friendly name | DeviceDesc | interface | form factor | enumerator | roles |
+|---|---|---|---|---|---|---|
+| r:e28243ce | Speakers (Realtek USB Audio) | Speakers | Realtek USB Audio | Speakers (1) | USB | console, multimedia, communications |
+| r:9e495df8 | Headset Earphone (SCUF OMEGA WIRELESS RECEIVER) | Headset Earphone | SCUF OMEGA WIRELESS RECEIVER | Headset (5) | USB | - |
+| r:3db50970 | Realtek Digital Output (Realtek USB Audio) | Realtek Digital Output | Realtek USB Audio | SPDIF (8) | USB | - |
+| r:a7af8b21 | XG27AQWMG (NVIDIA High Definition Audio) | XG27AQWMG | NVIDIA High Definition Audio | DigitalAudioDisplayDevice (9) | HDAUDIO | - |
+| r:f0e023ab | XG27AQDMG (NVIDIA High Definition Audio) | XG27AQDMG | NVIDIA High Definition Audio | DigitalAudioDisplayDevice (9) | HDAUDIO | - |
+| r:a0050791 | CABLE Input (VB-Audio Virtual Cable) | CABLE Input | VB-Audio Virtual Cable | Speakers (1) | **ROOT** | - |
+| r:8fb72111 | CABLE In 16ch (VB-Audio Virtual Cable) | CABLE In 16ch | VB-Audio Virtual Cable | LineLevel (2) | **ROOT** | - |
+| c:8fe7b982 | CABLE Output (VB-Audio Virtual Cable) | CABLE Output | VB-Audio Virtual Cable | LineLevel (2) | **ROOT** | console, multimedia, communications |
+| c:7e8f6468 | Microphone (HyperX QuadCast 2 S) | Microphone | HyperX QuadCast 2 S | Microphone (4) | USB | - |
+| c:73f32f69 | Headset Microphone (SCUF OMEGA WIRELESS RECEIVER) | Headset Microphone | SCUF OMEGA WIRELESS RECEIVER | Headset (5) | USB | - |
+| c:1e994e01 | Microphone (W4GS) | Microphone | W4GS | Microphone (4) | USB | - |
+
+Inactive ones worth knowing (not listed by the popover, which enumerates `DEVICE_STATE_ACTIVE`): render `r:63e885e7`
+Headphones (HyperX QuadCast 2 S) UNPLUGGED, `r:1423656b` Headphones (Realtek USB Audio) UNPLUGGED, `r:db1c31af` Speakers
+(**Sonic Studio Virtual Mixer**) DISABLED, enumerator **SWD**, form factor Speakers (1); capture `c:a04e62eb` Microphone
+(Sonic Studio Virtual Mixer) DISABLED, SWD; `c:c315d6b3` Stereo Mix (Realtek USB Audio) DISABLED, form factor
+UnknownFormFactor (10). `r:9aae130e` is NOTPRESENT with **no friendly name and no interface name** (`DeviceDesc`
+"Speakers", ROOT, form factor 9).
+
+**Not on this PC:** Steam Streaming Speakers, NVIDIA Broadcast endpoints, Voicemeeter, any Bluetooth (`BTHENUM`,
+`BTHHFENUM`, `BTHLEDEVICE`) or remote-audio endpoint. The §7.1 expectations for those stay `[U]`.
+
+### 12.2 What the facts say for the popover (§3.1, §7.1)
+
+- **`friendly == "DeviceDesc (interface)"` for every endpoint that has all three.** So `label_of(desc, adapter, friendly)`
+  can take desc and interface directly; the "split at the last ` (`" fallback is needed only for an endpoint without the
+  two properties (the one NOTPRESENT ROOT entry above), which is never active.
+- `DeviceDesc` alone is **generic for most USB devices** ("Speakers", "Headset Earphone", "Microphone") and the device
+  shows only in the interface name ("Realtek USB Audio", "SCUF OMEGA WIRELESS RECEIVER", "HyperX QuadCast 2 S"). It is
+  **specific for monitors** (the monitor's model, "XG27AQWMG") and virtual cables ("CABLE Input"). Both parts are needed
+  in the row, as §3.2 draws it: "Speakers · Realtek USB Audio", "XG27AQWMG · NVIDIA High Definition Audio".
+- The two monitors are told apart by `DeviceDesc` (XG27AQWMG vs XG27AQDMG); the same adapter string
+  ("NVIDIA High Definition Audio") repeats, so the dimmed part must not be the only text.
+- Two virtual cable endpoints share the interface name. `DeviceDesc` tells them apart ("CABLE Input", "CABLE In 16ch").
+- The current default render here is **the speakers**, not a headset. The default capture is **CABLE Output**, a virtual
+  cable, not a physical mic (§12.4).
+- Roles are **not split** on either flow (console, multimedia and communications are on one device each), so `roles_to_set`
+  moves all three here, which is its "not split" branch. The split branch cannot be checked on this PC today.
+
+### 12.3 `kind_of` table: confirmed and corrected
+
+| Rule in §7.1 | Result |
+|---|---|
+| Headset (5) → Headset | **confirmed** (SCUF, USB) |
+| Headphones (3) → Headphones | **confirmed** (seen unplugged only) |
+| Speakers (1) → Speakers | **confirmed** (Realtek USB) |
+| SPDIF (8) → Digital | **confirmed** (Realtek Digital Output, active) |
+| DigitalAudioDisplayDevice (9) → Display | **confirmed** (two monitors, HDAUDIO) |
+| `ROOT` overrides the form factor with Virtual | **confirmed and needed**: VB-Audio's two render endpoints report Speakers (1) and LineLevel (2), so without the override they would read as speakers. The capture cable reports LineLevel (2) |
+| LineLevel (2) → Speakers | **wrong for capture**: capture "Line In" (LineLevel) is not a speaker. Make the table flow-aware (below) |
+| UnknownFormFactor (10) → Unknown | **confirmed** (capture only: "Stereo Mix", "Internal AUX Jack") |
+| Remote (0), Handset (6), UnknownDigitalPassthrough (7) | **not seen**; keep as written |
+| `BTHENUM`, `BTHHFENUM`, `BTHLEDEVICE`, `USB`, `HDAUDIO` keep the form factor | `USB` and `HDAUDIO` confirmed; the Bluetooth ones not seen |
+
+Corrections to make in WP1:
+
+1. **Add a capture side.** `Microphone (4)` appears on two of the four active capture endpoints and is missing from §7.1.
+   Add `DeviceKind::Microphone` (a new glyph in WP4, or reuse `Mic`) and make `kind_of` take the flow:
+   - capture: Microphone (4) → Microphone, Headset (5) and Handset (6) → Headset, LineLevel (2) → LineIn (or Unknown),
+     10 → Unknown;
+   - render: the table above, unchanged.
+2. **ROOT-only virtual detection is not enough in general.** The Sonic Studio Virtual Mixer endpoints (disabled today, but a
+   driver the owner may re-enable) are enumerated by **`SWD`** and report Speakers (1). Add `SWD` → Virtual. One sample:
+   say so in a comment, and do not extend it further without another measurement.
+3. `label_of` needs the "friendly name missing" branch only for endpoints that are not active; keep it (cheap, tested).
+
+### 12.4 Sessions
+
+Render, 7 active endpoints: **13 sessions**. Capture, 4 active endpoints: **8 sessions**.
+
+- **Every active endpoint of both flows has exactly one system session**: pid 0, state Inactive,
+  `IsSystemSoundsSession` true (`S_OK`), display name the resource string
+  `@%SystemRoot%\System32\AudioSrv.Dll,-202`. So **§5.2 must skip system sessions on capture endpoints too** (it says so),
+  and `GetProcessId` returns 0 for it. The `@` string appears only here; every other display name is empty except
+  Spotify's ("Spotify"). The §6.1 `SHLoadIndirectString` branch is therefore only for apps that set a resource string; the
+  system session never reaches it because its name is fixed.
+- `GetSessionIdentifier` holds the image path in NT form (`\Device\HarddiskVolume6\...exe`), usable as a fallback group key
+  if `OpenProcess` fails.
+- **Render sessions** (all on r:e28243ce, the default speakers, except one):
+  - Discord: pid A **Active**, pid B Inactive, both `Discord.exe` → two processes, one image path → **one row** under the
+    §6.1 group key.
+  - `nvcontainer.exe` (NVIDIA Container): Active.
+  - Spotify: Inactive, display name "Spotify".
+  - Steam: Inactive.
+  - `better-mic.exe`: Active on **r:a0050791 (CABLE Input)** only.
+  - The other six active endpoints carry only the system session.
+- **Capture sessions:**
+  - c:8fe7b982 (CABLE Output, the default for every role): `nvcontainer.exe` **Active**, `Discord.exe` **Active**,
+    `steam.exe` Inactive, plus the system session.
+  - c:7e8f6468 (HyperX QuadCast): `better-mic.exe` **Active** (an app of the owner's, in `E:\project\Better-Mic`) plus the
+    system session.
+  - c:73f32f69 and c:1e994e01 (headset mic, W4GS): system session only.
+
+### 12.5 §5.2 assumptions: kept, killed, open
+
+| Assumption | Verdict |
+|---|---|
+| Capture sessions on active capture endpoints show a running app as `Active`, with its image | **Kept.** Three apps show as Active at idle |
+| Discord shows as a capture session | **Kept.** `Discord.exe` is Active on the capture cable. I did not check whether the owner was in a voice channel at the time; with an Active capture and an Active render session on the speakers, it very likely was |
+| The in-use dot would be lit by an always-on capturer, so an ignore list is needed | **Kept, and worse than assumed.** Besides Discord, two other apps hold an Active capture session at idle: `nvcontainer.exe` and the owner's `better-mic.exe`. With an empty ignore list (the default) the dot never goes out |
+| NVIDIA Broadcast captures the **physical** mic, image `nvidia broadcast.exe` | **Killed in both parts.** The process is `nvcontainer.exe` (NVIDIA Container, which hosts other NVIDIA services than Broadcast), and it captures **CABLE Output**, not a physical mic. There is no Broadcast endpoint on this PC. The ignore list's example image name in §5.2 and §8 is wrong for this PC; the ignore row's name is the image (`nvcontainer.exe`) |
+| Voicemeeter sessions | **Open.** Voicemeeter is not installed; nothing measured |
+| Chrome or Edge, Teams, WebView2 | **Open.** Not running at probe time |
+| "The default capture is a physical mic" (popover's current-input row) | **Wrong here.** The default is the VB-Audio cable, which the popover shows with the Virtual glyph. Mute toggles `CABLE Output`'s endpoint mute. Inferred from the sessions (not tested): that silences what Discord and `nvcontainer` capture, not the HyperX mic that Better-Mic reads and plays into the cable |
+| `ROOT` is the enumerator of VB-Audio | **Kept** (§12.3). Steam Streaming and NVIDIA Broadcast: not on this PC |
+
+Consequence for WP3/WP6 to decide with the owner (not decided here): on this PC a default of `microphone_ignore = []`
+makes the glyph's dot permanent. Either the owner adds `nvcontainer.exe` and `better-mic.exe` from the popover (H6), or the
+default list ships with `nvcontainer.exe`.
+
+### 12.6 `IPolicyConfig` probe (class creation and QueryInterface only; no method was called)
+
+| Class | Interface | Result |
+|---|---|---|
+| `CPolicyConfigClient` `{870AF99C…}` | `IPolicyConfig` `{F8679F50…}` (typed `cast`, and a raw QueryInterface) | **OK** |
+| `CPolicyConfigClient` | `IPolicyConfigVista` `{568B9108…}` | `E_NOINTERFACE` (0x80004002) |
+| `CPolicyConfigClient` | `IPolicyConfig10` `{CA286FC3…}` | `E_NOINTERFACE` |
+| `CPolicyConfigClient` | `IPolicyConfig10_1` `{6BE54BE8…}` | `E_NOINTERFACE` |
+| `CPolicyConfigVistaClient` `{294935CE…}` | `IPolicyConfigVista` | OK |
+| `CPolicyConfigVistaClient` | `IPolicyConfig` | `E_NOINTERFACE` |
+
+So on build 26300 the §4.1 CLSID and IID are creatable and the interface exists; the Vista pair is a separate class, as
+documented in §4.1, and the Windows 10 variant IIDs from third-party headers are not on this build (so they stay unused).
+What the probe does not prove: that the vtable layout is the declared one. Only `--switch` calls a method.
+
+### 12.7 Explorer's microphone tray icon `uID`: **not identified**
+
+Source: the tray host's log (`dbb-shell.log.old`, the run that ended 2026-12-10 03:46; the current `dbb-shell.log` was empty)
+and `HKCU\Control Panel\NotifyIconSettings`. The log carries no tooltips, so an icon is told apart only by its uid, hwnd,
+callback and GUID. Explorer (`pid` 21956 then) owns four icons:
+
+| uid | owner window | callback | GUID | what it is |
+|---|---|---|---|---|
+| 100 | ATL window | 0x0 (modify only) | `{…}` | volume (`EXPLORER_VOLUME_UID`, as recorded) |
+| 101 | the **same ATL window** as 100 | 0x466 | yes | **unknown**; added right after 100 at every start, modified 16 times in the session |
+| 1226 | its own window | 0x4ca | `{7820AE78-23E3-4229-82C1-E41CB67D5B9C}` | Safely Remove Hardware (the stored icon snapshot is the USB drive with a check) |
+| 0 | its own window | 0x403 | `{6DA68F06-00F1-4E6E-8158-7F1FFD4F9DB9}` | Bluetooth (stored snapshot) |
+
+During the probe three apps held an Active capture session, so if explorer shows its microphone icon while the mic is in
+use, it was visible. **No explorer icon with a microphone snapshot exists**, and `NotifyIconSettings` has no entry for
+one. Uid 101 is the only icon I could not name. It lives on the shell's system-icon ATL window with the volume icon and
+changes at runtime, which fits a status icon, but nothing in the log or registry says "microphone". Decision D7 needs
+the owner to hover that icon in the tray row of the bar (its tooltip) once, or WP6 to log tooltips at `debug` first. I
+did not guess a uid.
+
+**TODO (D7, found by WP6):** the tray model (`tray/model.rs`, `note_explorer_icon`) now logs every icon explorer owns at
+`debug` with its uid, window, callback message and tip, once for each tip. To find the microphone icon: run the shell with
+the `debug` log level, start a capture (a browser's microphone test) so that explorer shows its icon, and read the
+`tray: explorer icon … uid N … tip "…"` line whose tip names the microphone (the line comes when the icon is added or its
+tip changes; icons explorer already held at the start are told again by the tray host's `TaskbarCreated` broadcast). Then add the uid next to
+`EXPLORER_VOLUME_UID` and extend `is_explorer_volume` (or a twin rule) to hide it while `top_bar.microphone` is on. Until
+then the icon stays in the tray row, as before.
 
 ## 13. Credits to add to `CREDITS.md`
 
@@ -804,6 +972,10 @@ Behaviour studied, no code read or copied:
 ## 14. Decisions for the owner
 
 **Answered (owner, 2026-12-10):** every recommendation below is taken (D1–D11; D3 as recommended, no setting).
+**D12 (owner, 2026-12-10, after WP0):** the mic ignore list defaults to `["nvcontainer.exe"]` (NVIDIA Broadcast holds the
+mic all the time); other always-on capturers (the owner's `better-mic.exe`) are added from the popover's Ignore button.
+**D7 follow-up:** explorer's microphone tray icon uid is unknown (WP0 found no candidate but uid 101); WP6 logs tray
+tooltips at `debug` and hides the icon only once its uid is confirmed.
 
 | # | Question | Recommended |
 |---|---|---|

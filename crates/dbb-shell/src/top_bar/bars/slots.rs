@@ -53,6 +53,11 @@ pub(super) const QUAD_MEDIA_DIVIDER: usize = 42;
 pub(super) const QUAD_DISPLAY_PLATE: usize = 43;
 pub(super) const QUAD_DISPLAY: usize = 44;
 pub(super) const QUAD_DISPLAY_SHADOW: usize = 45;
+/// The microphone item: its hover plate, its glyph with the shadow quad, and the in-use dot (a filled circle, no image).
+pub(super) const QUAD_MIC_PLATE: usize = 46;
+pub(super) const QUAD_MIC: usize = 47;
+pub(super) const QUAD_MIC_SHADOW: usize = 48;
+pub(super) const QUAD_MIC_DOT: usize = 49;
 /// The tray icons drawn in the bar: icon `n` has the hover plate `QUAD_TRAY_PLATE + n` and the picture `QUAD_TRAY_ICON + n`
 /// (image `IMAGE_TRAY_ICON + n`), `n < MAX_INLINE`.
 pub(super) const QUAD_TRAY_PLATE: usize = 100;
@@ -73,6 +78,8 @@ pub(super) const IMAGE_MEDIA_PLAY: usize = 11;
 pub(super) const IMAGE_MEDIA_NEXT: usize = 12;
 /// The display item's glyph.
 pub(super) const IMAGE_DISPLAY: usize = 13;
+/// The microphone item's glyph (the plain and the muted one share the slot).
+pub(super) const IMAGE_MIC: usize = 14;
 pub(super) const IMAGE_TRAY_ICON: usize = 100;
 /// Plates under text and glyphs (content sits at 100 and up).
 pub(super) const Z_PLATE: i32 = 100;

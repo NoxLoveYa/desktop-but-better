@@ -13,6 +13,7 @@ mod accent;
 mod choices;
 mod extras;
 mod fps_ratio;
+pub mod hotkey;
 mod json;
 mod launcher;
 pub mod preset;
@@ -112,6 +113,11 @@ pub mod range {
     pub const HOT_CORNER_DELAY_MS: Num = Num::new(0.0, 1500.0, 300.0);
 }
 
+/// `top_bar.microphone_ignore` when the file says nothing: NVIDIA Container holds the microphone all the time
+/// (`docs/audio-items.md` D12). The same list as `dbb_win::audio::mic::DEFAULT_IGNORE` (a test in `dbb-settings` holds
+/// the two together).
+pub const MICROPHONE_IGNORE_DEFAULT: &[&str] = &["nvcontainer.exe"];
+
 /// The longest `clock.date_format`, in characters.
 pub const DATE_FORMAT_MAX_CHARS: usize = 32;
 /// `clock.date_format` when the file says nothing (a `GetDateFormatEx` picture).
@@ -165,6 +171,24 @@ pub struct TopBar {
     pub display: bool,
     /// The volume status item (speaker icon, wheel, popover) in the right group.
     pub volume: bool,
+    /// The Apps section of the sound popover and its worker (`docs/audio-items.md` 8). Used only while `volume` is on.
+    pub volume_apps: bool,
+    /// Switching the output device from the sound popover through `IPolicyConfig`; off is the kill switch (read-only
+    /// rows, no probe). Stays on this machine: never in presets.
+    pub volume_switch: bool,
+    /// Render endpoint ids the user hid from the sound popover's list. Stays on this machine: ids are per PC.
+    pub volume_hidden: Vec<String>,
+    /// The microphone item (icon, worker, popover) in the right group, left of the speaker.
+    pub microphone: bool,
+    /// When the microphone icon is in the bar. Used only while `microphone` is on.
+    pub microphone_show: MicShow,
+    /// The mute shortcut as text (`hotkey::parse`); empty is none. Stays on this machine: keyboards differ.
+    pub microphone_hotkey: String,
+    /// Capture endpoint ids the user hid from the microphone popover. Stays on this machine.
+    pub microphone_hidden: Vec<String>,
+    /// Image file names (lower case) that do not count as "using the microphone". Defaults to
+    /// [`MICROPHONE_IGNORE_DEFAULT`]; an empty list is a choice. Stays on this machine.
+    pub microphone_ignore: Vec<String>,
     /// The network status item (Wi-Fi bars, Ethernet, no connection; popover with the Wi-Fi list) in the right group.
     pub network: bool,
     /// The battery status item (icon and percentage; popover with the time left and the power mode) in the right group.
@@ -235,6 +259,8 @@ pub struct ItemBackground {
     pub bell: bool,
     /// The media item.
     pub media: bool,
+    /// The microphone item.
+    pub microphone: bool,
 }
 
 impl ItemBackground {
@@ -250,6 +276,7 @@ impl ItemBackground {
             || self.battery
             || self.bell
             || self.media
+            || self.microphone
     }
 }
 
@@ -422,6 +449,17 @@ impl Default for TopBar {
             media_volume: true,
             display: true,
             volume: true,
+            volume_apps: true,
+            volume_switch: true,
+            volume_hidden: Vec::new(),
+            microphone: true,
+            microphone_show: MicShow::default(),
+            microphone_hotkey: String::new(),
+            microphone_hidden: Vec::new(),
+            microphone_ignore: MICROPHONE_IGNORE_DEFAULT
+                .iter()
+                .map(|name| name.to_string())
+                .collect(),
             network: true,
             battery: true,
             tray: false,

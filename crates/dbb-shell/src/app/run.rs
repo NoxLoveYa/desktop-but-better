@@ -73,6 +73,8 @@ impl App {
         }
         crate::glass_window::release();
         crate::volume::stop();
+        crate::microphone::stop();
+        crate::microphone::sync_hotkey(self.hwnd.0 as isize, "");
         crate::network::stop();
         crate::battery::stop();
         crate::display::stop();
@@ -255,6 +257,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_corners();
         a.arm_sim_cursor();
         a.sync_audio();
+        a.sync_microphone();
         a.sync_network();
         a.sync_battery();
         a.sync_display();

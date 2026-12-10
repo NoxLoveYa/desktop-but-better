@@ -102,6 +102,32 @@ goes down, so the key's release opens no Windows Start menu.
 No code was read or copied; the technique comes from the documentation
 ([`A_MenuMaskKey`](https://www.autohotkey.com/docs/v2/Variables.htm#MenuMaskKey)).
 
+### EarTrumpet
+
+[EarTrumpet](https://github.com/File-New-Project/EarTrumpet) (File-New-Project, MIT) was studied for behaviour only
+(`docs/audio-items.md`). **No code was read or copied.**
+
+- A volume flyout with one slider per app, grouped by app, with the app's icon.
+- A click on the icon mutes the app; the system sounds are a row of their own.
+- Switching the default device through the policy-config interface.
+- The note (discussion #1543) that `IAudioPolicyConfigFactory` changed its IID in 21H2 and needs placeholder vtable
+  slots, which is why per-app output devices are left out.
+
+### Windows 11 quick settings and macOS
+
+The output chooser that opens from the volume row instead of a permanent list, and the "App volume and device
+preferences" page as the home of per-app output, are behaviours of Windows 11. The Sound menu's short output list with
+kind icons, and the orange microphone-in-use indicator that shows only while an app records, are behaviours of macOS
+Control Centre and the menu bar. Both are described in our own words in `docs/audio-items.md`.
+
+### vibe
+
+[vibe](https://github.com/thewh1teagle/vibe) (thewh1teagle), issue
+[#1701](https://github.com/thewh1teagle/vibe/issues/1701): the report that the `ConsentStore` microphone keys are no
+longer written on Windows 11 26200 and 26300, that capture sessions are the working source, and that a WebView2 helper
+is attributed to its parent app (`dbb-win` `audio::process`, with a creation-time check against pid reuse). No code was
+read or copied.
+
 ### Launcher extras: search open windows and commands
 
 Behaviour only, described in our own words in `docs/launcher-extras.md`; no code was read or copied.
@@ -136,8 +162,10 @@ Behaviour and documentation only, described in our own words in `docs/dock-extra
 
 ### Documentation
 
-Microsoft Learn (Win32, WinRT and DirectX references) and the Win2D documentation, linked throughout `docs/`. The
-launcher extras (`docs/launcher-extras.md` §11) also rest on the pages for InternalGetWindowText, SetWinEventHook and
+Microsoft Learn (Win32, WinRT and DirectX references) and the Win2D documentation, linked throughout `docs/`. For the
+audio items: Core Audio (`IMMDeviceEnumerator`, `IAudioEndpointVolume`, `IAudioSessionManager2`, `IAudioSessionEvents`,
+`PKEY_AudioEndpoint_FormFactor`), `RegisterHotKey` and `SubscribeServiceChangeNotifications`. The launcher extras
+(`docs/launcher-extras.md` §11) also rest on the pages for InternalGetWindowText, SetWinEventHook and
 `EVENT_OBJECT_NAMECHANGE`, the Windows Integrity Mechanism Design (UIPI), DwmRegisterThumbnail, IVirtualDesktopManager,
 ShellExecuteExW and SHELLEXECUTEINFOW, Application Registration (App Paths), ExpandEnvironmentStringsW, Naming Files,
 Paths, and Namespaces, GetDriveTypeW, CreateToolhelp32Snapshot and Process32FirstW, ProcessIdToSessionId, OpenProcess and

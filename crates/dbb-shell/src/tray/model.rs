@@ -120,6 +120,8 @@ pub struct Model {
     shell_window: Option<fn(isize) -> bool>,
     /// The hidden volume icons already logged (one info line each).
     announced: std::sync::Mutex<std::collections::HashSet<IconKey>>,
+    /// The last tip logged of each icon explorer owns ([`Model::note_explorer_icon`]).
+    explorer_tips: std::sync::Mutex<HashMap<IconKey, String>>,
     /// The remembered order of the icons across restarts (`dbb_win::tray::order`); survives [`clear`](Self::clear).
     order: OrderBook,
     /// The identity of each icon held, decided when it was added (the executable is asked of the process once).
@@ -197,8 +199,33 @@ impl Model {
         self.shell_window = Some(check);
     }
 
+    /// Logs an icon explorer owns (its uid, window, callback and tip) at `debug`, once for each tip it carries. The uid of
+    /// explorer's microphone icon is not known yet (`docs/audio-items.md` 12.7, D7): hovering the microphone while an app
+    /// captures puts its tip in the log, and the uid next to it is the one to hide. Nothing is logged for other owners.
+    fn note_explorer_icon(&self, i: &Icon) {
+        if self.explorer_pid == 0 || i.owner_pid != self.explorer_pid {
+            return;
+        }
+        let Ok(mut seen) = self.explorer_tips.lock() else {
+            return;
+        };
+        if seen.get(&i.key).is_some_and(|t| *t == i.tip) {
+            return;
+        }
+        seen.insert(i.key.clone(), i.tip.clone());
+        log::debug!(
+            "tray: explorer icon pid {} hwnd {:#x} uid {} callback {:#x} tip {:?}",
+            i.owner_pid,
+            i.hwnd,
+            i.uid,
+            i.callback_msg,
+            i.tip
+        );
+    }
+
     /// Whether the list leaves `i` out: explorer's volume icon, logged once with its tip when it is first left out.
     fn hides(&self, i: &Icon) -> bool {
+        self.note_explorer_icon(i);
         // The class is asked only of an icon that passed the cheap tests: one icon at most, never a window per icon.
         let cheap = is_explorer_volume(i.owner_pid, self.explorer_pid, i.uid, true);
         let hidden = cheap && self.shell_window.is_none_or(|check| check(i.hwnd));

@@ -14,6 +14,7 @@ pub fn has_plate(b: &ItemBackground, item: Item) -> bool {
         Item::Bell => b.bell,
         Item::Volume => b.volume,
         Item::Display => b.display,
+        Item::Microphone => b.microphone,
         Item::Network => b.network,
         Item::Battery => b.battery,
         Item::Tray => b.tray,

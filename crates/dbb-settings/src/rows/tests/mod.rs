@@ -1,9 +1,11 @@
 use super::*;
 use dbb_config::{
     range, to_value, CornerAction, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
-    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme, WebEngine,
+    IndicatorStyle, LabelStyle, LabelWeight, MicShow, Monitors, MultiWindowClick, Scheme,
+    WebEngine,
 };
 
+mod audio;
 mod extras;
 mod fps;
 mod keys;
@@ -32,6 +34,7 @@ fn names_of(key: &str) -> &'static [&'static str] {
         | "hot_corners.top_right"
         | "hot_corners.bottom_left"
         | "hot_corners.bottom_right" => CornerAction::NAMES,
+        "top_bar.microphone_show" => MicShow::NAMES,
         "launcher.web_engine" => WebEngine::NAMES,
         other => panic!("no choice enum for {other}"),
     }

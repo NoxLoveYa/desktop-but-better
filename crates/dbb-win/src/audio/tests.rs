@@ -34,9 +34,68 @@ fn read_of(volume: f32, muted: bool, devices: &[&str]) -> State {
                 id: n.to_string(),
                 name: n.to_string(),
                 is_default: *n == "A",
+                ..Device::default()
             })
             .collect(),
+        ..State::default()
     }
+}
+
+fn switching(mut s: State, switch: SwitchStatus, can_switch: bool) -> State {
+    s.switch = switch;
+    s.can_switch = can_switch;
+    s
+}
+
+#[test]
+fn a_read_keeps_the_ui_level_while_sets_are_pending_and_takes_the_switch_fields() {
+    let mut s = Shared::default();
+    s.publish(read_of(0.50, false, &["A", "B"]));
+    s.volume_set(0.60);
+    s.muted_set(true);
+    let mut read = switching(
+        read_of(0.50, false, &["A", "B"]),
+        SwitchStatus::Pending { id: "B".into() },
+        true,
+    );
+    read.devices[1].is_comms = true;
+    read.devices[1].kind = DeviceKind::Headset;
+    read.devices[1].adapter = Some("Arctis".into());
+    assert!(s.publish(read));
+    assert_eq!((s.state.volume, s.state.muted), (0.60, true), "held");
+    assert_eq!(s.state.switch, SwitchStatus::Pending { id: "B".into() });
+    assert!(s.state.can_switch);
+    assert_eq!(
+        (s.state.devices[1].is_comms, s.state.devices[1].kind),
+        (true, DeviceKind::Headset)
+    );
+    // The switch ends while the sets are still pending: the outcome is taken, the level is still the UI's.
+    assert!(s.publish(switching(
+        read_of(0.50, false, &["A", "B"]),
+        SwitchStatus::Failed {
+            id: "B".into(),
+            hr: -1
+        },
+        false
+    )));
+    assert_eq!(
+        s.state.switch,
+        SwitchStatus::Failed {
+            id: "B".into(),
+            hr: -1
+        }
+    );
+    assert!(!s.state.can_switch);
+    assert_eq!((s.state.volume, s.state.muted), (0.60, true));
+    // Only a change of the switch fields is a change.
+    assert!(!s.publish(switching(
+        read_of(0.50, false, &["A", "B"]),
+        SwitchStatus::Failed {
+            id: "B".into(),
+            hr: -1
+        },
+        false
+    )));
 }
 
 #[test]
@@ -115,6 +174,8 @@ fn nothing_is_sent_while_the_service_does_not_run() {
     set_volume(0.5);
     set_muted(true);
     set_volume(f32::NAN);
+    set_default("id");
+    set_switch_enabled(true);
     assert_eq!(state(), State::default());
     assert!(!running());
 }
@@ -140,6 +201,13 @@ fn the_service_reads_the_default_device_and_stops_cleanly() {
     let s = state();
     if s.available {
         assert!((0.0..=1.0).contains(&s.volume));
+        assert!(
+            s.devices
+                .iter()
+                .all(|d| !d.desc.is_empty() && !d.name.is_empty()),
+            "{s:?}"
+        );
+        assert_eq!(s.switch, SwitchStatus::Idle);
         assert_eq!(
             s.devices.iter().filter(|d| d.is_default).count(),
             1,

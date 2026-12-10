@@ -1,224 +1,16 @@
-//! The worker thread: the default endpoint with our volume callback (`Core`), the loop that applies jobs, and the
-//! device reads.
+//! The worker thread: the loop that applies jobs and publishes the state. The Core Audio objects it owns are in `engine`.
+
+mod engine;
 
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
-use windows::{
-    core::Result,
-    Win32::{
-        Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
-        Media::Audio::{
-            eConsole, eRender,
-            Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback},
-            IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, MMDeviceEnumerator,
-            DEVICE_STATE_ACTIVE,
-        },
-        System::Com::{
-            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-            StructuredStorage::PropVariantToStringAlloc, CLSCTX_ALL, COINIT_MULTITHREADED,
-            STGM_READ,
-        },
-    },
-};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-use super::{
-    lock, Device, DeviceEvents, Job, State, VolumeEvents, EVENT_CONTEXT, GENERATION, STATE,
-};
-
-/// The default device's volume control with our callback registered on it.
-struct Endpoint {
-    id: String,
-    volume: IAudioEndpointVolume,
-    callback: IAudioEndpointVolumeCallback,
-}
-
-impl Endpoint {
-    fn release(self) {
-        // SAFETY: unregisters the callback registered by `Core::bind`; a failure leaves nothing to undo.
-        let _ = unsafe { self.volume.UnregisterControlChangeNotify(&self.callback) };
-    }
-}
-
-struct Core {
-    enumerator: IMMDeviceEnumerator,
-    client: IMMNotificationClient,
-    jobs: Sender<Job>,
-    endpoint: Option<Endpoint>,
-    /// The output devices (`is_default` is set when the state is made).
-    devices: Vec<Device>,
-}
-
-impl Core {
-    fn new(jobs: Sender<Job>) -> Result<Self> {
-        // SAFETY: plain COM calls on this MTA thread; the client is unregistered by `Drop`.
-        let enumerator: IMMDeviceEnumerator =
-            unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? };
-        let client: IMMNotificationClient = DeviceEvents { jobs: jobs.clone() }.into();
-        // SAFETY: as above.
-        unsafe { enumerator.RegisterEndpointNotificationCallback(&client)? };
-        Ok(Self {
-            enumerator,
-            client,
-            jobs,
-            endpoint: None,
-            devices: Vec::new(),
-        })
-    }
-
-    /// Follows the default output device: the callback moves to the new one when it changed.
-    fn bind(&mut self) {
-        // SAFETY: plain COM calls; every interface is owned by this thread's objects.
-        let id = unsafe {
-            self.enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
-                .ok()
-                .and_then(|d| device_id(&d).map(|id| (d, id)))
-        };
-        match (&self.endpoint, id) {
-            (Some(e), Some((_, id))) if e.id == id => {}
-            (_, found) => {
-                if let Some(old) = self.endpoint.take() {
-                    old.release();
-                }
-                let Some((device, id)) = found else { return };
-                // SAFETY: as above; the callback stays registered until `Endpoint::release`.
-                let bound = unsafe {
-                    device
-                        .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
-                        .and_then(|volume| {
-                            let callback: IAudioEndpointVolumeCallback = VolumeEvents {
-                                jobs: self.jobs.clone(),
-                            }
-                            .into();
-                            volume.RegisterControlChangeNotify(&callback)?;
-                            Ok(Endpoint {
-                                id,
-                                volume,
-                                callback,
-                            })
-                        })
-                };
-                match bound {
-                    Ok(e) => self.endpoint = Some(e),
-                    Err(e) => {
-                        log::warn!("audio: the default output device has no volume control: {e}")
-                    }
-                }
-            }
-        }
-    }
-
-    fn list(&self) -> Vec<Device> {
-        // SAFETY: plain COM calls.
-        unsafe {
-            let Ok(all) = self
-                .enumerator
-                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
-            else {
-                return Vec::new();
-            };
-            let count = all.GetCount().unwrap_or(0);
-            (0..count)
-                .filter_map(|i| all.Item(i).ok())
-                .filter_map(|d| {
-                    let id = device_id(&d)?;
-                    let name = friendly_name(&d).unwrap_or_else(|| id.clone());
-                    Some(Device {
-                        id,
-                        name,
-                        is_default: false,
-                    })
-                })
-                .collect()
-        }
-    }
-
-    /// Runs `f` on the default device's volume control. A call that fails means the endpoint is stale (the device went
-    /// away, the format changed): it is dropped, bound again and `f` tries once more. `None` when there is no endpoint
-    /// or both tries failed (the endpoint is then dropped; the next device event or call binds again).
-    fn with_endpoint<T>(&mut self, what: &str, f: impl Fn(&Endpoint) -> Result<T>) -> Option<T> {
-        for _ in 0..2 {
-            if self.endpoint.is_none() {
-                self.bind();
-            }
-            let e = self.endpoint.as_ref()?;
-            match f(e) {
-                Ok(v) => return Some(v),
-                Err(err) => {
-                    log::warn!("audio: {what}: {err}");
-                    if let Some(old) = self.endpoint.take() {
-                        old.release();
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// Reads the state; `devices`: lists the devices again too and follows the default device (the only reasons for it
-    /// to change are device events).
-    fn read(&mut self, devices: bool) -> State {
-        if devices {
-            self.devices = self.list();
-            self.bind();
-        }
-        // SAFETY: plain COM calls on the endpoint's interface.
-        let levels = self.with_endpoint("reading the volume", |e| unsafe {
-            Ok((
-                e.volume.GetMasterVolumeLevelScalar()?,
-                e.volume.GetMute()?.as_bool(),
-            ))
-        });
-        let mut state = State {
-            devices: self.devices.clone(),
-            ..State::default()
-        };
-        if let Some((volume, muted)) = levels {
-            state.available = true;
-            state.volume = volume.clamp(0.0, 1.0);
-            state.muted = muted;
-        }
-        if let Some(e) = &self.endpoint {
-            for d in &mut state.devices {
-                d.is_default = d.id == e.id;
-            }
-        }
-        state
-    }
-
-    fn set_volume(&mut self, volume: f32) {
-        // SAFETY: plain COM calls; the event context marks them as ours.
-        let _ = self.with_endpoint("setting the volume", |e| unsafe {
-            e.volume
-                .SetMasterVolumeLevelScalar(volume, &EVENT_CONTEXT)?;
-            if volume > 0.0 && e.volume.GetMute()?.as_bool() {
-                e.volume.SetMute(false, &EVENT_CONTEXT)?;
-            }
-            Ok(())
-        });
-    }
-
-    fn set_muted(&mut self, muted: bool) {
-        // SAFETY: as in `set_volume`.
-        let _ = self.with_endpoint("setting the mute", |e| unsafe {
-            e.volume.SetMute(muted, &EVENT_CONTEXT)
-        });
-    }
-}
-
-impl Drop for Core {
-    fn drop(&mut self) {
-        if let Some(e) = self.endpoint.take() {
-            e.release();
-        }
-        // SAFETY: unregisters the client registered by `Core::new`.
-        let _ = unsafe {
-            self.enumerator
-                .UnregisterEndpointNotificationCallback(&self.client)
-        };
-    }
-}
+use self::engine::Core;
+use super::service;
+use super::{lock, Job, State, GENERATION, STATE, SWITCH_ENABLED};
 
 /// A set-volume job with the ones queued right behind it taken in: the last value wins. Returns it and how many jobs
 /// it stands for. The first job of another kind stays in `next`.
@@ -244,106 +36,229 @@ pub(super) fn coalesce(
     (volume, jobs)
 }
 
+/// What a job asks of the state read that follows it.
+#[derive(Default)]
+struct Read {
+    /// List the devices again (and follow the default device).
+    devices: bool,
+    /// The system's own report of the level: newer than a read that may have raced with it.
+    level: Option<(f32, bool)>,
+}
+
+/// The worker's ends of the service: its queue, its generation and the UI's `notify`.
+struct Link {
+    queue: Receiver<Job>,
+    /// For the objects the worker builds again on `Job::Rebuild`.
+    jobs: Sender<Job>,
+    generation: u64,
+    notify: Box<dyn Fn() + Send>,
+}
+
+impl Link {
+    fn current(&self) -> bool {
+        GENERATION.load(Ordering::SeqCst) == self.generation
+    }
+
+    /// The worker applied `n` set jobs. A newer worker has its own count: an old one must not touch it.
+    fn applied(&self, n: u32) {
+        let mut shared = lock(&STATE);
+        if self.current() {
+            shared.applied(n);
+        }
+    }
+
+    /// The next job: the one kept in `queued`, else the next in the queue. Blocks until a callback or the UI sends a job:
+    /// no timer, no polling. Only while a switch is pending (`wait`) it gives up after that long with `Job::Expire`.
+    /// `None`: the queue is closed.
+    fn next(&self, queued: &mut Option<Job>, wait: Option<Duration>) -> Option<Job> {
+        if let Some(job) = queued.take() {
+            return Some(job);
+        }
+        match wait {
+            None => self.queue.recv().ok(),
+            Some(d) => match self.queue.recv_timeout(d) {
+                Ok(job) => Some(job),
+                Err(RecvTimeoutError::Timeout) => Some(Job::Expire),
+                Err(RecvTimeoutError::Disconnected) => None,
+            },
+        }
+    }
+}
+
+/// The loop's state.
+struct Run<'a> {
+    link: &'a Link,
+    /// `None` while the audio service is down and the objects could not be built again.
+    core: Option<Core>,
+    published: State,
+    /// A job taken from the queue and not applied yet.
+    queued: Option<Job>,
+    /// A service error already caused a rebuild and nothing was available since.
+    retried: bool,
+}
+
+impl Run<'_> {
+    fn run(&mut self) {
+        self.queued = Some(Job::Refresh { devices: true });
+        while self.link.current() {
+            let now = Instant::now();
+            if let Some(core) = self.core.as_mut() {
+                core.expire(now);
+            }
+            let wait = self.core.as_ref().and_then(|c| c.wait(now));
+            let Some(job) = self.link.next(&mut self.queued, wait) else {
+                break;
+            };
+            let Some(read) = self.apply(job) else { break };
+            let state = self.read(read);
+            if state.available {
+                self.retried = false;
+            }
+            if !self.publish(state) {
+                break;
+            }
+        }
+    }
+
+    /// Applies a job. `None`: stop. Otherwise what the read after it must do.
+    fn apply(&mut self, job: Job) -> Option<Read> {
+        let mut read = Read::default();
+        match job {
+            Job::Stop => return None,
+            Job::Rebuild => {
+                if !self.rebuild() {
+                    return None;
+                }
+                read.devices = true;
+            }
+            Job::SetVolume(_) | Job::SetMuted(_) if self.core.is_none() => self.link.applied(1),
+            _ if self.core.is_none() => {}
+            Job::Refresh { devices } => read.devices = devices,
+            Job::Level { volume, muted } => read.level = Some((volume.clamp(0.0, 1.0), muted)),
+            Job::SetVolume(v) => {
+                let (v, n) = coalesce(&self.link.queue, v, &mut self.queued);
+                if let Some(core) = self.core.as_mut() {
+                    core.set_volume(v);
+                }
+                self.link.applied(n);
+            }
+            Job::SetMuted(m) => {
+                if let Some(core) = self.core.as_mut() {
+                    core.set_muted(m);
+                }
+                self.link.applied(1);
+            }
+            Job::SetDefault { id } => {
+                if let Some(core) = self.core.as_mut() {
+                    core.switch(&id);
+                }
+            }
+            Job::Switching(on) => {
+                if let Some(core) = self.core.as_mut() {
+                    core.set_switching(on);
+                }
+            }
+            Job::DefaultChanged(id) => {
+                if let Some(core) = self.core.as_mut() {
+                    core.default_changed(id.as_deref());
+                }
+                read.devices = true;
+            }
+            Job::Expire => read.devices = true,
+        }
+        Some(read)
+    }
+
+    /// Drops every Core Audio object, publishes "not available" and builds them again. `false`: this worker is not
+    /// current any more.
+    fn rebuild(&mut self) -> bool {
+        self.core = None;
+        if !self.publish(State::default()) {
+            return false;
+        }
+        match Core::new(
+            self.link.jobs.clone(),
+            SWITCH_ENABLED.load(Ordering::SeqCst),
+        ) {
+            Ok(core) => self.core = Some(core),
+            Err(e) => log::warn!(
+                "audio: cannot build Core Audio again: {e}; waiting for the audio service"
+            ),
+        }
+        true
+    }
+
+    /// Reads the state after a job. A call that failed because the audio service is gone asks for one rebuild.
+    fn read(&mut self, read: Read) -> State {
+        let Some(core) = self.core.as_mut() else {
+            return State::default();
+        };
+        let mut state = core.read(read.devices);
+        if let (Some((volume, muted)), true) = (read.level, state.available) {
+            state.volume = volume;
+            state.muted = muted;
+        }
+        if core.take_service_error() && !self.retried && self.queued.is_none() {
+            self.retried = true;
+            self.queued = Some(Job::Rebuild);
+        }
+        state
+    }
+
+    /// Hands the state to the UI's shared copy and calls `notify` when the result differs from the last one published.
+    /// `false`: this worker is not current any more.
+    fn publish(&mut self, state: State) -> bool {
+        let changed = {
+            let mut shared = lock(&STATE);
+            // Checked under the lock: `stop` moves the generation on before it clears the state.
+            if !self.link.current() {
+                return false;
+            }
+            shared.publish(state);
+            shared.state != self.published && {
+                self.published = shared.state.clone();
+                true
+            }
+        };
+        if changed {
+            (self.link.notify)();
+        }
+        true
+    }
+}
+
 pub(super) fn worker(
     queue: Receiver<Job>,
     jobs: Sender<Job>,
     generation: u64,
     notify: Box<dyn Fn() + Send>,
 ) {
-    let current = || GENERATION.load(Ordering::SeqCst) == generation;
-    // A newer worker has its own count: an old one must not touch it.
-    let applied = |n: u32| {
-        let mut shared = lock(&STATE);
-        if current() {
-            shared.applied(n);
-        }
-    };
     // SAFETY: balanced by the `CoUninitialize` below.
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    match Core::new(jobs) {
-        Ok(mut core) => {
-            let mut published = State::default();
-            let mut next = Some(Job::Refresh { devices: true });
-            while current() {
-                let job = match next.take() {
-                    Some(j) => j,
-                    // Blocks until a callback or the UI sends a job: no timer, no polling.
-                    None => match queue.recv() {
-                        Ok(j) => j,
-                        Err(_) => break,
-                    },
-                };
-                let mut level = None;
-                let devices = match job {
-                    Job::Stop => break,
-                    Job::Refresh { devices } => devices,
-                    Job::Level { volume, muted } => {
-                        level = Some((volume.clamp(0.0, 1.0), muted));
-                        false
-                    }
-                    Job::SetVolume(v) => {
-                        let (v, n) = coalesce(&queue, v, &mut next);
-                        core.set_volume(v);
-                        applied(n);
-                        false
-                    }
-                    Job::SetMuted(m) => {
-                        core.set_muted(m);
-                        applied(1);
-                        false
-                    }
-                };
-                let mut state = core.read(devices);
-                if let (Some((volume, muted)), true) = (level, state.available) {
-                    // The system's own report of the change: newer than a read that may have raced with it.
-                    state.volume = volume;
-                    state.muted = muted;
-                }
-                let changed = {
-                    let mut shared = lock(&STATE);
-                    // Checked under the lock: `stop` moves the generation on before it clears the state.
-                    if !current() {
-                        break;
-                    }
-                    shared.publish(state);
-                    shared.state != published && {
-                        published = shared.state.clone();
-                        true
-                    }
-                };
-                if changed {
-                    notify();
-                }
-            }
+    let rebuild = jobs.clone();
+    let watch = service::watch(move || {
+        let _ = rebuild.send(Job::Rebuild);
+    });
+    let link = Link {
+        queue,
+        jobs,
+        generation,
+        notify,
+    };
+    match Core::new(link.jobs.clone(), SWITCH_ENABLED.load(Ordering::SeqCst)) {
+        Ok(core) => Run {
+            link: &link,
+            core: Some(core),
+            published: State::default(),
+            queued: None,
+            retried: false,
         }
+        .run(),
         Err(e) => log::warn!("audio: no Core Audio: {e}; the volume item stays hidden"),
     }
+    drop(watch);
     if com {
         // SAFETY: balances the successful `CoInitializeEx`; every COM object of the worker is gone.
         unsafe { CoUninitialize() };
-    }
-}
-
-// --- helpers ------------------------------------------------------------------------------------------------------
-
-pub(super) fn device_id(device: &IMMDevice) -> Option<String> {
-    // SAFETY: `GetId` hands out a string allocated by COM, freed here.
-    unsafe {
-        let id = device.GetId().ok()?;
-        let s = id.to_string().ok();
-        CoTaskMemFree(Some(id.0 as *const _));
-        s
-    }
-}
-
-fn friendly_name(device: &IMMDevice) -> Option<String> {
-    // SAFETY: plain COM calls; the string from `PropVariantToStringAlloc` is freed here.
-    unsafe {
-        let store = device.OpenPropertyStore(STGM_READ).ok()?;
-        let value = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
-        let text = PropVariantToStringAlloc(&value).ok()?;
-        let s = text.to_string().ok();
-        CoTaskMemFree(Some(text.0 as *const _));
-        s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
     }
 }

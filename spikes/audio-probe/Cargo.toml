@@ -1,0 +1,12 @@
+[package]
+name = "audio-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Spike WP0 (docs/audio-items.md 11): read-only dump of the audio endpoints, their sessions and whether IPolicyConfig probes."
+
+[dependencies]
+windows = { workspace = true }
+# The `interface` and `implement` macros expand to paths in this crate.
+windows-core = { workspace = true }

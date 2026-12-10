@@ -52,6 +52,17 @@ const CORNER_ACTIONS: &[ChoiceOpt] = &[
     opt("screensaver", "Start the screen saver"),
     opt("action_center", "Notification centre"),
 ];
+const MIC_SHOWS: &[ChoiceOpt] = &[
+    opt("active", "While in use or muted"),
+    opt("always", "Always"),
+];
+const MIC_HOTKEYS: &[(&str, &str)] = &[
+    ("", "None"),
+    ("Pause", "Pause"),
+    ("ScrollLock", "Scroll Lock"),
+    ("F13", "F13"),
+    ("Ctrl+Alt+M", "Ctrl+Alt+M"),
+];
 const WEB_ENGINES: &[ChoiceOpt] = &[
     opt("duckduckgo", "DuckDuckGo"),
     opt("google", "Google"),
@@ -240,10 +251,12 @@ pub const ROWS: &[Row] = &[
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.battery", "Battery", "A plate behind the battery icon and percentage.", Control::Toggle),
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.bell", "Notification icon", "A plate behind the bell.", Control::Toggle),
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.media", "Media", "A plate behind the media item.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.microphone", "Microphone", "A plate behind the microphone icon.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.window_title", "Window title", "Show the title of the front window after the app name.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.notification_icon", "Notification icon", "The icon right of the clock that opens the notification centre.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.display", "Display", "The display icon left of the speaker: a click opens brightness, HDR and the display mode.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.volume", "Volume", "The speaker icon left of the clock: the mouse wheel changes the volume, a click opens the volume popover.", Control::Toggle),
+    row(Page::TopBar, "Items", "top_bar.microphone", "Microphone", "A microphone icon left of the speaker while an app uses the microphone or it is muted: a left click mutes, a right click opens the popover with the input devices and the apps that listen.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.network", "Network", "The Wi-Fi or Ethernet icon left of the clock: a click opens the connection and the Wi-Fi networks in range.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.battery", "Battery", "The battery icon and percentage left of the clock, on a PC that has a battery: a click opens the time left and the power mode.", Control::Toggle),
     row(
@@ -264,6 +277,21 @@ pub const ROWS: &[Row] = &[
         "Tray icons",
         "dbb hosts the tray. A chevron left of the speaker shows or hides the icons of the background apps in the bar. Third-party docks and bars don't reserve space while this is on.",
         Control::Toggle,
+    ),
+    when("top_bar.volume", "true", row(Page::TopBar, "Sound", "top_bar.volume_apps", "Apps in the sound popover", "A volume slider for each app that plays sound, under the output devices.", Control::Toggle)),
+    when("top_bar.volume", "true", row(Page::TopBar, "Sound", "top_bar.volume_switch", "Switch the output from the popover", "Uses an undocumented part of Windows; turn off if switching misbehaves.", Control::Toggle)),
+    when("top_bar.microphone", "true", row(Page::TopBar, "Microphone", "top_bar.microphone_show", "Show the microphone icon", "While in use or muted: the icon shows only while an app uses the microphone or it is muted. Always: it stays in the bar.", Control::Choice(MIC_SHOWS))),
+    when(
+        "top_bar.microphone",
+        "true",
+        row(
+            Page::TopBar,
+            "Microphone",
+            "top_bar.microphone_hotkey",
+            "Mute shortcut",
+            "Mutes and unmutes the microphone from anywhere, also in a game. Type Ctrl, Alt, Shift or Win with a key, such as Ctrl+Alt+M, or a key alone: A to Z, 0 to 9, F1 to F24, Pause, ScrollLock, Insert, Home, End, PageUp, PageDown. Empty means none. If nothing happens, another program uses this shortcut.",
+            Control::Text { presets: MIC_HOTKEYS },
+        ),
     ),
     row(
         Page::TopBar,

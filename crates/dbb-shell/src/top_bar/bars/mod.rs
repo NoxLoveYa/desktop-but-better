@@ -20,8 +20,10 @@
 //! image and quad slots). This file holds the types they share.
 
 mod media_state;
+mod mic_state;
 mod paint;
 mod paint_media;
+mod paint_mic;
 mod paint_tray;
 mod plates;
 mod platform;
@@ -57,6 +59,7 @@ use super::tray_row::{Gestures, MAX_INLINE};
 use crate::anim::FrameLimit;
 use crate::apps::{AppId, Hwnd};
 use crate::bar::Rect;
+use crate::microphone::MicView;
 use crate::tray::IconView;
 use crate::volume;
 use tray_anim::BarMotion;
@@ -190,6 +193,10 @@ enum Action {
     VolumePopover,
     /// The brightness sun: the display popover (a left click only; no wheel).
     DisplayPopover,
+    /// The microphone, left click: mutes or unmutes it (`TopBars::toggle_mic`).
+    MicMute,
+    /// The microphone, right click: its popover.
+    MicPopover,
     NetworkPopover,
     BatteryPopover,
     /// The tray popover with every icon (the "more" item, and a right click on the chevron).
@@ -206,7 +213,7 @@ enum Action {
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
 /// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover, the brightness sun the
-/// display popover (a left click only), the network glyph the network popover, the battery the battery popover; the tray chevron shows or hides the tray icons (left) or opens
+/// display popover (a left click only), the microphone mutes (left) or opens its popover (right), the network glyph the network popover, the battery the battery popover; the tray chevron shows or hides the tray icons (left) or opens
 /// the tray popover (right), and so does the "more" item (M3). A click on a tray icon is the app's, not in this table. The
 /// media item's cover and text open its popover (either button); its three buttons send a command (left button only).
 fn action(button: Button, item: Item) -> Option<Action> {
@@ -217,6 +224,8 @@ fn action(button: Button, item: Item) -> Option<Action> {
         (Button::Left, Item::MediaNext) => Some(Action::MediaNext),
         (Button::Left, Item::Volume) => Some(Action::VolumePopover),
         (Button::Left, Item::Display) => Some(Action::DisplayPopover),
+        (Button::Left, Item::Microphone) => Some(Action::MicMute),
+        (Button::Right, Item::Microphone) => Some(Action::MicPopover),
         (Button::Left, Item::Network) => Some(Action::NetworkPopover),
         (Button::Left, Item::Battery) => Some(Action::BatteryPopover),
         (Button::Left, Item::Tray) => Some(Action::TrayToggle),
@@ -251,6 +260,9 @@ struct GlyphPx {
     volume_glyph: Option<Glyph>,
     /// The display item's glyph never changes: its size only.
     display: u32,
+    /// The microphone's glyph and the one its image holds (its size is `microphone`): the muted drawing is rasterised again.
+    microphone: u32,
+    microphone_glyph: Option<Glyph>,
     network: u32,
     /// The glyph the network image holds (its size is `network`): another one is rasterised again.
     network_glyph: Option<Glyph>,
@@ -315,6 +327,8 @@ struct Status {
     volume: Option<Glyph>,
     /// The display item is shown (`top_bar.display`).
     display: bool,
+    /// The microphone item as the bars show it (`crate::microphone::view`); `None`: no item.
+    microphone: Option<MicView>,
     /// The glyph the network item shows; `None`: no item (the setting is off, or the network service does not answer).
     network: Option<Glyph>,
     /// The battery glyph and percentage; `None`: no item (the setting is off, or the machine has no battery).
@@ -426,6 +440,8 @@ pub struct TopBars {
     cover_px: Option<u32>,
     /// Where the hover tip of the media item stands.
     media_tip: media_state::TipPhase,
+    /// Where the hover tip of the microphone item stands (the same phases as the media item's).
+    mic_tip: media_state::TipPhase,
     /// The wheel's leftover over the media item's volume slider.
     media_wheel: volume::Wheel,
     /// Whose audio sessions the volume watcher was last pointed at for the slider (`None`: it is not wanted).

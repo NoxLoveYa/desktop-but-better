@@ -20,7 +20,7 @@ use crate::tray::Delivery;
 use crate::volume;
 
 /// The tip's distance under the bar, at 100 %.
-const TIP_GAP: i32 = 3;
+pub(super) const TIP_GAP: i32 = 3;
 
 impl TopBars {
     /// A mouse message of an input window, as the window forwards it (`window`: the low 32 bits of its handle, `msg`
@@ -120,9 +120,14 @@ impl TopBars {
             if item == Item::MediaInfo {
                 self.media_tip_click();
             }
+            if item == Item::Microphone {
+                self.mic_tip_click();
+            }
             match (item, action(button, item)) {
                 (Item::TrayIcon(n), _) => self.tray_click(device, button, usize::from(n)),
                 (_, Some(Action::TrayToggle)) => self.toggle_tray(device, bars, settings),
+                // Draws the bars (the glyph flips at once): `on_mouse` has what that needs.
+                (_, Some(Action::MicMute)) => self.toggle_mic(bars, settings),
                 (_, Some(a)) => self.run(a, device, item),
                 (_, None) => {}
             }
@@ -132,7 +137,7 @@ impl TopBars {
     // --- the tray icons in the bar ------------------------------------------------------------------------------------
 
     /// The screen rectangle of an item's plate on bar `device`, with that bar's monitor.
-    fn plate_on_screen(&self, device: &str, item: Item) -> Option<(Rect, Rect)> {
+    pub(super) fn plate_on_screen(&self, device: &str, item: Item) -> Option<(Rect, Rect)> {
         let st = self.states.get(device)?;
         let (g, area) = (st.geometry?, st.frame.as_ref()?.area(item)?);
         let rect = Rect {
@@ -214,6 +219,10 @@ impl TopBars {
         if before == Some(Item::MediaInfo) || after == Some(Item::MediaInfo) {
             self.media_hover(device, after);
         }
+        // After the media item's, which stops the shared dwell timer for an item that is not its own.
+        if before == Some(Item::Microphone) || after == Some(Item::Microphone) {
+            self.mic_hover(device, after);
+        }
     }
 
     /// The pointer moved onto the media item's cover and text of bar `device`, or off it (`to` is any other item or none):
@@ -271,6 +280,10 @@ impl TopBars {
     pub(super) fn on_tray_dwell(&mut self) {
         if let Some(device) = self.media_tip.dwell() {
             self.on_media_dwell(&device);
+            return;
+        }
+        if let Some(device) = self.mic_tip.dwell() {
+            self.on_mic_dwell(&device);
             return;
         }
         let (Some(view), Some(device)) = (self.status.tray.as_ref(), self.tray_device.clone())
@@ -382,8 +395,9 @@ impl TopBars {
             Action::Notifications => {
                 system::open_notification_centre();
             }
-            // Writes the settings and draws the bars: `on_mouse` does it, it has what that needs.
-            Action::TrayToggle => {}
+            // Writes the settings and draws the bars: `on_mouse` does it, it has what that needs. The microphone's mute
+            // draws the bars too.
+            Action::TrayToggle | Action::MicMute => {}
             // The command goes to the shown session; the bar takes no focus and draws nothing in advance (the session's next
             // event does).
             Action::MediaPrevious | Action::MediaPlayPause | Action::MediaNext => {
@@ -397,6 +411,7 @@ impl TopBars {
             | Action::Calendar
             | Action::VolumePopover
             | Action::DisplayPopover
+            | Action::MicPopover
             | Action::NetworkPopover
             | Action::BatteryPopover
             | Action::TrayPopover => {
@@ -426,6 +441,7 @@ impl TopBars {
                     (Action::Calendar, _) => menus::open_calendar(anchor),
                     (Action::VolumePopover, _) => menus::open_volume(anchor),
                     (Action::DisplayPopover, _) => menus::open_display(anchor),
+                    (Action::MicPopover, _) => menus::open_microphone(anchor),
                     (Action::NetworkPopover, _) => menus::open_network(anchor),
                     (Action::BatteryPopover, _) => menus::open_battery(anchor),
                     (Action::TrayPopover, _) => menus::open_tray(anchor),

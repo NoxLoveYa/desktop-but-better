@@ -17,6 +17,9 @@ pub const PRESET_KEYS: &[&str] = &[
     "top_bar.notification_icon",
     "top_bar.display",
     "top_bar.volume",
+    "top_bar.volume_apps",
+    "top_bar.microphone",
+    "top_bar.microphone_show",
     "top_bar.network",
     "top_bar.battery",
     "top_bar.background",
@@ -31,6 +34,7 @@ pub const PRESET_KEYS: &[&str] = &[
     "top_bar.item_background.battery",
     "top_bar.item_background.bell",
     "top_bar.item_background.media",
+    "top_bar.item_background.microphone",
     "top_bar.media",
     "top_bar.media_artist",
     "top_bar.media_cover",
@@ -81,6 +85,13 @@ pub const LOCAL_KEYS: &[&str] = &[
     "top_bar.enabled",
     "top_bar.tray",
     "top_bar.tray_expanded",
+    // Audio (`docs/audio-items.md` 8): the switch is a kill switch for an undocumented API, the ids are per PC, the
+    // shortcut depends on the keyboard, and the ignore list names programs.
+    "top_bar.volume_switch",
+    "top_bar.volume_hidden",
+    "top_bar.microphone_hotkey",
+    "top_bar.microphone_hidden",
+    "top_bar.microphone_ignore",
     // The frame-rate limit follows this PC's monitors (device names, refresh rates).
     "motion.fps_ratio",
     "dock.enabled",

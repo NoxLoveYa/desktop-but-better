@@ -135,6 +135,16 @@ choice_enum! {
 }
 
 choice_enum! {
+    /// `top_bar.microphone_show`: when the microphone item is in the bar (`docs/audio-items.md` 5.1).
+    MicShow {
+        /// While an app uses the microphone or it is muted (default).
+        Active => "active",
+        /// Always.
+        Always => "always",
+    } default Active
+}
+
+choice_enum! {
     /// `dock.multi_window_click`: a left click on an app with two or more windows (`docs/window-switching.md` 2.3).
     MultiWindowClick {
         /// The glass window list (default).

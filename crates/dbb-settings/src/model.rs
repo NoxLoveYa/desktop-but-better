@@ -70,8 +70,13 @@ pub fn is_dark(scheme: dbb_config::Scheme, system_dark: bool) -> bool {
 /// preferences. The pinned apps (the dock's and the launcher's) and the flag that stops the taskbar pin import from
 /// running again and the pin sync's record stay, and so do the folder stacks of the dock (they are the user's folders,
 /// like the pins), and `start_at_signin` (it mirrors the registry entry of the guard, which a reset does not touch).
+/// The audio lists the user curated in the popovers (hidden outputs, hidden inputs, ignored microphone apps) stay
+/// too: they are ids and names of this PC, not preferences.
 pub fn reset(s: &mut Settings) {
     let mut fresh = dbb_config::release_defaults();
+    fresh.top_bar.volume_hidden = std::mem::take(&mut s.top_bar.volume_hidden);
+    fresh.top_bar.microphone_hidden = std::mem::take(&mut s.top_bar.microphone_hidden);
+    fresh.top_bar.microphone_ignore = std::mem::take(&mut s.top_bar.microphone_ignore);
     fresh.dock.pinned = std::mem::take(&mut s.dock.pinned);
     fresh.dock.stacks = std::mem::take(&mut s.dock.stacks);
     fresh.launcher.pinned = s.launcher.pinned.take();

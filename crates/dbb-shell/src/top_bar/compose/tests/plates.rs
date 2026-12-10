@@ -76,6 +76,7 @@ fn only(item: &str) -> ItemBackground {
         "tray" => b.tray = true,
         "volume" => b.volume = true,
         "display" => b.display = true,
+        "microphone" => b.microphone = true,
         "network" => b.network = true,
         "battery" => b.battery = true,
         "bell" => b.bell = true,
@@ -88,6 +89,10 @@ fn every_element() -> Inputs {
     Inputs {
         tray: row(3, true),
         display: true,
+        microphone: Some(MicView {
+            glyph: Glyph::Mic,
+            dot: true,
+        }),
         ..all_on()
     }
 }
@@ -106,6 +111,7 @@ fn each_element_toggle_gives_a_plate_behind_that_element_only() {
         ("tray", Item::Tray),
         ("volume", Item::Volume),
         ("display", Item::Display),
+        ("microphone", Item::Microphone),
         ("network", Item::Network),
         ("battery", Item::Battery),
         ("bell", Item::Bell),
@@ -141,12 +147,13 @@ fn each_element_toggle_gives_a_plate_behind_that_element_only() {
         tray: true,
         volume: true,
         display: true,
+        microphone: true,
         network: true,
         battery: true,
         bell: true,
         ..ItemBackground::default()
     };
-    assert_eq!(plates(&f, &all, 37, 96).len(), 9);
+    assert_eq!(plates(&f, &all, 37, 96).len(), 10);
 }
 
 #[test]
