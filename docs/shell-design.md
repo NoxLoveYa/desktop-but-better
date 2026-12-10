@@ -955,6 +955,7 @@ windows and states out; unit-tested with event scripts.
 | Background (optional) | 2026-12-05 | `top_bar.background` (default off) adds one full-width glass piece to the bar window (`bar::window::place_flat`, `top_bar::compose::background_piece`: 2 px in from the window edges, radius 10 px at scale 1.0), made in the current `glass.mode`: option B (DWM sprite + overlay, as the dock) or refraction (the bar's own R1 source, started by the piece, so a bar without the background has no source). `top_bar.background_opacity` (0..100 %, default 70) multiplies `glass.opacity` for the top bars only (`bar::render::top_bar_look`). Text and glyph colour follow the glass scheme (`top_bar::style::resolve`: `look.scheme`, which refraction's auto scheme drives from the backdrop luma) instead of the wallpaper luma. The input window takes the mouse on the item plates only, never on the glass. Off: nothing of this exists. |
 | Tray | M3 | 6.5 |
 | Volume, network, battery | M3 | Right island; one glass popover per item (`visual-design.md` §4). Our own items (Core Audio endpoint volume, network list manager, power status) [U], because these are explorer-internal in Windows 11, not `Shell_NotifyIcon` icons [U]. |
+| Display | planned (2026-12-10) | Right island, left of the volume item (`top_bar.display`): brightness per monitor (DDC/CI, WMI on laptop panels), HDR per monitor, display mode (the four Win+P modes with a 15 s keep-or-revert), "Display settings…"; one glass popover. Spec: `docs/display-item.md` |
 
 #### Tab title of Arc and Dia (2026-12-06)
 
