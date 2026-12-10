@@ -330,3 +330,132 @@ fn only_a_content_close_reports_a_pick() {
     m.closed(CloseReason::Content);
     assert_eq!(m.picked, None);
 }
+
+/// 0 "Report.docx" (context: 30 "Open", 31 "Remove"; delete 40) | 1 "Plain".
+fn ctx_menu() -> Menu {
+    let model = MenuModel::new(vec![
+        Row::item(1, "Report.docx")
+            .with_context(vec![Row::item(30, "Open"), Row::item(31, "Remove")])
+            .with_delete_id(40),
+        Row::item(2, "Plain"),
+    ])
+    .with_access_keys();
+    let mut m = Menu::new(
+        model,
+        Anchor::Below(Rect {
+            left: 100,
+            top: 5,
+            right: 180,
+            bottom: 32,
+        }),
+        work(),
+        96,
+        0,
+    );
+    m.measure = fixed_measure;
+    m.plan();
+    m
+}
+
+fn right_press(m: &mut Menu, level: usize, row: usize) -> Reply {
+    let (x, y) = centre(m, level, row);
+    m.event(Event::MouseDown {
+        x,
+        y,
+        primary: false,
+    })
+}
+
+#[test]
+fn a_right_press_opens_the_context_level_beside_its_row() {
+    let mut m = ctx_menu();
+    assert_eq!(m.max_levels(), 2);
+    let r = right_press(&mut m, 0, 0);
+    assert!(r.redraw && !r.close);
+    let plans = m.plan();
+    assert_eq!(plans.len(), 2);
+    assert_eq!(m.layouts[1].rows.len(), 2);
+    assert!(m.places[1].left >= m.places[0].right - style::SUBMENU_OVERLAP);
+    // Its rows work like any menu's: a click picks.
+    let (x, y) = centre(&m, 1, 1);
+    m.event(Event::MouseMove { x, y });
+    m.event(Event::MouseDown {
+        x,
+        y,
+        primary: true,
+    });
+    assert!(
+        m.event(Event::MouseUp {
+            x,
+            y,
+            primary: true
+        })
+        .close
+    );
+    assert_eq!(m.picked, Some(31));
+}
+
+#[test]
+fn the_right_release_picks_nothing_and_a_row_without_context_ignores_the_right_press() {
+    let mut m = ctx_menu();
+    assert_eq!(
+        right_press(&mut m, 0, 1),
+        Reply {
+            redraw: false,
+            close: false,
+            timer: TimerRequest::Keep
+        }
+    );
+    assert_eq!(m.nav.depth(), 1);
+    right_press(&mut m, 0, 0);
+    let (x, y) = centre(&m, 0, 0);
+    let r = m.event(Event::MouseUp {
+        x,
+        y,
+        primary: false,
+    });
+    assert!(!r.close && !r.redraw);
+    assert_eq!(m.picked, None);
+    assert_eq!(m.nav.depth(), 2);
+}
+
+#[test]
+fn the_middle_button_does_nothing_and_the_menu_asks_to_hear_it_apart() {
+    let mut m = ctx_menu();
+    assert!(m.wants_middle());
+    let (x, y) = centre(&m, 0, 0);
+    assert_eq!(
+        m.event(Event::MiddleDown { x, y }),
+        Reply {
+            redraw: false,
+            close: false,
+            timer: TimerRequest::Keep
+        }
+    );
+    assert_eq!(m.nav.depth(), 1);
+    assert!(!m.event(Event::MiddleUp { x, y }).redraw);
+    // Like a non-primary release before: a press in progress goes back to the hover plate.
+    m.event(Event::MouseDown {
+        x,
+        y,
+        primary: true,
+    });
+    assert!(m.event(Event::MiddleUp { x, y }).redraw);
+    assert!(m.pressed.is_none());
+}
+
+#[test]
+fn delete_emits_the_delete_id() {
+    let mut m = ctx_menu();
+    assert_eq!(key_of(0x2E), Some(Key::Delete));
+    assert!(!m.event(Event::Key(0x2E)).close, "nothing selected");
+    let (x, y) = centre(&m, 0, 0);
+    m.event(Event::MouseMove { x, y });
+    let r = m.event(Event::Key(0x2E));
+    assert!(r.close);
+    assert_eq!(m.picked, Some(40));
+    let mut m = ctx_menu();
+    let (x, y) = centre(&m, 0, 1);
+    m.event(Event::MouseMove { x, y });
+    assert!(!m.event(Event::Key(0x2E)).close, "no delete id on this row");
+}
