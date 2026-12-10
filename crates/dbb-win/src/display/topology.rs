@@ -23,8 +23,10 @@ use windows::Win32::{
 
 use super::Topology;
 
+mod panel;
 mod worker;
 
+pub use panel::panel_shared;
 pub use worker::{send, start, stop, take, Outcome};
 
 /// A Win32 error code of a CCD call (`ERROR_BAD_CONFIGURATION` 1610, `ERROR_GEN_FAILURE` 31, `ERROR_INVALID_PARAMETER` 87,

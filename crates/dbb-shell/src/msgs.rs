@@ -10,6 +10,13 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_APP},
 };
 
+mod display;
+#[allow(unused_imports)] // first caller: the confirmation popup (WP7a)
+pub use display::post_confirm;
+pub use display::{
+    post_display, take_confirms, take_display, Confirm, TIMER_DISPLAY_REVERT, WM_APP_DISPLAY,
+};
+
 /// `uCallbackMessage` of every bar's app-bar registration: explorer sends it to the bar window. `wParam` is the
 /// `ABN_*` code, `lParam` the notification's own value (1 = a fullscreen app opened).
 pub const WM_APP_ABN: u32 = WM_APP + 1;
@@ -106,7 +113,7 @@ pub const TIMER_LAUNCHER: usize = 14;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
-/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x18` (room up to `0x27`),
+/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x19` (room up to `0x27`),
 /// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x4C`, `apps::icons` `0x42`, the top bars, `apps::names` and `apps::tab_title` `0x60..=0x64`,
 /// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`, the launcher `0x82..=0x83` (`0x82` the Win key machine's
 /// command, `0x83` a worker's data; its Start click is `WM_APP_LAUNCHER_START` in this file). A new id is added here and to
@@ -138,6 +145,7 @@ pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
     ("WM_APP_TRAY_HOST", WM_APP_TRAY_HOST),
     ("WM_APP_EXPLORER_ANSWERED", WM_APP_EXPLORER_ANSWERED),
     ("WM_APP_MEDIA", WM_APP_MEDIA),
+    ("WM_APP_DISPLAY", WM_APP_DISPLAY),
     ("menu::WM_APP_MENU", crate::menu::WM_APP_MENU),
     ("dock::wm::FRAME", crate::dock::wm::FRAME),
     ("dock::wm::APPS", crate::dock::wm::APPS),
@@ -213,6 +221,7 @@ pub(crate) const APP_TIMERS: &[(&str, usize)] = &[
     ("TIMER_SIM_REMOVAL", TIMER_SIM_REMOVAL),
     ("TIMER_REPLACE_RETRY", TIMER_REPLACE_RETRY),
     ("TIMER_LAUNCHER", TIMER_LAUNCHER),
+    ("TIMER_DISPLAY_REVERT", TIMER_DISPLAY_REVERT),
     ("dock::wm::TIMER_STARTING", crate::dock::wm::TIMER_STARTING),
     ("dock::wm::TIMER_AUTOHIDE", crate::dock::wm::TIMER_AUTOHIDE),
     ("dock::wm::TIMER_PREVIEW", crate::dock::wm::TIMER_PREVIEW),

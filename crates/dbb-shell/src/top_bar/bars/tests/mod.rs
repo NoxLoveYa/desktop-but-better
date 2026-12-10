@@ -22,6 +22,9 @@ fn the_click_table() {
     assert_eq!(action(Right, Item::Bell), None);
     assert_eq!(action(Left, Item::Volume), Some(Action::VolumePopover));
     assert_eq!(action(Right, Item::Volume), None);
+    // The sun opens the display popover with a left click; a right click does nothing (as the other status items).
+    assert_eq!(action(Left, Item::Display), Some(Action::DisplayPopover));
+    assert_eq!(action(Right, Item::Display), None);
     assert_eq!(action(Left, Item::Network), Some(Action::NetworkPopover));
     assert_eq!(action(Right, Item::Network), None);
     assert_eq!(action(Left, Item::Battery), Some(Action::BatteryPopover));
@@ -43,7 +46,25 @@ fn the_click_table() {
 fn the_status_items_start_hidden() {
     let s = Status::default();
     assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none() && s.tray.is_none());
+    assert!(!s.display);
     assert!(TopBars::new().status == s);
+}
+
+#[test]
+fn the_display_item_has_no_wheel_and_its_own_slots() {
+    // No wheel on the sun (owner decision D6): only the speaker's wheel is wired, `pointer` matches `Item::Volume` alone.
+    assert!(
+        !ITEMS.contains(&Item::Display),
+        "its plate has a slot of its own"
+    );
+    let slots = [QUAD_DISPLAY_PLATE, QUAD_DISPLAY, QUAD_DISPLAY_SHADOW];
+    for slot in slots {
+        assert!(
+            slot > QUAD_MEDIA_DIVIDER && slot < QUAD_TRAY_PLATE,
+            "slot {slot} is free"
+        );
+    }
+    const { assert!(IMAGE_DISPLAY > IMAGE_MEDIA_NEXT && IMAGE_DISPLAY < IMAGE_TRAY_ICON) };
 }
 
 #[test]

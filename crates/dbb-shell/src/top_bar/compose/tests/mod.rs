@@ -2,6 +2,7 @@ use super::*;
 use dbb_win::text::Weight;
 
 mod cuts;
+mod display;
 mod measure;
 mod media;
 mod plates;
@@ -41,6 +42,7 @@ fn inputs() -> Inputs {
         clock: "Fri 4 Dec 21:42".into(),
         bell: true,
         volume: None,
+        display: false,
         network: None,
         battery: None,
         tray: None,

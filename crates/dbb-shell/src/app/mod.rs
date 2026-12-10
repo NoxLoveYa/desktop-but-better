@@ -15,6 +15,7 @@ mod admin;
 mod bars_anim;
 mod boot;
 mod cursor;
+mod display;
 mod launch;
 mod layout;
 mod look;
@@ -120,6 +121,7 @@ pub enum DevPopover {
     Battery,
     Tray,
     Media,
+    Display,
 }
 
 impl DevPopover {
@@ -132,6 +134,7 @@ impl DevPopover {
             "battery" => Some(Self::Battery),
             "tray" => Some(Self::Tray),
             "media" => Some(Self::Media),
+            "display" => Some(Self::Display),
             _ => None,
         }
     }

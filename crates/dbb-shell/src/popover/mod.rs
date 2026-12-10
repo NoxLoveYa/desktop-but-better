@@ -106,6 +106,11 @@ pub enum Request {
     Tray { anchor: Anchor },
     /// What is playing, its cover and its controls, under the media item.
     Media { anchor: Anchor },
+    /// Brightness, HDR and the display mode, under the display item (WP7a: `display::Display`).
+    Display { anchor: Anchor },
+    /// "Keep these display settings?", opened by the app (`App::open_confirm`) at the centre of the primary monitor, active,
+    /// then pinned after an outside click (WP7a: `display::Confirm`; `pin_id` = `crate::display::CONFIRM_ID`).
+    DisplayConfirm { anchor: Anchor },
     /// The windows of the app of a dock icon, above it (the snapshot is kept by `window_list::submit`).
     Windows { anchor: Anchor },
     /// The same cards as a hover preview: pinned, never activating, replacing the preview that is open (the snapshot is
@@ -124,6 +129,8 @@ impl Request {
             | Request::Display { anchor }
             | Request::Tray { anchor }
             | Request::Media { anchor }
+            | Request::Display { anchor }
+            | Request::DisplayConfirm { anchor }
             | Request::Windows { anchor }
             | Request::Preview { anchor } => anchor,
         }
@@ -140,6 +147,8 @@ impl Request {
             Request::Display { .. } => "display",
             Request::Tray { .. } => "tray",
             Request::Media { .. } => "media",
+            Request::Display { .. } => "display",
+            Request::DisplayConfirm { .. } => crate::display::CONFIRM_ID,
             Request::Windows { .. } => "windows",
             Request::Preview { .. } => window_list::preview::ID,
         }
@@ -343,6 +352,10 @@ fn open_as(
             }
             Request::Media { .. } => {
                 Box::new(pin::Pin::new(media::Media::new(anchor, work, dpi), pinned))
+            }
+            // WP7a replaces this arm with `display::Display::new` and `display::Confirm::new`.
+            Request::Display { .. } | Request::DisplayConfirm { .. } => {
+                return Err("popover: the display popover is not built yet".into())
             }
             // Never pinned: a pick or a click elsewhere ends it, like a menu.
             Request::Windows { .. } => Box::new(window_list::WindowList::new(anchor, work, dpi)),

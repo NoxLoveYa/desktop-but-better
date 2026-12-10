@@ -16,8 +16,8 @@
 //! click does), `tray_state` (the tray row's state, the chevron's toggle and write), `tray_anim` (the row's motion: the
 //! animator and the frames of the top bars' clock), `media_state` (the media item: what it draws, its cover and icon),
 //! `present` (laying a bar out and placing it), `paint` (the content of a bar's window), `paint_tray` (the tray row's part
-//! of it), `paint_media` (the media item's), `volume_slider` (the media item's volume slider: its watcher, drag and wheel), `plates` (plates, ink and the strip's line), `platform` (timers, Start). This
-//! file holds the types and the slot numbers they share.
+//! of it), `paint_media` (the media item's), `volume_slider` (the media item's volume slider: its watcher, drag and wheel), `plates` (plates, ink and the strip's line), `platform` (timers, Start), `slots` (the numbers of the window's text,
+//! image and quad slots). This file holds the types they share.
 
 mod media_state;
 mod paint;
@@ -27,6 +27,7 @@ mod plates;
 mod platform;
 mod pointer;
 mod present;
+mod slots;
 mod top_bars;
 mod tray_anim;
 mod tray_rects;
@@ -43,12 +44,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use dbb_win::tray::table::IconKey;
-use dbb_win::{
-    glyph::Glyph,
-    text::{self, Shadow},
-    wallpaper::Sample,
-};
+use dbb_win::{glyph::Glyph, text, wallpaper::Sample};
 use media_state::MediaDraw;
+use slots::*;
 use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
 
 use super::compose::{Frame, Inputs, Item, Measure};
@@ -84,80 +82,6 @@ pub const WM_APP_TRAY_FRAME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_A
 pub const WALLPAPER_CHANGED: usize = 0;
 pub const WALLPAPER_READ: usize = 1;
 const WALLPAPER_RETRY_MS: u32 = 1500;
-
-// Slots in the window's content model (`glass_window::content`): text labels, image and quads each have their own.
-const TEXT_NAME: usize = 0;
-const TEXT_TITLE: usize = 1;
-const TEXT_CLOCK: usize = 2;
-const TEXT_BATTERY: usize = 3;
-const TEXT_MEDIA_TITLE: usize = 4;
-const TEXT_MEDIA_ARTIST: usize = 5;
-/// Quad slots 0 to 7 are the plates, in [`ITEMS`] order.
-const QUAD_LOGO: usize = 8;
-const QUAD_BELL: usize = 9;
-const QUAD_LOGO_SHADOW: usize = 10;
-const QUAD_BELL_SHADOW: usize = 11;
-const QUAD_VOLUME: usize = 12;
-const QUAD_VOLUME_SHADOW: usize = 13;
-const QUAD_NETWORK: usize = 14;
-const QUAD_NETWORK_SHADOW: usize = 15;
-const QUAD_BATTERY: usize = 16;
-const QUAD_BATTERY_SHADOW: usize = 17;
-const QUAD_TRAY: usize = 18;
-const QUAD_TRAY_SHADOW: usize = 19;
-/// The tray row's "more" item: its hover plate and its glyph.
-const QUAD_MORE_PLATE: usize = 20;
-const QUAD_MORE: usize = 21;
-const QUAD_MORE_SHADOW: usize = 22;
-/// The hairline along the bottom of the full-width strip.
-const QUAD_STRIP_LINE: usize = 23;
-/// The media item: the hover plates of its four parts (info, previous, play/pause, next), the cover (the picture, or the plate
-/// of the app's icon or the note), the app's icon and the note, then the glyphs of the buttons, each with its shadow.
-const QUAD_MEDIA_PLATE: usize = 24;
-const QUAD_MEDIA_COVER: usize = 28;
-const QUAD_MEDIA_ICON: usize = 29;
-const QUAD_MEDIA_NOTE: usize = 30;
-const QUAD_MEDIA_NOTE_SHADOW: usize = 31;
-const QUAD_MEDIA_PREV: usize = 32;
-const QUAD_MEDIA_PREV_SHADOW: usize = 33;
-const QUAD_MEDIA_PLAY: usize = 34;
-const QUAD_MEDIA_PLAY_SHADOW: usize = 35;
-const QUAD_MEDIA_NEXT: usize = 36;
-const QUAD_MEDIA_NEXT_SHADOW: usize = 37;
-/// The media item's volume slider: its hover plate, the track, the filled part and the knob; then the divider between the
-/// item and the tray row.
-const QUAD_MEDIA_VOLUME_PLATE: usize = 38;
-const QUAD_MEDIA_VOLUME_TRACK: usize = 39;
-const QUAD_MEDIA_VOLUME_FILL: usize = 40;
-const QUAD_MEDIA_VOLUME_KNOB: usize = 41;
-const QUAD_MEDIA_DIVIDER: usize = 42;
-/// The tray icons drawn in the bar: icon `n` has the hover plate `QUAD_TRAY_PLATE + n` and the picture `QUAD_TRAY_ICON + n`
-/// (image `IMAGE_TRAY_ICON + n`), `n < MAX_INLINE`.
-const QUAD_TRAY_PLATE: usize = 100;
-const QUAD_TRAY_ICON: usize = 200;
-const IMAGE_LOGO: usize = 0;
-const IMAGE_BELL: usize = 1;
-const IMAGE_VOLUME: usize = 2;
-const IMAGE_NETWORK: usize = 3;
-const IMAGE_BATTERY: usize = 4;
-const IMAGE_TRAY: usize = 5;
-const IMAGE_MORE: usize = 6;
-/// The media item's pictures: the cover, the app's icon and the note, then the three buttons' glyphs.
-const IMAGE_MEDIA_COVER: usize = 7;
-const IMAGE_MEDIA_ICON: usize = 8;
-const IMAGE_MEDIA_NOTE: usize = 9;
-const IMAGE_MEDIA_PREV: usize = 10;
-const IMAGE_MEDIA_PLAY: usize = 11;
-const IMAGE_MEDIA_NEXT: usize = 12;
-const IMAGE_TRAY_ICON: usize = 100;
-/// Plates under text and glyphs (content sits at 100 and up).
-const Z_PLATE: i32 = 100;
-const Z_CONTENT: i32 = 110;
-/// The soft shadow of the text; the glyphs get the same shift as a hard copy.
-const TEXT_SHADOW: Shadow = Shadow {
-    offset: [0, 1],
-    blur: 2,
-};
 
 const ITEMS: [Item; 8] = [
     Item::Logo,
@@ -264,6 +188,8 @@ enum Action {
     Calendar,
     Notifications,
     VolumePopover,
+    /// The brightness sun: the display popover (a left click only; no wheel).
+    DisplayPopover,
     NetworkPopover,
     BatteryPopover,
     /// The tray popover with every icon (the "more" item, and a right click on the chevron).
@@ -279,8 +205,8 @@ enum Action {
 }
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
-/// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover, the network glyph
-/// the network popover, the battery the battery popover; the tray chevron shows or hides the tray icons (left) or opens
+/// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover, the brightness sun the
+/// display popover (a left click only), the network glyph the network popover, the battery the battery popover; the tray chevron shows or hides the tray icons (left) or opens
 /// the tray popover (right), and so does the "more" item (M3). A click on a tray icon is the app's, not in this table. The
 /// media item's cover and text open its popover (either button); its three buttons send a command (left button only).
 fn action(button: Button, item: Item) -> Option<Action> {
@@ -290,6 +216,7 @@ fn action(button: Button, item: Item) -> Option<Action> {
         (Button::Left, Item::MediaPlay) => Some(Action::MediaPlayPause),
         (Button::Left, Item::MediaNext) => Some(Action::MediaNext),
         (Button::Left, Item::Volume) => Some(Action::VolumePopover),
+        (Button::Left, Item::Display) => Some(Action::DisplayPopover),
         (Button::Left, Item::Network) => Some(Action::NetworkPopover),
         (Button::Left, Item::Battery) => Some(Action::BatteryPopover),
         (Button::Left, Item::Tray) => Some(Action::TrayToggle),
@@ -322,6 +249,8 @@ struct GlyphPx {
     volume: u32,
     /// The speaker the volume image holds (its size is `volume`): another variant is rasterised again.
     volume_glyph: Option<Glyph>,
+    /// The display item's glyph never changes: its size only.
+    display: u32,
     network: u32,
     /// The glyph the network image holds (its size is `network`): another one is rasterised again.
     network_glyph: Option<Glyph>,
@@ -384,6 +313,8 @@ fn draw_key(view: Option<&TrayView>, drawn: usize, expanded: bool) -> Option<Tra
 struct Status {
     /// The speaker the volume item shows; `None`: no item (the setting is off, or there is no output device).
     volume: Option<Glyph>,
+    /// The display item is shown (`top_bar.display`).
+    display: bool,
     /// The glyph the network item shows; `None`: no item (the setting is off, or the network service does not answer).
     network: Option<Glyph>,
     /// The battery glyph and percentage; `None`: no item (the setting is off, or the machine has no battery).
