@@ -1,7 +1,8 @@
 //! Core Audio for the top bar's volume item (`docs/visual-design.md` 4): the default output device's volume and mute,
-//! the list of output devices, and the calls that change volume and mute. Documented APIs only (`IMMDeviceEnumerator`,
-//! `IAudioEndpointVolume`); the default device cannot be switched from here (that needs the undocumented
-//! `IPolicyConfig`), so the list is read-only.
+//! the list of output devices, and the calls that change volume, mute and the default device. Documented APIs
+//! (`IMMDeviceEnumerator`, `IAudioEndpointVolume`), except the switch of the default device, which has no documented
+//! call: it goes through the undocumented `IPolicyConfig` (`policy`), probed once, with an effect check and a kill
+//! switch (`docs/audio-items.md` 4). Without that interface the device list is read-only (`State::can_switch`).
 //!
 //! # No polling
 //!
@@ -21,8 +22,20 @@
 //! [`stop`] does not wait for the worker: each worker has a generation and publishes only while it is the current one,
 //! so a slow old worker cannot write into the state of a newer one. A worker that could not start (no Core Audio) is
 //! started again by the next [`start`].
+//!
+//! # Switching the default device
+//!
+//! [`set_default`] asks the worker to make a device the default output (`Job::SetDefault`). The worker re-reads the
+//! enumeration, calls `IPolicyConfig::SetDefaultEndpoint` for the roles of `roles::roles_to_set`, and waits for the
+//! change event with a timeout that exists only while the switch is pending (`switch::Tracker`). The outcome is
+//! [`State::switch`]; two failures turn [`State::can_switch`] off for the run.
+//!
+//! # The audio service
+//!
+//! The worker holds a `service::Watch`: when `Audiosrv` stops or runs again it gets `Job::Rebuild`, drops all its Core
+//! Audio objects (publishing "not available") and builds them again.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, MutexGuard};
 
@@ -30,7 +43,7 @@ use windows::{
     core::{implement, Result, GUID, PCWSTR},
     Win32::Foundation::PROPERTYKEY,
     Win32::Media::Audio::{
-        eConsole, eRender, EDataFlow, ERole,
+        eCommunications, eConsole, eRender, EDataFlow, ERole,
         Endpoints::{IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl},
         IMMNotificationClient, IMMNotificationClient_Impl, AUDIO_VOLUME_NOTIFICATION_DATA,
         DEVICE_STATE,
@@ -38,19 +51,48 @@ use windows::{
 };
 
 pub mod app;
+mod device;
+pub mod mic;
+pub mod mixer;
+mod policy;
+mod process;
+mod roles;
+mod service;
+mod switch;
 mod worker;
+
+pub use device::{kind_of, label_of, DeviceKind};
+pub use roles::{roles_to_set, Roles};
 
 use worker::worker;
 
 /// One output (render) device.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Device {
     /// The endpoint id string (stable per device).
     pub id: String,
     /// The friendly name ("Speakers (Realtek Audio)").
     pub name: String,
-    /// The default output device (the one [`State::volume`] belongs to).
+    /// `PKEY_Device_DeviceDesc` ("Headphones", "LG ULTRAGEAR"); the user can rename it. The main text of a row.
+    pub desc: String,
+    /// `PKEY_DeviceInterface_FriendlyName` ("Arctis Nova 7", "Realtek(R) Audio"): the dimmed text of a row.
+    pub adapter: Option<String>,
+    pub kind: DeviceKind,
+    /// The default output device (the one [`State::volume`] belongs to): the console role.
     pub is_default: bool,
+    /// The default communications device.
+    pub is_comms: bool,
+}
+
+/// How a switch of the default device stands (`set_default`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SwitchStatus {
+    #[default]
+    Idle,
+    /// `SetDefaultEndpoint` was called for this device; the change event has not come yet.
+    Pending { id: String },
+    /// The switch to this device failed (`hr`: the error, or the timeout's) and the default did not move.
+    Failed { id: String, hr: i32 },
 }
 
 /// What the top bar and the popover show.
@@ -63,6 +105,10 @@ pub struct State {
     pub muted: bool,
     /// The active output devices, in the system's order.
     pub devices: Vec<Device>,
+    /// The default device can be switched: `IPolicyConfig` is there, the kill switch is on, and fewer than two
+    /// switches failed in this run.
+    pub can_switch: bool,
+    pub switch: SwitchStatus,
 }
 
 impl State {
@@ -84,6 +130,18 @@ enum Job {
     },
     SetVolume(f32),
     SetMuted(bool),
+    /// Make this device the default output ([`set_default`]).
+    SetDefault {
+        id: String,
+    },
+    /// The kill switch changed ([`set_switch_enabled`]).
+    Switching(bool),
+    /// The console default changed (`None`: there is none now): the pending switch is done when it is to this device.
+    DefaultChanged(Option<String>),
+    /// The pending switch has waited long enough (the worker's own timeout).
+    Expire,
+    /// The audio service stopped or runs again: drop every Core Audio object and build them again.
+    Rebuild,
     Stop,
 }
 
@@ -146,9 +204,13 @@ static STATE: Mutex<Shared> = Mutex::new(Shared {
         volume: 0.0,
         muted: false,
         devices: Vec::new(),
+        can_switch: false,
+        switch: SwitchStatus::Idle,
     },
     pending: 0,
 });
+/// `top_bar.volume_switch`: the next worker probes `IPolicyConfig` only while it is on ([`set_switch_enabled`]).
+static SWITCH_ENABLED: AtomicBool = AtomicBool::new(true);
 /// Which worker is the current one: [`start`] and [`stop`] move it on; a worker publishes only while its own is current.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -232,6 +294,21 @@ pub fn set_muted(muted: bool) {
     submit(Job::SetMuted(muted), |s| s.muted_set(muted));
 }
 
+/// Makes the output device `id` (an id from [`State::devices`]) the default. Console and multimedia move; communications
+/// moves only when it was on the same device as console before (`roles_to_set`). The outcome shows in [`State::switch`].
+/// No effect while the worker does not run or [`State::can_switch`] is false.
+pub fn set_default(id: &str) {
+    submit(Job::SetDefault { id: id.to_string() }, |_| {});
+}
+
+/// The kill switch `top_bar.volume_switch`. Off: the worker drops the `IPolicyConfig` object and `State::can_switch` is
+/// false. On: it probes the interface again (and forgets earlier failures). Also read by the next [`start`], so call it
+/// before it with the setting's value.
+pub fn set_switch_enabled(enabled: bool) {
+    SWITCH_ENABLED.store(enabled, Ordering::SeqCst);
+    submit(Job::Switching(enabled), |_| {});
+}
+
 // --- the worker ---------------------------------------------------------------------------------------------------
 
 /// The device events: every one asks the worker for a new read.
@@ -257,9 +334,19 @@ impl IMMNotificationClient_Impl for DeviceEvents_Impl {
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
         self.changed()
     }
-    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, id: &PCWSTR) -> Result<()> {
         // The bars follow the console role; the same change comes again for the multimedia and communications roles.
-        if flow == eRender && role == eConsole {
+        // Only the communications role changes a flag of the list (`Device::is_comms`) besides.
+        if flow != eRender {
+            return Ok(());
+        }
+        if role == eConsole {
+            // SAFETY: Core Audio passes a NUL-terminated string, or null when no device is the default now.
+            let id = (!id.is_null())
+                .then(|| unsafe { id.to_string().ok() })
+                .flatten();
+            let _ = self.jobs.send(Job::DefaultChanged(id));
+        } else if role == eCommunications {
             self.changed()?;
         }
         Ok(())
