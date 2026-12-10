@@ -114,9 +114,6 @@ pub fn plan(keys: &[String]) -> Apply {
                 a.layout = true;
                 a.look = true
             }
-            // The plates behind single elements are glass pieces too: they appear or go in the layout pass. They change
-            // no look (the opacity is the strip's, above), so the bars' look is not applied again.
-            _ if k.starts_with("top_bar.item_background.") => a.layout = true,
             // What the media item shows beside the title (the artist, the cover): the bars lay out again; `top_bar.media`
             // itself starts or stops the media service (`App::sync_media`).
             "top_bar.media_artist" | "top_bar.media_cover" | "top_bar.media_volume" => {

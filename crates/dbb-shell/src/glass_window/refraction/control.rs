@@ -121,13 +121,9 @@ impl GlassWindow {
 
     // --- following the facts ----------------------------------------------------------------------------------------
 
-    /// The growth of the region for the pieces now, and for the piece the window keeps its source for (`keep_glass`).
+    /// The growth of the region for the pieces now.
     pub(super) fn grow_now(&self) -> u32 {
-        grow_for(
-            &self.look,
-            self.content.pieces.iter().chain(self.keep.as_ref()),
-            self.dpi,
-        )
+        grow_for(&self.look, self.content.pieces.iter(), self.dpi)
     }
 
     /// The region the source should deliver now, from the window and the pieces; `None` without a source. Its growth is

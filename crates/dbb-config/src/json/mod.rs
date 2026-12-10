@@ -9,10 +9,10 @@ use serde_json::{Map, Value};
 
 use crate::store::Error;
 use crate::{
-    range, Accent, Apps, Clock, Dock, Glass, HotCorners, ItemBackground, Launcher, Motion, Num,
-    Settings, Switcher, TopBar, MICROPHONE_IGNORE_DEFAULT,
+    range, Accent, Apps, Clock, Dock, Glass, HotCorners, Launcher, Motion, Num, Settings, Switcher,
+    TopBar, MICROPHONE_IGNORE_DEFAULT,
 };
-use reader::{item_background, Reader};
+use reader::Reader;
 
 pub(crate) use diff::apply_changes;
 pub use diff::changed_keys;
@@ -89,7 +89,7 @@ fn read_glass(root: &Obj, w: &mut Vec<String>) -> Glass {
     }
 }
 
-/// The `top_bar` section, with the legacy `ui.scale` and the `item_background` object.
+/// The `top_bar` section, with the legacy `ui.scale`.
 fn read_top_bar(root: &Obj, w: &mut Vec<String>) -> TopBar {
     // Before `top_bar.scale` and `dock.scale` there was one `ui.scale`: a file that has it and no `top_bar.scale`
     // keeps that size for the top bar (the dock takes its own default).
@@ -101,7 +101,7 @@ fn read_top_bar(root: &Obj, w: &mut Vec<String>) -> TopBar {
 
     let d = TopBar::default();
     let mut r = Reader::section(root, "top_bar", w);
-    let top_bar = TopBar {
+    TopBar {
         enabled: r.flag("enabled", d.enabled),
         scale: r.float(
             "scale",
@@ -139,16 +139,12 @@ fn read_top_bar(root: &Obj, w: &mut Vec<String>) -> TopBar {
         stats_gpu_temp: r.flag("stats_gpu_temp", d.stats_gpu_temp),
         stats_net: r.flag("stats_net", d.stats_net),
         stats_style: r.choice("stats_style"),
+        stats_temp_unit: r.choice("stats_temp_unit"),
         stats_interval: r.px("stats_interval", &range::TOP_BAR_STATS_INTERVAL),
         tray: r.flag("tray", d.tray),
         tray_expanded: r.per_monitor("tray_expanded"),
         background: r.flag("background", d.background),
         background_opacity: r.px("background_opacity", &range::TOP_BAR_BACKGROUND_OPACITY),
-        item_background: ItemBackground::default(),
-    };
-    TopBar {
-        item_background: item_background(root, w),
-        ..top_bar
     }
 }
 

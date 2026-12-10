@@ -8,8 +8,12 @@ use super::{to_value, Obj};
 use crate::{Settings, LEAF_OBJECTS};
 
 /// Keys `(section, key)` an earlier version wrote and no version reads any more: the next write takes them out of the
-/// file. Retired: the launcher's `in_fullscreen` (the launcher works over full-screen apps always).
-const RETIRED_KEYS: [(&str, &str); 1] = [("launcher", "in_fullscreen")];
+/// file. Retired: the launcher's `in_fullscreen` (the launcher works over full-screen apps always) and the top bar's
+/// `item_background` object (the per-item plates are gone).
+const RETIRED_KEYS: [(&str, &str); 2] = [
+    ("launcher", "in_fullscreen"),
+    ("top_bar", "item_background"),
+];
 
 /// Writes the keys that differ between `old` and `new` into `root` (a dotted key such as `dock.icon_px` makes its
 /// section when it is missing). Every other key of `root` stays as it is: keys the settings have at their default

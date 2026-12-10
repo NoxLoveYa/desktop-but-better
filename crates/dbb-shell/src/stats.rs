@@ -22,8 +22,8 @@ use std::time::Duration;
 use dbb_win::stats::{Rate, Sample, Wanted};
 
 pub use format::{
-    fahrenheit_locale, memory_line, network, network_line, percent, percent_line, share,
-    temperature, temperature_line, temperature_widest,
+    memory_line, network, network_line, percent, percent_line, share, temperature,
+    temperature_line, temperature_widest,
 };
 pub use gate::{rate, session_unlocked, visible_bar, wanted, Gate};
 pub use shown::Shown;
@@ -59,6 +59,8 @@ static POPOVER: AtomicBool = AtomicBool::new(false);
 /// The bar's sampling interval in milliseconds (`top_bar.stats_interval`), as [`apply`] last heard it: the popover's graphs
 /// hold a sample for 2.5 of these ([`slots`]).
 static INTERVAL_MS: AtomicU32 = AtomicU32::new(2000);
+/// The temperatures are shown in °F ([`set_fahrenheit`]).
+static FAHRENHEIT: AtomicBool = AtomicBool::new(false);
 
 /// The tests that start and stop the one worker take turns (the worker and its state are global).
 #[cfg(test)]
@@ -68,19 +70,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The regional settings changed (`WM_SETTINGCHANGE` "intl"): the unit of the temperature is asked again, and the app is
-/// woken so the item and the popover show it without waiting for the next tick.
-pub fn locale_changed() {
-    format::forget_locale();
-    wake_for_locale(dbb_win::stats::running(), crate::msgs::post_stats);
+/// Sets the unit of the temperatures (`top_bar.stats_temp_unit`) for the popover, which has no settings of its own; the app
+/// calls it before it tells the popup that the stats changed.
+pub fn set_fahrenheit(on: bool) {
+    FAHRENHEIT.store(on, Ordering::Relaxed);
 }
 
-/// Wakes the app for a regional change only while the service runs: with the item off there is nothing to redraw, and
-/// `WM_APP_STATS` would only make the app read a gate that is off.
-fn wake_for_locale(running: bool, post: impl FnOnce()) {
-    if running {
-        post();
-    }
+/// The temperatures are in °F (`top_bar.stats_temp_unit`) as [`set_fahrenheit`] last heard it.
+pub fn fahrenheit() -> bool {
+    FAHRENHEIT.load(Ordering::Relaxed)
 }
 
 /// Starts the stats service with its timer off ([`apply`] arms it). Harmless when it runs already.

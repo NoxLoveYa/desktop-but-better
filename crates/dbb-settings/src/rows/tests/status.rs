@@ -5,7 +5,7 @@ use dbb_config::changed_keys;
 use super::*;
 
 /// Every row: key, card, label.
-const STATUS_ROWS: [(&str, &str, &str); 14] = [
+const STATUS_ROWS: [(&str, &str, &str); 12] = [
     ("top_bar.keyboard", "Items", "Keyboard layout"),
     ("top_bar.keyboard_label", "Items", "Keyboard: label"),
     ("top_bar.bluetooth", "Items", "Bluetooth"),
@@ -17,25 +17,11 @@ const STATUS_ROWS: [(&str, &str, &str); 14] = [
     ("top_bar.stats_net", "Items", "Stats: network speed"),
     ("top_bar.stats_style", "Items", "Stats: show as"),
     ("top_bar.stats_interval", "Items", "Stats: update every"),
-    (
-        "top_bar.item_background.keyboard",
-        "Backgrounds",
-        "Keyboard layout",
-    ),
-    (
-        "top_bar.item_background.bluetooth",
-        "Backgrounds",
-        "Bluetooth",
-    ),
-    (
-        "top_bar.item_background.stats",
-        "Backgrounds",
-        "System stats",
-    ),
+    ("top_bar.stats_temp_unit", "Items", "Temperature unit"),
 ];
 
 /// The rows that wait for a switch: key and the switch.
-const GATED: [(&str, &str); 8] = [
+const GATED: [(&str, &str); 9] = [
     ("top_bar.keyboard_label", "top_bar.keyboard"),
     ("top_bar.stats_cpu", "top_bar.stats"),
     ("top_bar.stats_ram", "top_bar.stats"),
@@ -44,6 +30,7 @@ const GATED: [(&str, &str); 8] = [
     ("top_bar.stats_net", "top_bar.stats"),
     ("top_bar.stats_style", "top_bar.stats"),
     ("top_bar.stats_interval", "top_bar.stats"),
+    ("top_bar.stats_temp_unit", "top_bar.stats"),
 ];
 
 #[test]
@@ -55,10 +42,7 @@ fn every_status_key_has_a_row_on_the_top_bar_page_with_its_card_and_label() {
             (Page::TopBar, card, label),
             "{key}"
         );
-        assert!(
-            !r.hint.is_empty() || key.starts_with("top_bar.item"),
-            "{key}"
-        );
+        assert!(!r.hint.is_empty(), "{key}");
     }
 }
 
@@ -77,12 +61,10 @@ fn the_defaults_are_the_owner_decisions() {
         ("top_bar.stats_ram", no.clone()),
         ("top_bar.stats_gpu", yes.clone()),
         ("top_bar.stats_gpu_temp", yes),
-        ("top_bar.stats_net", no.clone()),
+        ("top_bar.stats_net", no),
         ("top_bar.stats_style", name("text")),
         ("top_bar.stats_interval", Some(Value::Num(2.0))),
-        ("top_bar.item_background.keyboard", no.clone()),
-        ("top_bar.item_background.bluetooth", no.clone()),
-        ("top_bar.item_background.stats", no),
+        ("top_bar.stats_temp_unit", name("celsius")),
     ] {
         assert_eq!(get(&s, key), want, "{key}");
     }
@@ -103,9 +85,7 @@ fn a_status_row_changes_only_its_own_key() {
         ("top_bar.stats_net", Value::Bool(true)),
         ("top_bar.stats_style", Value::Name("graph".into())),
         ("top_bar.stats_interval", Value::Num(4.0)),
-        ("top_bar.item_background.keyboard", Value::Bool(true)),
-        ("top_bar.item_background.bluetooth", Value::Bool(true)),
-        ("top_bar.item_background.stats", Value::Bool(true)),
+        ("top_bar.stats_temp_unit", Value::Name("fahrenheit".into())),
     ] {
         let mut s = base.clone();
         assert!(set(&mut s, key, &v), "{key}: {v:?} refused");
@@ -130,8 +110,19 @@ fn the_choices_offer_every_name_and_refuse_the_rest() {
         labels("top_bar.stats_style"),
         [("text", "Numbers"), ("graph", "Graphs")]
     );
+    assert_eq!(
+        labels("top_bar.stats_temp_unit"),
+        [
+            ("celsius", "Celsius (\u{b0}C)"),
+            ("fahrenheit", "Fahrenheit (\u{b0}F)")
+        ]
+    );
     let mut s = Settings::default();
-    for key in ["top_bar.keyboard_label", "top_bar.stats_style"] {
+    for key in [
+        "top_bar.keyboard_label",
+        "top_bar.stats_style",
+        "top_bar.stats_temp_unit",
+    ] {
         assert!(!set(&mut s, key, &Value::Name("tiny".into())), "{key}");
         assert!(!set(&mut s, key, &Value::Bool(true)), "{key}");
     }
@@ -193,14 +184,7 @@ fn the_dependent_rows_wait_for_their_item_and_the_items_never_do() {
     let s = Settings::default();
     assert!(!is_enabled(row_of("top_bar.stats_cpu").unwrap(), &s));
     assert!(is_enabled(row_of("top_bar.keyboard_label").unwrap(), &s));
-    for key in [
-        "top_bar.keyboard",
-        "top_bar.bluetooth",
-        "top_bar.stats",
-        "top_bar.item_background.keyboard",
-        "top_bar.item_background.bluetooth",
-        "top_bar.item_background.stats",
-    ] {
+    for key in ["top_bar.keyboard", "top_bar.bluetooth", "top_bar.stats"] {
         assert!(row_of(key).unwrap().gate.is_none(), "{key}");
     }
 }

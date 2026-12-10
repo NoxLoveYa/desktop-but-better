@@ -17,7 +17,7 @@ pub const FORMAT_VERSION: i64 = 1;
 pub const MAX_JSON_BYTES: usize = 16 * 1024;
 /// Longest name, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
-/// Deepest key of `settings` (`top_bar.item_background.clock` is 3).
+/// Deepest key of `settings` that is read: a section and a key, with room for a sub-object.
 const MAX_DEPTH: usize = 4;
 /// Most values in `settings`.
 const MAX_LEAVES: usize = 200;

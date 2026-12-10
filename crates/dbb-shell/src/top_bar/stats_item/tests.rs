@@ -35,9 +35,9 @@ fn shown() -> Shown {
     }
 }
 
-/// The item in the metric system, text style, with no samples.
+/// The item in text style, with no samples.
 fn inputs(top: &TopBar, shown: &Shown, info: &Info) -> Option<StatsInputs> {
-    segments(top, shown, info, false, &[])
+    segments(top, shown, info, &[])
 }
 
 fn labels(i: &StatsInputs) -> Vec<&str> {
@@ -78,10 +78,19 @@ fn all_five_values_come_in_their_order() {
 }
 
 #[test]
-fn the_us_system_shows_the_temperature_in_fahrenheit() {
-    let i = segments(&on(), &shown(), &info(), true, &[]).unwrap();
-    assert_eq!(values(&i), ["12%", "40%", "144°"]);
-    assert_eq!(widest(&i), ["100%", "100%", "212°"]);
+fn the_unit_setting_picks_the_temperature_and_the_width_of_its_cell() {
+    // Celsius is the default: 62° in a cell for 100°.
+    let c = inputs(&on(), &shown(), &info()).unwrap();
+    assert_eq!(on().stats_temp_unit, StatsTempUnit::Celsius);
+    assert_eq!(values(&c), ["12%", "40%", "62°"]);
+    assert_eq!(widest(&c), ["100%", "100%", "100°"]);
+    let top = TopBar {
+        stats_temp_unit: StatsTempUnit::Fahrenheit,
+        ..on()
+    };
+    let f = inputs(&top, &shown(), &info()).unwrap();
+    assert_eq!(values(&f), ["12%", "40%", "144°"]);
+    assert_eq!(widest(&f), ["100%", "100%", "212°"]);
 }
 
 #[test]
@@ -224,7 +233,7 @@ fn a_reading_is_rounded_to_a_height_of_the_graph() {
 #[test]
 fn the_graph_style_gives_the_percentages_bars_and_keeps_the_rest_as_text() {
     let h = [sample(Some(40.0), Some(70.0), Some((8 << 30, 32 << 30)))];
-    let i = segments(&graph_top(), &shown(), &info(), false, &h).unwrap();
+    let i = segments(&graph_top(), &shown(), &info(), &h).unwrap();
     let graphs: Vec<Option<u8>> = i
         .segments
         .iter()
@@ -243,6 +252,6 @@ fn the_graph_style_gives_the_percentages_bars_and_keeps_the_rest_as_text() {
 #[test]
 fn the_text_style_has_no_bars() {
     let h = [sample(Some(40.0), Some(70.0), None)];
-    let i = segments(&all(), &shown(), &info(), false, &h).unwrap();
+    let i = segments(&all(), &shown(), &info(), &h).unwrap();
     assert!(i.segments.iter().all(|s| s.graph.is_none()));
 }

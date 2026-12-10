@@ -88,7 +88,7 @@ All are flat `top_bar.*` keys like `top_bar.media_*`. All are read live through 
 | `top_bar.stats_net` | false | false | bool | Items > "Stats: network speed" |
 | `top_bar.stats_style` | `"text"` | `"text"` | `text` \| `graph` | Items > "Stats: show as": "Numbers, or small graphs of the last 20 seconds." |
 | `top_bar.stats_interval` | 2 | 2 | 1..5 (seconds, whole) | Items > "Stats: update every" (slider, " s") |
-| `top_bar.item_background.keyboard`, `.bluetooth`, `.stats` | false | false | bool | Backgrounds > "Keyboard layout", "Bluetooth", "System stats" |
+| `top_bar.stats_temp_unit` | `"celsius"` | `"celsius"` | `celsius` \| `fahrenheit` | Items > "Temperature unit" (dropdown "Celsius (°C)", "Fahrenheit (°F)"; usable only while System stats is on): "Degrees Celsius or Fahrenheit for the temperatures of the stats item." (owner, 2026-12-10: replaces the locale-based unit) |
 
 - Stats are **off** in both sets, so new and existing installs alike start without the timer. An existing
   `settings.json` lacks the key and gets the code default (false).
@@ -97,7 +97,8 @@ All are flat `top_bar.*` keys like `top_bar.media_*`. All are read live through 
   the owner lost Win+Space.
 - `crates/dbb-config/defaults/settings.json`: no change needed (the release values equal the code values). Its test
   (`release/tests.rs`) still passes.
-- `ItemBackground` gets three fields; `any()` includes them.
+- The per-item backgrounds (`top_bar.item_background.*`, 2026-12-06) are gone (owner, 2026-12-10); a file that still has
+  the object loads without a warning and loses it at the next write (`RETIRED_KEYS`).
 - With the stats on, every value off (all five `stats_*` false): the item is not shown, and the timer stops (§6.2).
 
 ### 3.3 Messages and modules
@@ -562,7 +563,9 @@ interval (1..5 s, default 2) otherwise
 - **Rounding with hysteresis** (`stats::shown`, pure): a shown percentage changes only when the new one differs by 2
   points or more, or when the new one is 0 or 100. A temperature changes on 1 degree. This stops a 12/13/12 flicker
   from redrawing the bar every tick.
-- **Units:** °C, or °F when `GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_IMEASURE)` is "1" (US system).
+- **Units:** `top_bar.stats_temp_unit` decides: Celsius (default) or Fahrenheit (owner, 2026-12-10; the earlier
+  `LOCALE_IMEASURE` detection is gone, so there is no "Auto"). The bar's widest temperature (`100°` or `212°`) follows the
+  unit, and the popover reads the unit the app last heard (`stats::set_fahrenheit`).
 - A value whose source failed (no GPU temperature reported) is dropped from the item at the next layout. A value not
   read yet shows `–`.
 - One plate around the whole item. Click: the popover.
@@ -685,7 +688,7 @@ under the secondary-monitor rules.
 | W0 | 0 | **Features** (coordinator) | root `Cargo.toml` (§3.4) | `cargo check --workspace` |
 | S1 | 0 | **Layout spike** | `spikes/layout-probe/**`, workspace member line in the root `Cargo.toml` (after W0) | Owner runs §8 S1 and the report fills K1..K8. It decides §4.3's source (2, 3 or neither) and §4.5's method table |
 | S2 | 0 | **Bluetooth spike** | `spikes/bt-probe/**` (member line as S1) | Owner runs §8 S2 and the report fills B1..B6. It decides watcher vs per-device events (§5.2) and the battery sources (§5.3) |
-| C1 | 1 | **Config and settings rows** | `crates/dbb-config/src/{lib.rs, json/reader.rs, json/write.rs, json/diff.rs, preset/keys.rs}`, `crates/dbb-config/src/json/tests/items.rs`, `crates/dbb-settings/src/rows/table.rs`, `crates/dbb-settings/src/rows/tests/keys.rs` | Pure tests: every key of §3.2 parses, defaults, clamps `stats_interval` to 1..5 with a warning, takes the default with a warning for an unknown `keyboard_label`/`stats_style`, round-trips, appears in `changed_keys`; the preset key walk passes (all new keys in `PRESET_KEYS`); `ItemBackground::any` sees the three new fields; rows exist with the "usable only while" conditions (`when(...)`); the release defaults test passes unchanged. `cargo test -p dbb-config -p dbb-settings`, clippy |
+| C1 | 1 | **Config and settings rows** | `crates/dbb-config/src/{lib.rs, json/reader.rs, json/write.rs, json/diff.rs, preset/keys.rs}`, `crates/dbb-config/src/json/tests/items.rs`, `crates/dbb-settings/src/rows/table.rs`, `crates/dbb-settings/src/rows/tests/keys.rs` | Pure tests: every key of §3.2 parses, defaults, clamps `stats_interval` to 1..5 with a warning, takes the default with a warning for an unknown `keyboard_label`/`stats_style`, round-trips, appears in `changed_keys`; the preset key walk passes (all new keys in `PRESET_KEYS`); rows exist with the "usable only while" conditions (`when(...)`); the release defaults test passes unchanged. `cargo test -p dbb-config -p dbb-settings`, clippy |
 | G1 | 1 | **Glyphs** | `crates/dbb-win/src/glyph/{mod.rs, set/mod.rs (match arms only), set/peripherals.rs}`, `crates/dbb-win/src/glyph/tests/peripherals.rs` | Pure: the nine glyphs of §7 rasterise at 11..48 px with ink inside the box and 1.5 units clear of the edge (existing harness); `BluetoothOff` has no ink on the slash's cut band. `cargo test -p dbb-win glyph`, clippy |
 | K1 | 1 (after S1) | **Keyboard OS layer** | `crates/dbb-win/src/keyboard/{mod.rs, read.rs, tsf.rs, names.rs, switch.rs, watch.rs}`, `keyboard/tests.rs`, one `pub mod` in `crates/dbb-win/src/lib.rs`, `crates/dbb-win/examples/keyboard-dump.rs` | Pure: `codes` (§4.1 rules 1..3: FR/EN, EN-US/EN-GB, FR1/FR2, three-letter fallback); `klid_of` (`0x040C040C` → `0000040C`, `0xF0020409` → via a layout-id table); `input_thread` choice; HKL → entry match (exact, then LANGID); switch method choice (kind × mode × elevated); name cleaning (control characters, 64 cap). The registry-change debounce (300 ms) as a pure step. `cargo test -p dbb-win keyboard`, clippy. Owner: `cargo run -p dbb-win --example keyboard-dump` prints the list and one line per change while the owner switches layouts; idle 2 minutes prints nothing |
 | B1 | 1 (after S2) | **Bluetooth OS layer** | `crates/dbb-win/src/bluetooth/{mod.rs, worker.rs, state.rs, radio.rs, devices.rs, battery.rs, audio.rs}`, `bluetooth/tests/{mod.rs, state.rs, worker.rs}`, one `pub mod` in `lib.rs`, `crates/dbb-win/examples/bt-dump.rs` | Pure: `kind_of` (table of §5.2); battery byte parse (0..=100, else `None`); device order (connected, then name); state diff (a repeat does not notify); worker loop with a fake `Backend` (the `network` test pattern): job coalescing, stop generation, `Connect` → `Connecting` → `Connected` or `Failed` after the deadline, radio off drops connected flags; AQS string equals the one in §5.2. `cargo test -p dbb-win bluetooth`, clippy. Owner: `bt-dump` prints radio and devices, follows a headset connect/disconnect and the radio switch; idle 10 minutes: no output |

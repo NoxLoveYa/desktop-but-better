@@ -6,11 +6,11 @@ use super::media_state::media_inputs;
 use super::paint::paint;
 use super::paint_media::paint_media;
 use super::paint_tray::{MotionPaint, TrayPaint};
-use super::plates::{ink_of, place, strip_line};
+use super::plates::{place, strip_line};
 use super::tray_rects;
 use super::{BarState, FrontView, Gdi, Geometry, Status};
 use crate::bar::window::BarWindow;
-use crate::top_bar::compose::{self, Inputs, Item};
+use crate::top_bar::compose::{self, Inputs};
 use crate::top_bar::style;
 use crate::top_bar::tray_motion;
 use crate::top_bar::tray_row::TrayRow;
@@ -51,8 +51,8 @@ pub(super) fn present(
     let look = *bar.glass().look();
     let pct = settings.top_bar.background_opacity;
     let background = compose::background_shown(settings.top_bar.background, pct);
-    let plated = settings.top_bar.item_background;
-    let ink = |item: Item| ink_of(item, &look, st.ink, background, &plated, pct);
+    // One ink for the whole bar: the strip's glass when it is shown, the wallpaper otherwise.
+    let ink = style::resolve(&look, st.ink, background);
     let tray = TrayPaint {
         icons,
         uploaded: &mut st.tray_uploaded,
@@ -67,7 +67,7 @@ pub(super) fn present(
         &mut st.glyphs,
         st.pointer,
         &look,
-        &ink,
+        ink,
         tray,
     );
     paint_media(
@@ -76,7 +76,7 @@ pub(super) fn present(
         &mut st.glyphs,
         st.pointer,
         &look,
-        &ink,
+        ink,
         status.media.as_ref(),
     );
     let line = background.then(|| {
@@ -86,7 +86,7 @@ pub(super) fn present(
         )
     });
     strip_line(bar.glass(), line, &look);
-    place(bar, g, frame, &plated, pct, background);
+    place(bar, g, frame, background);
 }
 
 /// Composes the frame again when something it is made from changed. Returns whether the bar's size and scale are what the

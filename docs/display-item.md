@@ -81,7 +81,7 @@ can add the badge later (§15, D2).
   item left out, after the tray row.
 - Shown on every top bar while `top_bar.display` is on. Never hidden for lack of features: a PC with no DDC monitor and
   no HDR still has the mode rows (two or more displays) and "Display settings…".
-- Plate, hover and pressed plate, `top_bar.item_background.display` like the others.
+- Hover and pressed plate like the others. No glass plate: the per-item backgrounds were removed on 2026-12-10.
 
 ### 3.3 Input
 
@@ -447,7 +447,6 @@ as every popover. All boxes come from a pure `Layout::new(widths, displays, mode
 | Key | Code default | Release default | Range | Settings window |
 |---|---|---|---|---|
 | `top_bar.display` | `true` | `true` (no entry needed in `defaults/settings.json`, it equals the code default) | bool | Top bar > Items, "Display": "The display icon left of the speaker: a click opens brightness, HDR and the display mode." |
-| `top_bar.item_background.display` | `false` | `false` | bool | Top bar > Backgrounds, "Display": "A plate behind the display icon." |
 
 - Default **on** follows `volume`, `network` and `battery` (all code-default on). An existing install therefore gets the
   item on upgrade; it costs nothing while closed and acts only on the user's click (owner decision D1).

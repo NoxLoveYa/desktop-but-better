@@ -61,8 +61,7 @@ pub(super) fn centre_clock(
     (clock_plate, clock_label)
 }
 
-/// The app name and the window title after the logo, fitted into what is left before `limit`. Returns the labels and
-/// the app's island (its plate widened to the title).
+/// The app name and the window title after the logo, fitted into what is left before `limit`.
 pub(super) fn left_texts(
     i: &Inputs,
     measure: &dyn Measure,
@@ -71,7 +70,7 @@ pub(super) fn left_texts(
     logo_right: i32,
     limit: i32,
     areas: &mut Vec<Area>,
-) -> (Option<Label>, Option<Label>, Option<Rect>) {
+) -> (Option<Label>, Option<Label>) {
     let pad = g.pad;
     // Ink of the name starts one padding after the logo's plate; the text ends one padding before the limit.
     let name_x = logo_right + pad;
@@ -88,25 +87,18 @@ pub(super) fn left_texts(
         g.s(MIN_TITLE),
     );
     let mut x = name_x;
-    let mut app_island = None;
     let name = name_text.map(|(text, p, style)| {
         let rect = g.plate(x - pad, x + p.ink_w + pad);
         areas.push(Area {
             item: Item::AppName,
             rect,
         });
-        app_island = Some(rect);
         let l = g.label_at(x, &p, &text, style, 1.0);
         x += p.ink_w + 2 * pad;
         l
     });
     let title = title_text.map(|(text, p, style)| {
-        // The island reaches one padding past the title's ink.
-        app_island = app_island.map(|r| Rect {
-            right: x + p.ink_w + pad,
-            ..r
-        });
         g.label_at(x, &p, &text, style, crate::top_bar::style::TITLE_OPACITY)
     });
-    (name, title, app_island)
+    (name, title)
 }

@@ -58,8 +58,7 @@ pub struct MediaBoxes {
     pub on: [bool; 3],
     /// The volume slider after the buttons; `None`: not wanted, no room, or the app has no audio session.
     pub slider: Option<SliderBoxes>,
-    /// The whole item, previous to the slider or next: the glass plate behind it (`top_bar.item_background.media`) and the
-    /// popover's anchor.
+    /// The whole item, previous to the slider or next: the media popover's anchor and where the divider sits.
     pub island: Rect,
     /// The thin vertical line between the item and the tray row; `None` without the row. No click, no hover.
     pub divider: Option<Rect>,

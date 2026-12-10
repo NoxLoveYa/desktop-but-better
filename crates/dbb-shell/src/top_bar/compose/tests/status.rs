@@ -1,7 +1,5 @@
 //! Tests of the keyboard, Bluetooth and stats items: their place in the right group, the order a narrow bar gives them up in,
-//! their plates, and that the stats item keeps its width while its values change (`docs/status-items-extra.md` 3.1, 6.4).
-
-use dbb_config::ItemBackground;
+//! and that the stats item keeps its width while its values change (`docs/status-items-extra.md` 3.1, 6.4).
 
 use super::*;
 
@@ -386,83 +384,6 @@ fn the_stats_are_the_first_status_item_to_go_and_the_bell_the_last() {
         ..everything()
     });
     assert!(tight.area(Item::Bell).is_some());
-}
-
-fn only(item: &str) -> ItemBackground {
-    let mut b = ItemBackground::default();
-    match item {
-        "keyboard" => b.keyboard = true,
-        "bluetooth" => b.bluetooth = true,
-        "stats" => b.stats = true,
-        other => panic!("{other}"),
-    }
-    b
-}
-
-#[test]
-fn each_of_the_three_toggles_gives_a_plate_behind_its_item_only() {
-    let f = frame(&everything());
-    for (name, item) in [
-        ("keyboard", Item::Keyboard),
-        ("bluetooth", Item::Bluetooth),
-        ("stats", Item::Stats),
-    ] {
-        let b = only(name);
-        assert!(has_plate(&b, item), "{name}");
-        assert!(b.any(), "{name}");
-        let p = plates(&f, &b, 37, 96);
-        assert_eq!(p.len(), 1, "{name}");
-        assert_eq!(p[0].0, item, "{name}");
-        let area = f.area(item).unwrap();
-        assert_eq!(
-            p[0].1.rect,
-            Rect {
-                left: area.left + 3,
-                right: area.right - 3,
-                ..area
-            },
-            "{name}"
-        );
-        assert_eq!(p[0].1.radius, area.height() / 2, "{name}");
-    }
-    // And none of the others' toggles reaches them.
-    for item in [Item::Keyboard, Item::Bluetooth, Item::Stats] {
-        assert!(!has_plate(&ItemBackground::default(), item));
-    }
-    let all = ItemBackground {
-        keyboard: true,
-        bluetooth: true,
-        stats: true,
-        ..ItemBackground::default()
-    };
-    let order: Vec<Item> = plates(&f, &all, 37, 96)
-        .into_iter()
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(order, [Item::Stats, Item::Bluetooth, Item::Keyboard]);
-}
-
-#[test]
-fn a_plate_is_made_only_for_an_item_that_fit() {
-    let all = ItemBackground {
-        keyboard: true,
-        bluetooth: true,
-        stats: true,
-        ..ItemBackground::default()
-    };
-    let narrow = frame(&Inputs {
-        window_w: 420,
-        tray: None,
-        title: None,
-        ..everything()
-    });
-    assert!(narrow.area(Item::Stats).is_none() && narrow.area(Item::Keyboard).is_some());
-    let on_bar: Vec<Item> = plates(&narrow, &all, 37, 96)
-        .into_iter()
-        .map(|(i, _)| i)
-        .collect();
-    assert!(!on_bar.contains(&Item::Stats));
-    assert!(on_bar.contains(&Item::Keyboard));
 }
 
 #[test]

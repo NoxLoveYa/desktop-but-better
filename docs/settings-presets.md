@@ -132,7 +132,8 @@ Rule by key prefix (the code uses an explicit list, see below):
 | `clock.*`, `motion.*`, `accent.*` | `motion.fps_ratio` (the frame-rate limit per monitor: its keys are this PC's device names and its numbers depend on this PC's refresh rates and GPU, so a pasted preset must not set it) |
 | | `monitors` (monitor setup), `start_at_signin` (registry, owned by the guard), `version`, the legacy `ui.*`, and any key this version does not know |
 
-The item backgrounds (`top_bar.item_background.*`) and the planned media keys of `media-player.md` §7 are included.
+The planned media keys of `media-player.md` §7 and `top_bar.stats_temp_unit` are included. The per-item backgrounds
+(`top_bar.item_background.*`) were removed on 2026-12-10.
 
 In code (`dbb-config` `preset::keys`): `PRESET_KEYS: &[&str]` lists every included dotted key, and `LOCAL_KEYS: &[&str]`
 lists every excluded key of the file. A test walks every leaf of `to_value(&Settings::default())` and asserts that it is

@@ -4,7 +4,7 @@
 use dbb_config::{
     check_date_format, hotkey, AccentColor, CornerAction, DockMonitor, DockSpace, FpsRatio,
     GlassMode, HoverEffect, IndicatorColor, IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight,
-    MicShow, Monitors, MultiWindowClick, Scheme, Settings, StatsStyle, WebEngine,
+    MicShow, Monitors, MultiWindowClick, Scheme, Settings, StatsStyle, StatsTempUnit, WebEngine,
 };
 
 use super::{choice, name, num_of, Value};
@@ -59,7 +59,6 @@ fn get_glass(s: &Settings, key: &str) -> Option<Value> {
 
 fn get_top_bar(s: &Settings, key: &str) -> Option<Value> {
     let t = &s.top_bar;
-    let i = &t.item_background;
     Some(match key {
         "top_bar.enabled" => Value::Bool(t.enabled),
         "top_bar.scale" => num(t.scale),
@@ -89,24 +88,11 @@ fn get_top_bar(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.stats_gpu_temp" => Value::Bool(t.stats_gpu_temp),
         "top_bar.stats_net" => Value::Bool(t.stats_net),
         "top_bar.stats_style" => name(t.stats_style),
+        "top_bar.stats_temp_unit" => name(t.stats_temp_unit),
         "top_bar.stats_interval" => Value::Num(f64::from(t.stats_interval)),
         "top_bar.tray" => Value::Bool(t.tray),
         "top_bar.background" => Value::Bool(t.background),
         "top_bar.background_opacity" => Value::Num(f64::from(t.background_opacity)),
-        "top_bar.item_background.windows" => Value::Bool(i.windows),
-        "top_bar.item_background.app" => Value::Bool(i.app),
-        "top_bar.item_background.clock" => Value::Bool(i.clock),
-        "top_bar.item_background.tray" => Value::Bool(i.tray),
-        "top_bar.item_background.display" => Value::Bool(i.display),
-        "top_bar.item_background.volume" => Value::Bool(i.volume),
-        "top_bar.item_background.network" => Value::Bool(i.network),
-        "top_bar.item_background.battery" => Value::Bool(i.battery),
-        "top_bar.item_background.bell" => Value::Bool(i.bell),
-        "top_bar.item_background.media" => Value::Bool(i.media),
-        "top_bar.item_background.keyboard" => Value::Bool(i.keyboard),
-        "top_bar.item_background.bluetooth" => Value::Bool(i.bluetooth),
-        "top_bar.item_background.stats" => Value::Bool(i.stats),
-        "top_bar.item_background.microphone" => Value::Bool(i.microphone),
         _ => return None,
     })
 }
@@ -280,32 +266,15 @@ fn set_top_bar(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "top_bar.stats_gpu_temp" => done(flag(v).map(|b| t.stats_gpu_temp = b)),
         "top_bar.stats_net" => done(flag(v).map(|b| t.stats_net = b)),
         "top_bar.stats_style" => done(choice::<StatsStyle>(v).map(|c| t.stats_style = c)),
+        "top_bar.stats_temp_unit" => {
+            done(choice::<StatsTempUnit>(v).map(|c| t.stats_temp_unit = c))
+        }
         "top_bar.stats_interval" => done(num_of(key, v).map(|n| t.stats_interval = n as u32)),
         "top_bar.tray" => done(flag(v).map(|b| t.tray = b)),
         "top_bar.background" => done(flag(v).map(|b| t.background = b)),
         "top_bar.background_opacity" => {
             done(num_of(key, v).map(|n| t.background_opacity = n as u32))
         }
-        _ => set_item_background(&mut t.item_background, key, v),
-    }
-}
-
-fn set_item_background(i: &mut dbb_config::ItemBackground, key: &str, v: &Value) -> Option<bool> {
-    match key {
-        "top_bar.item_background.windows" => done(flag(v).map(|b| i.windows = b)),
-        "top_bar.item_background.app" => done(flag(v).map(|b| i.app = b)),
-        "top_bar.item_background.clock" => done(flag(v).map(|b| i.clock = b)),
-        "top_bar.item_background.tray" => done(flag(v).map(|b| i.tray = b)),
-        "top_bar.item_background.display" => done(flag(v).map(|b| i.display = b)),
-        "top_bar.item_background.volume" => done(flag(v).map(|b| i.volume = b)),
-        "top_bar.item_background.network" => done(flag(v).map(|b| i.network = b)),
-        "top_bar.item_background.battery" => done(flag(v).map(|b| i.battery = b)),
-        "top_bar.item_background.bell" => done(flag(v).map(|b| i.bell = b)),
-        "top_bar.item_background.media" => done(flag(v).map(|b| i.media = b)),
-        "top_bar.item_background.keyboard" => done(flag(v).map(|b| i.keyboard = b)),
-        "top_bar.item_background.bluetooth" => done(flag(v).map(|b| i.bluetooth = b)),
-        "top_bar.item_background.stats" => done(flag(v).map(|b| i.stats = b)),
-        "top_bar.item_background.microphone" => done(flag(v).map(|b| i.microphone = b)),
         _ => None,
     }
 }

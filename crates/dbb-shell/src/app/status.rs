@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use dbb_config::{StatsStyle, TopBar};
+use dbb_config::{StatsStyle, StatsTempUnit, TopBar};
 use dbb_win::{keyboard::Hkl, stats::Wanted};
 use windows::Win32::Foundation::HWND;
 
@@ -49,7 +49,7 @@ pub(super) struct Touched {
     pub(super) bluetooth: bool,
     /// `top_bar.stats`: the worker starts or stops, and the displays' notification with it.
     pub(super) stats_service: bool,
-    /// The values, the style or the interval of the stats item: the segments and the gate are made again.
+    /// The values, the style, the unit or the interval of the stats item: the segments and the gate are made again.
     pub(super) stats_view: bool,
 }
 
@@ -71,6 +71,7 @@ impl Touched {
                         | "top_bar.stats_net"
                         | "top_bar.stats_style"
                         | "top_bar.stats_interval"
+                        | "top_bar.stats_temp_unit"
                 )
             }),
         }
@@ -213,8 +214,10 @@ impl App {
         self.on_stats_input();
     }
 
-    /// An input of the stats item changed (a value, the style or the interval): the segments and the gate are made again.
+    /// An input of the stats item changed (a value, the style, the unit or the interval): the segments and the gate are made
+    /// again, and the popover is told the unit before it reads.
     pub(super) fn on_stats_input(&mut self) {
+        stats::set_fahrenheit(self.settings.top_bar.stats_temp_unit == StatsTempUnit::Fahrenheit);
         self.read_stats();
         self.sync_stats_gate();
         crate::popup::content_changed();

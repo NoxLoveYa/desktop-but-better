@@ -5,12 +5,7 @@ use dbb_config::{changed_keys, hotkey, release_defaults, MicShow, MICROPHONE_IGN
 use super::*;
 
 /// Every audio row: key, card, label.
-const AUDIO_ROWS: [(&str, &str, &str); 6] = [
-    (
-        "top_bar.item_background.microphone",
-        "Backgrounds",
-        "Microphone",
-    ),
+const AUDIO_ROWS: [(&str, &str, &str); 5] = [
     ("top_bar.microphone", "Items", "Microphone"),
     ("top_bar.volume_apps", "Sound", "Apps in the sound popover"),
     (
@@ -58,7 +53,6 @@ fn the_controls_are_toggles_a_choice_and_a_text_with_ready_made_shortcuts() {
         "top_bar.microphone",
         "top_bar.volume_apps",
         "top_bar.volume_switch",
-        "top_bar.item_background.microphone",
     ] {
         assert!(
             matches!(row_of(key).unwrap().control, Control::Toggle),
@@ -116,10 +110,6 @@ fn the_microphone_rows_are_shut_while_the_microphone_item_is_off() {
         is_enabled(row_of("top_bar.microphone").unwrap(), &s),
         "the switch itself stays usable"
     );
-    assert!(is_enabled(
-        row_of("top_bar.item_background.microphone").unwrap(),
-        &s
-    ));
 }
 
 #[test]
@@ -156,7 +146,6 @@ fn the_toggles_read_the_defaults_and_change_only_their_own_key() {
         ("top_bar.volume_apps", true),
         ("top_bar.volume_switch", true),
         ("top_bar.microphone", true),
-        ("top_bar.item_background.microphone", false),
     ];
     for (key, now) in want {
         assert_eq!(get(&base, key), Some(Value::Bool(now)), "{key}");

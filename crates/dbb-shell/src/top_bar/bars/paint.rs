@@ -130,23 +130,25 @@ pub(super) fn glyph_quads_at(
 /// The text colour and its soft shadow (straight RGBA) of one element.
 pub(super) type Colours<'a> = dyn Fn(Item) -> ([f32; 4], [f32; 4]) + 'a;
 
-/// Puts the content of `frame` into the window's model: text, hover plates, the glyphs, each in the colours of its
-/// element's ink (`ink_of`: the glass behind an element can decide its colour while the wallpaper decides the others').
-/// Labels are rasterised again only when their text or style changed.
+/// Puts the content of `frame` into the window's model: text, hover plates, the glyphs, all in the colours of the bar's ink
+/// (`bar_ink`: the strip's glass when it is shown, the wallpaper otherwise). Labels are rasterised again only when their text or
+/// style changed.
 pub(super) fn paint(
     glass: &mut GlassWindow,
     frame: &Frame,
     glyphs: &mut GlyphPx,
     pointer: input::State,
     look: &Look,
-    ink_of: &dyn Fn(Item) -> Ink,
+    bar_ink: Ink,
     tray: TrayPaint<'_>,
 ) {
     // Text colour and its soft shadow (straight RGBA) of one element.
-    let colours = |item: Item| {
-        let ink = ink_of(item);
-        let rgb = style::text_rgb(ink);
-        ([rgb[0], rgb[1], rgb[2], 1.0], style::shadow_rgba(look, ink))
+    let colours = |_: Item| {
+        let rgb = style::text_rgb(bar_ink);
+        (
+            [rgb[0], rgb[1], rgb[2], 1.0],
+            style::shadow_rgba(look, bar_ink),
+        )
     };
     let moving = tray.motion.as_ref().map(|m| m.drawn);
     // The in-use dot is orange; in high contrast it takes the theme's text colour (read only then).
@@ -157,7 +159,7 @@ pub(super) fn paint(
     let dot = dot_colour(hc_text);
     paint_labels(glass, frame, &colours);
     paint_stats(glass, frame, &colours);
-    paint_plates(glass, frame, pointer, ink_of);
+    paint_plates(glass, frame, pointer, bar_ink);
     paint_glyphs(glass, frame, glyphs, &colours, (moving, dot));
     tray_icon_quads(glass, frame, tray, colours(Item::TrayIcon(0)).0);
 }
@@ -213,20 +215,14 @@ pub(super) fn paint_label(
 }
 
 /// The hover plates of the items, of the "more" item and of the tray icons.
-fn paint_plates(
-    glass: &mut GlassWindow,
-    frame: &Frame,
-    pointer: input::State,
-    ink_of: &dyn Fn(Item) -> Ink,
-) {
+fn paint_plates(glass: &mut GlassWindow, frame: &Frame, pointer: input::State, bar_ink: Ink) {
     let pressed = pointer.pressed_item();
     for (slot, item) in ITEMS.into_iter().enumerate() {
         let lit = pointer.hover == Some(item) || pressed == Some(item);
         match frame.areas.iter().find(|a: &&Area| a.item == item) {
-            Some(a) if lit => glass.set_quad(
-                slot,
-                plate_quad(a.rect, pressed == Some(item), ink_of(item)),
-            ),
+            Some(a) if lit => {
+                glass.set_quad(slot, plate_quad(a.rect, pressed == Some(item), bar_ink))
+            }
             _ => glass.clear_quad(slot),
         }
     }
@@ -242,10 +238,9 @@ fn paint_plates(
         (Item::TrayMore, QUAD_MORE_PLATE),
     ] {
         match plate_of(item) {
-            Some(a) if pointer.hover == Some(item) || pressed == Some(item) => glass.set_quad(
-                slot,
-                plate_quad(a.rect, pressed == Some(item), ink_of(item)),
-            ),
+            Some(a) if pointer.hover == Some(item) || pressed == Some(item) => {
+                glass.set_quad(slot, plate_quad(a.rect, pressed == Some(item), bar_ink))
+            }
             _ => glass.clear_quad(slot),
         }
     }
@@ -254,7 +249,7 @@ fn paint_plates(
         match plate_of(item) {
             Some(a) if pointer.hover == Some(item) || pressed == Some(item) => glass.set_quad(
                 QUAD_TRAY_PLATE + n,
-                plate_quad(a.rect, pressed == Some(item), ink_of(item)),
+                plate_quad(a.rect, pressed == Some(item), bar_ink),
             ),
             _ => glass.clear_quad(QUAD_TRAY_PLATE + n),
         }

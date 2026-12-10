@@ -227,7 +227,7 @@ pub(super) fn paint_tray_glyphs(
         colour,
         glyph_shadow,
     );
-    // The "more" item and the icons have no glass plate: they take the ink the bar's own backdrop asks for.
+    // The "more" item takes the bar's ink like every item.
     let (more_colour, more_shadow) = glyph_colours(colours, Item::TrayMore);
     let more = match motion {
         None => frame.tray_more.map(GlyphBox::of),

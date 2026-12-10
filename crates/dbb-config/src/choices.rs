@@ -1,4 +1,4 @@
-﻿//! The keys whose value is one of a few names: the `Choice` trait, the `choice_enum!` macro and every enum.
+//! The keys whose value is one of a few names: the `Choice` trait, the `choice_enum!` macro and every enum.
 
 /// A key whose value is one of a few names. `from_name` is exact (lower case).
 pub trait Choice: Copy + Default + 'static {
@@ -123,6 +123,15 @@ choice_enum! {
         /// Small graphs of the last 20 seconds.
         Graph => "graph",
     } default Text
+}
+
+choice_enum! {
+    /// `top_bar.stats_temp_unit`: the unit of the temperatures in the stats item and its popover.
+    StatsTempUnit {
+        /// Degrees Celsius (default).
+        Celsius => "celsius",
+        Fahrenheit => "fahrenheit",
+    } default Celsius
 }
 
 choice_enum! {

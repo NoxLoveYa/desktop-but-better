@@ -20,16 +20,7 @@
     "background": true,
     "tray": true,
     "tray_expanded": { "*": true },
-    "background_opacity": 100,
-    "item_background": {
-      "windows": false,
-      "app": false,
-      "clock": false,
-      "tray": false,
-      "volume": false,
-      "network": false,
-      "bell": false
-    }
+    "background_opacity": 100
   },
   "dock": {
     "enabled": true,

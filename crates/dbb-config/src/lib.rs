@@ -25,7 +25,7 @@ mod release;
 mod store;
 
 pub use accent::AccentColor;
-pub use bar_items::{ItemBackground, TrayExpanded};
+pub use bar_items::TrayExpanded;
 pub use choices::*;
 pub use extras::{default_stacks, CornerAction, HotCorners, KnownFolder, Stack, StackSort};
 pub use fps_ratio::{
@@ -164,6 +164,8 @@ pub struct TopBar {
     pub stats_net: bool,
     /// Numbers or small graphs.
     pub stats_style: StatsStyle,
+    /// Celsius or Fahrenheit for the temperatures of the stats item.
+    pub stats_temp_unit: StatsTempUnit,
     /// Seconds between two samples while the item is on screen (`range::TOP_BAR_STATS_INTERVAL`, whole seconds).
     pub stats_interval: u32,
     /// dbb hosts the notification area (off in the code defaults, on in the release defaults): apps' tray icons sit in the right group behind a
@@ -179,8 +181,6 @@ pub struct TopBar {
     pub background: bool,
     /// Opacity of that strip in percent (`range::TOP_BAR_BACKGROUND_OPACITY`), on top of `glass.opacity`.
     pub background_opacity: u32,
-    /// A glass plate behind each element of the bar on its own, whatever `background` says (`top_bar.item_background.*`).
-    pub item_background: ItemBackground,
 }
 
 /// One pinned app. At least one of `aumid` and `path` is set (an entry with neither is dropped on read).
@@ -375,12 +375,12 @@ impl Default for TopBar {
             stats_gpu_temp: true,
             stats_net: false,
             stats_style: StatsStyle::default(),
+            stats_temp_unit: StatsTempUnit::default(),
             stats_interval: range::TOP_BAR_STATS_INTERVAL.default as u32,
             tray: false,
             tray_expanded: TrayExpanded::default(),
             background: false,
             background_opacity: range::TOP_BAR_BACKGROUND_OPACITY.default as u32,
-            item_background: ItemBackground::default(),
         }
     }
 }

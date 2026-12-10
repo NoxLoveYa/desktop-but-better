@@ -187,17 +187,13 @@ pub fn set_pieces(window: &mut GlassWindow, pieces: &[Piece]) {
     window.truncate_glass(pieces.len());
 }
 
-/// The pieces of a top bar: the flat full-width strip (piece 0, when there is one) and then the plates behind single
-/// elements, which are normal glass. Which piece is flat is set on every call, so a piece that changes its role (the
-/// strip goes, the first plate becomes piece 0) never keeps the old one.
-pub fn set_top_bar_pieces(window: &mut GlassWindow, strip: Option<Piece>, plates: &[Piece]) {
-    let all: Vec<Piece> = strip.into_iter().chain(plates.iter().copied()).collect();
-    set_pieces(window, &all);
-    for i in 0..all.len() {
-        window.set_glass_flat(i, i == 0 && strip.is_some());
-        // Every top-bar piece blurs the plain backdrop, never the strip or a neighbour drawn before it: no dependent
-        // glass, no extra passes (the dock and popups keep the default).
-        window.set_glass_reads_backdrop(i, true);
+/// The pieces of a top bar: the flat full-width strip (piece 0), or none. It blurs the plain backdrop, never a piece
+/// drawn before it: no dependent glass, no extra passes (the dock and popups keep the default).
+pub fn set_top_bar_pieces(window: &mut GlassWindow, strip: Option<Piece>) {
+    set_pieces(window, strip.as_slice());
+    if strip.is_some() {
+        window.set_glass_flat(0, true);
+        window.set_glass_reads_backdrop(0, true);
     }
 }
 

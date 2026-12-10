@@ -313,7 +313,7 @@ the tray row (its chevron, which the row always keeps; expanded: before the firs
 hover, no plate. It is part of the item's slide: `Frame::media_shifted` moves it with the item while the tray row runs.
 
 **Slider.** The playing app's **own** volume (not the system volume), the number the popover's volume row shows for
-`Scope::App` (4.4a). After the next button, inside the item (inside the plate with `top_bar.item_background.media`):
+`Scope::App` (4.4a). After the next button, inside the item:
 
 - Track 64 px long and 4 px thick (radius 2), the knob a 12 px circle whose centre runs from the track's left edge (0 %) to its
   right edge (100 %); the plate (hover and click area) is the track and `PAD_X` on both sides, 33 px tall. All sizes scale
@@ -341,8 +341,7 @@ Glyphs: **our own vector glyphs** in `dbb_win::glyph` (`MediaPrevious`, `MediaPl
 brief named Nerd Font glyphs; the bundled JetBrainsMono Nerd Font has equivalents, but text glyphs have font-metric
 ink boxes and a different shadow path than the rest of the bar. Open decision 5.
 
-Ink: per element, `style::resolve` (wallpaper luma, or the glass scheme when `top_bar.item_background.media` or the
-strip decides). **Disabled** buttons (`Is*Enabled` false): 35 % opacity, no hover plate, no click.
+Ink: `style::resolve` (wallpaper luma, or the glass scheme when the strip is shown). **Disabled** buttons (`Is*Enabled` false): 35 % opacity, no hover plate, no click.
 
 ### 5.3 Clicks and hover
 
@@ -378,9 +377,8 @@ gone → volume, network, battery, bell (unchanged). The left text is not touche
 Shown when `top_bar.media` is on, the worker is `available`, and §3 yields a session. Hidden otherwise, with the
 1500 ms grace of §3 for a shown session that vanishes. Every bar (every monitor) shows the same session.
 
-`top_bar.item_background.media`: one glass plate behind the whole item (cover, text, the three buttons and the slider), like the
-app island (`Frame::media_island`), drawn in by `plate_gap_inset` on both sides; the hover plates of the four parts sit
-above it.
+There is no glass plate behind the whole item (`top_bar.item_background.media` was removed on 2026-12-10); the hover
+plates of the four parts are all it has.
 
 ## 6. Popover ("expanded")
 
@@ -487,7 +485,6 @@ timeline subscription and the tick of §4.3; while a fullscreen app hides it, `s
 | `top_bar.media_artist` | true | bool | Items > "Media: artist": "Show the artist after the title." (usable only while Media is on) |
 | `top_bar.media_cover` | true | bool | Items > "Media: cover": "Show the cover art left of the title." (usable only while Media is on) |
 | `top_bar.media_volume` | true | bool | Items > "Media: volume": "A slider after the buttons for the playing app's own volume, when the bar has room and the app has an audio session." (usable only while Media is on; the release defaults file holds it too) |
-| `top_bar.item_background.media` | false | bool | Backgrounds > "Media": "A plate behind the media item." |
 
 All live through `settings_watch`. `top_bar.media` off: the worker stops (no thread, no manager, no event tokens), the
 item and the popover go (a pinned media popover closes).
@@ -541,7 +538,7 @@ Waves run in order; packages inside a wave run in parallel and own disjoint file
 | P2 | 1 | **Glyphs** | `crates/dbb-win/src/glyph/{mod.rs, set.rs, tests.rs}` | `MediaPrevious`, `MediaPlay`, `MediaPause`, `MediaNext`, `Shuffle`, `Repeat`, `RepeatOne`, `MusicNote` rasterise at 11..48 px with ink inside the box (existing glyph tests extended). `cargo test -p dbb-win glyph`, clippy |
 | P3 | 1 | **Config and settings rows** | `crates/dbb-config/src/{lib.rs, json.rs}`, `crates/dbb-settings/src/rows.rs` | The four keys of §7 parse, default, warn on a wrong kind, round-trip, appear in `changed_keys`; settings rows exist with "usable only while Media is on". `cargo test -p dbb-config -p dbb-settings`, clippy |
 | P4 | 2 | **Model and wiring** | `crates/dbb-shell/src/media/{mod.rs, select.rs, timeline.rs, source.rs}`, `msgs.rs` (`WM_APP_MEDIA`, `post_media`), `app.rs` (start/stop on the setting, the message, explorer restart and unlock retries, `--pin-popover media`), `main.rs` (mod), `trace.rs` (two counters), `popover/mod.rs` (`Request::Media`, id `media`, the `open_as` arm), `popover/media.rs` **stub** (a compiling `Content` with the title only) | `cargo test -p dbb-shell media`: the §3 rule (pick, newest playing, last played, system current, Closed/Stopped filtering, pick cleared by a newer play, grace), the position extrapolation and clamp, the base-time rule, the tick interval (1 Hz, 2 px, 100 ms floor), source name fallback order. Clippy |
-| P5 | 3 | **Top bar item** | `crates/dbb-shell/src/top_bar/{compose.rs, bars.rs, media_row.rs (new), mod.rs}` | `cargo test -p dbb-shell top_bar`: `media_row::fit` drop order (§5.4) on a ladder of widths; compose places the item innermost, never within 12 px of the clock, keeps the chevron next to the speaker, cuts the artist before the title; `has_plate`/`plates` for `.media` (one island). Clippy. Owner (secondary monitor): item appears with Spotify, buttons act, cover and ink correct on a dark and a light wallpaper, narrow bar drops in order, hidden when Spotify quits |
+| P5 | 3 | **Top bar item** | `crates/dbb-shell/src/top_bar/{compose.rs, bars.rs, media_row.rs (new), mod.rs}` | `cargo test -p dbb-shell top_bar`: `media_row::fit` drop order (§5.4) on a ladder of widths; compose places the item innermost, never within 12 px of the clock, keeps the chevron next to the speaker, cuts the artist before the title. Clippy. Owner (secondary monitor): item appears with Spotify, buttons act, cover and ink correct on a dark and a light wallpaper, narrow bar drops in order, hidden when Spotify quits |
 | P6 | 3 | **Popover** | `crates/dbb-shell/src/popover/media.rs` (replaces the stub) | `cargo test -p dbb-shell popover::media`: layout boxes of §6.1 at 96 and 192 dpi, fixed height with empty fields, the "Other players" rows, hit testing, every key of §6.2, seek drag maths and cancel, disabled states, the tick request (armed only while open + Playing + timeline, none while paused or dragging). Clippy. Owner: `--pin-popover media` with Spotify and a YouTube tab: switch players, seek, shuffle and repeat where offered, idle check below |
 | P7 | 4 | **Milestone check** (coordinator) | `docs/media-player.md` (as built), `visual-design.md` §2/§4 rows | Full suite once. Owner idle check with `DBB_TRACE`: 10 minutes with nothing playing: 0 `media-posts`, 0 `media-ticks`; 10 minutes playing with the popover closed: `media-posts` ≈ track changes + state changes, 0 ticks; popover pinned on a playing track: about 1 tick per second |
 

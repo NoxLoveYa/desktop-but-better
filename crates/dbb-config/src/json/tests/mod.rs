@@ -3,7 +3,7 @@ use crate::{
     Accent, AccentColor, Choice, CornerAction, DockMonitor, DockSpace, FpsRatio, GlassMode,
     HoverEffect, IndicatorColor, IndicatorStyle, KeyboardLabel, KnownFolder, LabelStyle,
     LabelWeight, MicShow, Monitors, MultiWindowClick, Pin, Scheme, Stack, StackSort, StatsStyle,
-    Switcher, TrayExpanded,
+    StatsTempUnit, Switcher, TrayExpanded,
 };
 
 mod audio;
@@ -111,6 +111,7 @@ fn top_bar_with_every_key_changed() -> TopBar {
         stats_net: true,
         stats_style: StatsStyle::Graph,
         stats_interval: 4,
+        stats_temp_unit: StatsTempUnit::Fahrenheit,
         tray: true,
         tray_expanded: TrayExpanded {
             default: true,
@@ -118,22 +119,6 @@ fn top_bar_with_every_key_changed() -> TopBar {
         },
         background: true,
         background_opacity: 35,
-        item_background: ItemBackground {
-            windows: true,
-            app: true,
-            clock: false,
-            tray: true,
-            display: true,
-            volume: true,
-            network: false,
-            battery: true,
-            bell: true,
-            media: true,
-            keyboard: true,
-            bluetooth: true,
-            stats: true,
-            microphone: true,
-        },
     }
 }
 

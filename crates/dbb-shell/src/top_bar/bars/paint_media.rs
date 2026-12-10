@@ -54,22 +54,24 @@ pub(super) fn paint_media(
     glyphs: &mut GlyphPx,
     pointer: input::State,
     look: &Look,
-    ink_of: &dyn Fn(Item) -> Ink,
+    bar_ink: Ink,
     draw: Option<&MediaDraw>,
 ) {
-    let colours = |item: Item| {
-        let ink = ink_of(item);
-        let rgb = style::text_rgb(ink);
-        ([rgb[0], rgb[1], rgb[2], 1.0], style::shadow_rgba(look, ink))
+    let colours = |_: Item| {
+        let rgb = style::text_rgb(bar_ink);
+        (
+            [rgb[0], rgb[1], rgb[2], 1.0],
+            style::shadow_rgba(look, bar_ink),
+        )
     };
     let (Some(boxes), Some(draw)) = (frame.media.as_ref(), draw) else {
         clear_media(glass, glyphs);
         return;
     };
-    paint_plates(glass, frame, pointer, ink_of);
+    paint_plates(glass, frame, pointer, bar_ink);
     paint_cover(glass, boxes, glyphs, draw, &colours);
     paint_buttons(glass, boxes, glyphs, &colours);
-    paint_slider(glass, boxes, draw, pointer, ink_of, &colours);
+    paint_slider(glass, boxes, draw, pointer, bar_ink, &colours);
     paint_divider(glass, boxes, &colours);
 }
 
@@ -111,19 +113,14 @@ fn clear_media(glass: &mut GlassWindow, glyphs: &mut GlyphPx) {
 
 /// The hover plates of the four parts: the one the pointer is on, stronger while pressed. A disabled button is under no
 /// pointer (`Frame::item_at`), so it never gets one.
-fn paint_plates(
-    glass: &mut GlassWindow,
-    frame: &Frame,
-    pointer: input::State,
-    ink_of: &dyn Fn(Item) -> Ink,
-) {
+fn paint_plates(glass: &mut GlassWindow, frame: &Frame, pointer: input::State, bar_ink: Ink) {
     let pressed = pointer.pressed_item();
     for (n, item) in PARTS.into_iter().enumerate() {
         let lit = pointer.hover == Some(item) || pressed == Some(item);
         match frame.area(item) {
             Some(rect) if lit => glass.set_quad(
                 QUAD_MEDIA_PLATE + n,
-                plate_quad(rect, pressed == Some(item), ink_of(item)),
+                plate_quad(rect, pressed == Some(item), bar_ink),
             ),
             _ => glass.clear_quad(QUAD_MEDIA_PLATE + n),
         }
@@ -309,7 +306,7 @@ fn paint_slider(
     boxes: &MediaBoxes,
     draw: &MediaDraw,
     pointer: input::State,
-    ink_of: &dyn Fn(Item) -> Ink,
+    bar_ink: Ink,
     colours: &Colours<'_>,
 ) {
     let (Some(slider), Some(level)) = (boxes.slider, draw.volume) else {
@@ -319,7 +316,7 @@ fn paint_slider(
     let item = Item::MediaVolume;
     let dragging = pointer.dragging();
     if pointer.hover == Some(item) || dragging {
-        let plate = plate_quad(slider.plate, dragging, ink_of(item));
+        let plate = plate_quad(slider.plate, dragging, bar_ink);
         glass.set_quad(QUAD_MEDIA_VOLUME_PLATE, plate);
     } else {
         glass.clear_quad(QUAD_MEDIA_VOLUME_PLATE);
@@ -363,8 +360,7 @@ fn paint_slider(
     );
 }
 
-/// The thin line between the item and the tray row, in the ink behind the gap (the tray icons' ink: no plate of an item
-/// decides it), at the strength of the dock's divider.
+/// The thin line between the item and the tray row, in the bar's ink, at the strength of the dock's divider.
 fn paint_divider(glass: &mut GlassWindow, boxes: &MediaBoxes, colours: &Colours<'_>) {
     match boxes.divider {
         Some(r) => {

@@ -5,7 +5,7 @@ use dbb_config::{changed_keys, AccentColor};
 use super::*;
 
 /// Every new row: key, page, card, label.
-const NEW_ROWS: [(&str, Page, &str, &str); 26] = [
+const NEW_ROWS: [(&str, Page, &str, &str); 25] = [
     (
         "apps.admin_windows",
         Page::General,
@@ -53,12 +53,6 @@ const NEW_ROWS: [(&str, Page, &str, &str); 26] = [
         Page::TopBar,
         "Items",
         "Media: volume",
-    ),
-    (
-        "top_bar.item_background.media",
-        Page::TopBar,
-        "Backgrounds",
-        "Media",
     ),
     ("clock.date_format", Page::TopBar, "Clock", "Date"),
     ("dock.corner_radius", Page::Dock, "Dock", "Corner roundness"),
@@ -110,7 +104,6 @@ fn samples() -> Vec<(&'static str, Value)> {
         ("top_bar.media_artist", Value::Bool(false)),
         ("top_bar.media_cover", Value::Bool(false)),
         ("top_bar.media_volume", Value::Bool(false)),
-        ("top_bar.item_background.media", Value::Bool(true)),
         ("glass.blur", Value::Num(1.5)),
         ("glass.refraction", Value::Num(0.5)),
         ("dock.corner_radius", Value::Num(0.5)),
@@ -155,7 +148,6 @@ fn the_defaults_of_the_new_keys_are_todays_behaviour() {
         ("top_bar.media_artist", Some(Value::Bool(true))),
         ("top_bar.media_cover", Some(Value::Bool(true))),
         ("top_bar.media_volume", Some(Value::Bool(true))),
-        ("top_bar.item_background.media", Some(Value::Bool(false))),
         ("glass.blur", Some(Value::Num(1.0))),
         ("glass.refraction", Some(Value::Num(1.0))),
         ("dock.corner_radius", Some(Value::Num(0.375))),

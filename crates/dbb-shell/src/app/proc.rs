@@ -92,10 +92,8 @@ fn os_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
                 // the worker's queue, nothing here).
                 crate::keyboard::input_settings_changed();
             } else if setting_is(lp, "intl") {
-                // The user's date and time formats changed: the clock text is made again. The system of measurement may
-                // have too: the stats item asks it again.
+                // The user's date and time formats changed: the clock text is made again.
                 post_clock();
-                crate::stats::locale_changed();
             } else if setting_is(lp, "Environment") {
                 // PATH may have changed: the launcher drops the program names of `>` (a post: sent message).
                 msgs::post(

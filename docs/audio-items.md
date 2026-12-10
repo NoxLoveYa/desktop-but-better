@@ -272,7 +272,8 @@ where the user can change it. Revisit if the owner asks.
 - **No wheel action.** A wheel over the bar must not change the input gain by accident.
 - **Tooltip** (the bar's tip, `top_bar/tip.rs`): "Microphone · Muted" or "Microphone · 80 %", then " · in use by Discord,
   OBS Studio" while in use.
-- **Plate:** `top_bar.item_background.microphone`, like the other items.
+- **Plate:** the hover and pressed plate of the other items; no glass plate (the per-item backgrounds were removed on
+  2026-12-10).
 - **Explorer's microphone tray icon** duplicates ours. It has its own `uID`, observed but not recorded
   (`tray/model.rs`). Hiding it while `top_bar.microphone` is on changes the owner decision of 2026-12-06 ("hide only
   the volume"). That is decision D7. The spike (WP0) records its uid first.
@@ -565,9 +566,8 @@ pub struct MicState {
 | `top_bar.microphone_hotkey` | `""` | absent | text, §5.5 grammar; `""` none | no (local: keyboards differ) | Top bar > Microphone > "Mute shortcut", `Control::Text` with presets `""`, `"Pause"`, `"ScrollLock"`, `"F13"`, `"Ctrl+Alt+M"` |
 | `top_bar.microphone_hidden` | `[]` | absent | `[string]` capture endpoint ids | no (local) | no |
 | `top_bar.microphone_ignore` | `[]` | absent | `[string]` image file names, lower case | no (local) | no (the popover's ignore buttons) |
-| `top_bar.item_background.microphone` | false | false | bool | yes | Top bar > Backgrounds > "Microphone" |
 
-- Follow `top_bar.volume`: struct field in `TopBar` (and `ItemBackground.microphone`), checked read, JSON write,
+- Follow `top_bar.volume`: struct field in `TopBar`, checked read, JSON write,
   `changed_keys`, the preset include/exclude list (`preset/keys.rs`), `rows/table.rs` and `rows/access.rs`.
 - Lists are written only when they change (`dbb_config::update`).
 - Release defaults (`defaults/settings.json`): add `"microphone": true` and `"microphone_show": "active"` under

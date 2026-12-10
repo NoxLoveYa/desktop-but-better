@@ -51,14 +51,6 @@ fn the_display_item_is_on_by_default_and_a_file_can_turn_it_off() {
         bad.settings.top_bar.display && !bad.warnings.is_empty(),
         "a wrong kind keeps the default and warns"
     );
-    // The plate is off by default and has its own key.
-    assert!(!Settings::default().top_bar.item_background.display);
-    let plate = parse(r#"{"top_bar": {"item_background": {"display": true}}}"#).unwrap();
-    assert!(plate.settings.top_bar.item_background.display && plate.warnings.is_empty());
-    assert_eq!(
-        changed_keys(&Settings::default(), &plate.settings),
-        ["top_bar.item_background.display"]
-    );
 }
 
 #[test]
@@ -221,60 +213,25 @@ fn the_top_bar_background_is_off_at_70_percent_and_a_file_can_set_both() {
 }
 
 #[test]
-fn the_element_backgrounds_are_off_by_default_and_each_one_has_its_own_key() {
-    let d = parse("{}").unwrap();
-    assert_eq!(
-        d.settings.top_bar.item_background,
-        ItemBackground::default()
-    );
-    assert!(!d.settings.top_bar.item_background.any() && d.warnings.is_empty());
-    let on = parse(r#"{"top_bar": {"item_background": {"clock": true, "bell": true}}}"#).unwrap();
-    let b = on.settings.top_bar.item_background;
-    assert!(
-        b.clock
-            && b.bell
-            && !b.windows
-            && !b.app
-            && !b.tray
-            && !b.display
-            && !b.volume
-            && !b.network
-            && !b.battery
-            && b.any()
-    );
-    assert!(on.warnings.is_empty());
-    assert_eq!(
-        parse(&to_json(&on.settings)).unwrap().settings,
-        on.settings,
-        "round trip"
-    );
-    assert!(to_json(&on.settings).contains("\"item_background\""));
-    assert_eq!(
-        changed_keys(&Settings::default(), &on.settings),
-        [
-            "top_bar.item_background.bell",
-            "top_bar.item_background.clock"
-        ]
-    );
-    // Every key is a flag: a wrong kind keeps the default and warns under its full name; a section that is no object too.
-    let bad = parse(r#"{"top_bar": {"item_background": {"windows": "yes"}}}"#).unwrap();
-    assert!(!bad.settings.top_bar.item_background.windows);
-    assert!(
-        bad.warnings
-            .iter()
-            .any(|w| w.starts_with("top_bar.item_background.windows:")),
-        "{:?}",
-        bad.warnings
-    );
-    let not_object = parse(r#"{"top_bar": {"item_background": true}}"#).unwrap();
-    assert_eq!(
-        not_object.settings.top_bar.item_background,
-        ItemBackground::default()
-    );
-    assert!(not_object
-        .warnings
-        .iter()
-        .any(|w| w.starts_with("top_bar.item_background:")));
+fn a_file_with_the_retired_item_background_object_loads_quietly_and_loses_it_at_the_next_write() {
+    let text =
+        r#"{"top_bar": {"background": true, "item_background": {"clock": true, "bell": "yes"}}}"#;
+    let p = parse(text).unwrap();
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    let without = parse(r#"{"top_bar": {"background": true}}"#).unwrap();
+    assert_eq!(p.settings, without.settings);
+    // The next write takes the object out and keeps the keys around it, even with nothing else to write.
+    let mut root: Obj = serde_json::from_str(text).unwrap();
+    apply_changes(&mut root, &p.settings, &p.settings, &[]);
+    assert!(!root["top_bar"]
+        .as_object()
+        .unwrap()
+        .contains_key("item_background"));
+    assert_eq!(root["top_bar"]["background"], json!(true));
+    assert!(!to_json(&p.settings).contains("item_background"));
+    // The same for a value that is no object.
+    let odd = parse(r#"{"top_bar": {"item_background": true}}"#).unwrap();
+    assert!(odd.warnings.is_empty(), "{:?}", odd.warnings);
 }
 
 #[test]
@@ -316,28 +273,17 @@ fn status_keys() -> Vec<(&'static str, Value, Value)> {
         ("top_bar.stats_style", json!("text"), json!("graph")),
         ("top_bar.stats_interval", json!(2), json!(4)),
         (
-            "top_bar.item_background.keyboard",
-            json!(false),
-            json!(true),
+            "top_bar.stats_temp_unit",
+            json!("celsius"),
+            json!("fahrenheit"),
         ),
-        (
-            "top_bar.item_background.bluetooth",
-            json!(false),
-            json!(true),
-        ),
-        ("top_bar.item_background.stats", json!(false), json!(true)),
     ]
 }
 
 /// A file holding only the dotted `key` (under `top_bar`) set to `value`.
 fn status_file(key: &str, value: &Value) -> String {
     let leaf = key.rsplit('.').next().unwrap();
-    if key.contains("item_background") {
-        json!({"top_bar": {"item_background": {leaf: value}}})
-    } else {
-        json!({"top_bar": {leaf: value}})
-    }
-    .to_string()
+    json!({"top_bar": {leaf: value}}).to_string()
 }
 
 fn at<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
@@ -359,11 +305,7 @@ fn the_status_keys_have_their_defaults_in_the_code_and_in_a_file_that_lacks_them
     assert_eq!(t.keyboard_label, KeyboardLabel::Code);
     assert!(t.stats_cpu && t.stats_gpu && t.stats_gpu_temp && !t.stats_ram && !t.stats_net);
     assert_eq!((t.stats_style, t.stats_interval), (StatsStyle::Text, 2));
-    assert_eq!(
-        t.item_background,
-        ItemBackground::default(),
-        "no plate on the new items"
-    );
+    assert_eq!(t.stats_temp_unit, StatsTempUnit::Celsius);
 }
 
 #[test]
@@ -420,7 +362,7 @@ fn an_unknown_label_or_style_and_a_wrong_kind_take_the_default_with_a_warning() 
         r#"{"top_bar": {"keyboard_label": "long", "stats_style": "bars", "keyboard": "yes",
             "bluetooth": 1, "stats": null, "stats_cpu": "on", "stats_ram": 0, "stats_gpu": [],
             "stats_gpu_temp": {}, "stats_net": "no", "stats_interval": "fast",
-            "item_background": {"keyboard": "on", "bluetooth": 1, "stats": "yes"}}}"#,
+            "stats_temp_unit": "kelvin"}}"#,
     )
     .unwrap();
     assert_eq!(bad.settings, Settings::default());
@@ -456,28 +398,23 @@ fn the_label_and_style_read_every_name() {
             (want, 0)
         );
     }
-}
-
-#[test]
-fn the_item_plate_check_sees_the_three_new_items() {
-    for (i, plate) in [
-        ItemBackground {
-            keyboard: true,
-            ..ItemBackground::default()
-        },
-        ItemBackground {
-            bluetooth: true,
-            ..ItemBackground::default()
-        },
-        ItemBackground {
-            stats: true,
-            ..ItemBackground::default()
-        },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert!(plate.any(), "plate {i}");
+    for (name, want) in [
+        ("celsius", StatsTempUnit::Celsius),
+        ("fahrenheit", StatsTempUnit::Fahrenheit),
+    ] {
+        let p = parse(&format!(
+            r#"{{"top_bar": {{"stats_temp_unit": "{name}"}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            (p.settings.top_bar.stats_temp_unit, p.warnings.len()),
+            (want, 0)
+        );
     }
-    assert!(!ItemBackground::default().any());
+    // The unit is Celsius until a file says otherwise, in the code and in the release defaults.
+    assert_eq!(StatsTempUnit::default(), StatsTempUnit::Celsius);
+    assert_eq!(
+        crate::release_defaults().top_bar.stats_temp_unit,
+        StatsTempUnit::Celsius
+    );
 }
