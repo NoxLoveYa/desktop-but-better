@@ -148,6 +148,7 @@ fn top_bar_pieces(strip: bool) -> Vec<(RectF, f32, bool)> {
         bell: true,
         volume: Some(Glyph::Speaker2),
         display: false,
+        microphone: None,
         network: Some(Glyph::Wifi3),
         bluetooth: None,
         keyboard: None,

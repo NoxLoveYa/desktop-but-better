@@ -345,6 +345,8 @@ enum Raw {
     Dismiss,
     /// A bar was clicked, or something asked for another popup: the active popup is over; pinned ones stay.
     DismissActive,
+    /// Like `DismissActive`, but only when the active popup is the one of this widget (`dismiss_widget`).
+    DismissWidget(&'static str),
     /// A display, DPI or work-area change: an active popup is over, a pinned one is laid out again by the app. `Some(dpi)`:
     /// the window's DPI changed to this one (`WM_DPICHANGED`).
     System(Option<u32>),

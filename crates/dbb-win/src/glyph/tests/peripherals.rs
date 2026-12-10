@@ -133,17 +133,6 @@ fn bluetooth_connected_is_the_rune_between_two_dots() {
 }
 
 #[test]
-fn headphones_have_a_band_over_two_cups() {
-    let at = at96(Glyph::Headphones);
-    assert!(at(12.0, 6.7) > 200, "the top of the band");
-    assert_eq!(at(12.0, 12.0), 0, "open between the cups");
-    for x in [5.2, 18.8] {
-        assert!(at(x, 15.4) > 200, "cup at {x}");
-    }
-    assert_eq!(at(5.2, 20.6), 0, "nothing under the cups");
-}
-
-#[test]
 fn gamepad_has_a_cross_on_the_left_and_two_buttons_on_the_right() {
     let at = at96(Glyph::Gamepad);
     assert!(at(3.3, 12.0) > 200 && at(20.7, 12.0) > 200, "the walls");

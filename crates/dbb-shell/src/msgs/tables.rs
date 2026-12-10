@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x1C` (room up to `0x27`),
+/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x1D` (room up to `0x27`),
 /// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x4C`, `apps::icons` `0x42`, the top bars, `apps::names` and `apps::tab_title` `0x60..=0x64`,
 /// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`, the launcher `0x82..=0x83` (`0x82` the Win key machine's
 /// command, `0x83` a worker's data; its Start click is `WM_APP_LAUNCHER_START` in this file). A new id is added here and to
@@ -35,6 +35,7 @@ pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
     ("WM_APP_EXPLORER_ANSWERED", WM_APP_EXPLORER_ANSWERED),
     ("WM_APP_MEDIA", WM_APP_MEDIA),
     ("WM_APP_DISPLAY", WM_APP_DISPLAY),
+    ("WM_APP_MIC", WM_APP_MIC),
     ("WM_APP_KEYBOARD", WM_APP_KEYBOARD),
     ("WM_APP_BLUETOOTH", WM_APP_BLUETOOTH),
     ("WM_APP_STATS", WM_APP_STATS),

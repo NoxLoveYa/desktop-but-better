@@ -1,5 +1,5 @@
 //! The glyphs of the status items for Bluetooth (the rune in three states) and of the paired device kinds listed in its
-//! popover. Same grid and stroke weight as the rest of [`super`]. At 11 px the border test wants about 2.2 units of
+//! popover (the headphones are drawn in `audio`, which the Sound popover shares). Same grid and stroke weight as the rest of [`super`]. At 11 px the border test wants about 2.2 units of
 //! clear space, so every drawing stays inside 2.3 to 21.7.
 
 use super::{circle, line, path, round_rect, C, HW};
@@ -17,7 +17,6 @@ pub(super) fn ops(glyph: Glyph) -> Vec<Op> {
         Glyph::Bluetooth => rune(),
         Glyph::BluetoothOff => bluetooth_off(),
         Glyph::BluetoothConnected => bluetooth_connected(),
-        Glyph::Headphones => headphones(),
         Glyph::Gamepad => gamepad(),
         Glyph::Mouse => mouse(),
         Glyph::KeyboardDevice => keyboard_device(),
@@ -69,21 +68,6 @@ fn bluetooth_connected() -> Vec<Op> {
     let mut ops = rune();
     ops.push(Op::Add(circle([4.5, 12.0], 1.4)));
     ops.push(Op::Add(circle([19.5, 12.0], 1.4)));
-    ops
-}
-
-/// A headband over two ear cups.
-fn headphones() -> Vec<Op> {
-    let mut ops = vec![Op::Add(Shape::Arc {
-        center: [12.0, 14.2],
-        radius: 7.5,
-        half_width: HW,
-        start_deg: 200.0,
-        sweep_deg: 140.0,
-    })];
-    for x in [5.2, 18.8] {
-        ops.push(Op::Add(round_rect([x, 15.4], [1.75, 3.0], 1.5)));
-    }
     ops
 }
 

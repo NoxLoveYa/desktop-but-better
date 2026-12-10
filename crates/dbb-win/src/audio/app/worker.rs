@@ -6,9 +6,9 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 
 use windows::{
-    core::{Interface, Result, PWSTR},
+    core::{Interface, Result},
     Win32::{
-        Foundation::{CloseHandle, ERROR_SUCCESS, S_OK},
+        Foundation::S_OK,
         Media::Audio::{
             eConsole, eRender,
             Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback},
@@ -16,15 +16,8 @@ use windows::{
             IAudioSessionManager2, IAudioSessionNotification, IMMDeviceEnumerator,
             IMMNotificationClient, ISimpleAudioVolume, MMDeviceEnumerator,
         },
-        Storage::Packaging::Appx::GetApplicationUserModelId,
-        System::{
-            Com::{
-                CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-            },
-            Threading::{
-                OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-                PROCESS_QUERY_LIMITED_INFORMATION,
-            },
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
         },
     },
 };
@@ -32,7 +25,8 @@ use windows::{
 use super::events::{Created, DeviceEvents, MasterEvents, SessionEvents};
 use super::pick::{level_of, matches, Level, Process, Reading, Scope, Target};
 use super::{lock, Job, EVENT_CONTEXT, GENERATION, SHARED};
-use crate::audio::worker::device_id;
+use crate::audio::device::device_id;
+use crate::audio::process::process_of;
 
 /// A session of the target app with our events on it.
 struct Watched {
@@ -396,44 +390,4 @@ pub(super) fn worker(
         // SAFETY: balances the successful `CoInitializeEx`; every COM object of the worker is gone.
         unsafe { CoUninitialize() };
     }
-}
-
-// --- the processes ---------------------------------------------------------------------------------------------------
-
-/// What matching needs of process `pid`: its image path and, for a packaged one, its AUMID.
-fn process_of(pid: u32) -> Process {
-    let mut process = Process {
-        pid,
-        image: None,
-        aumid: None,
-    };
-    // SAFETY: the handle is closed before returning; the buffers outlive the calls and the lengths are their capacities.
-    unsafe {
-        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return process;
-        };
-        let mut path = [0u16; 1024];
-        let mut len = path.len() as u32;
-        if QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            PWSTR(path.as_mut_ptr()),
-            &mut len,
-        )
-        .is_ok()
-        {
-            process.image = Some(String::from_utf16_lossy(&path[..len as usize]));
-        }
-        let mut id = [0u16; 130]; // APPLICATION_USER_MODEL_ID_MAX_LENGTH
-        let mut len = id.len() as u32;
-        if GetApplicationUserModelId(handle, &mut len, Some(PWSTR(id.as_mut_ptr())))
-            == ERROR_SUCCESS
-            && len >= 2
-        {
-            let s = String::from_utf16_lossy(&id[..len as usize - 1]);
-            process.aumid = Some(s.trim().to_string()).filter(|s| !s.is_empty());
-        }
-        let _ = CloseHandle(handle);
-    }
-    process
 }

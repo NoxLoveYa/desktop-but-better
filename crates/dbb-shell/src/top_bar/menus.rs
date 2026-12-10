@@ -97,6 +97,19 @@ pub fn open_display(anchor: Anchor) {
     });
 }
 
+/// Right click on the microphone item: the microphone popover, centred under the glyph. Opens on the app's next turn of the
+/// loop.
+pub fn open_microphone(anchor: Anchor) {
+    log::debug!(
+        "microphone popover requested under {:?} on {}",
+        anchor.rect,
+        anchor.device
+    );
+    popover::submit(popover::Request::Microphone {
+        anchor: centred(&anchor),
+    });
+}
+
 /// Click on the network item: the network popover, centred under the glyph. Opens on the app's next turn of the loop.
 pub fn open_network(anchor: Anchor) {
     log::debug!(

@@ -305,6 +305,46 @@ impl<'a> Reader<'a> {
     }
 }
 
+impl Reader<'_> {
+    /// A shortcut text (`hotkey::is_valid`), trimmed. Empty is none; a bad text takes `default` with a warning.
+    pub(super) fn hotkey(&mut self, key: &str, default: &str) -> String {
+        match self.get(key) {
+            None => default.to_string(),
+            Some(Value::String(s)) if crate::hotkey::is_valid(s) => s.trim().to_string(),
+            Some(_) => {
+                self.bad(
+                    key,
+                    "a shortcut such as Ctrl+Alt+M, Pause or F13, or an empty text",
+                );
+                default.to_string()
+            }
+        }
+    }
+
+    /// A list of image file names: trimmed, lower case, no duplicates; other items are dropped. A missing key (or a list
+    /// of the wrong kind, with a warning) is `default`; an empty list stays empty.
+    pub(super) fn file_names(&mut self, key: &str, default: &[&str]) -> Vec<String> {
+        let own = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        match self.get(key) {
+            None => own(default),
+            Some(Value::Array(list)) => {
+                let mut out: Vec<String> = Vec::new();
+                for name in list.iter().filter_map(Value::as_str) {
+                    let name = name.trim().to_lowercase();
+                    if !name.is_empty() && !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+                out
+            }
+            Some(_) => {
+                self.bad(key, "a list");
+                own(default)
+            }
+        }
+    }
+}
+
 /// `top_bar.item_background`: an object of flags, all off when missing.
 pub(super) fn item_background(root: &Obj, warnings: &mut Vec<String>) -> ItemBackground {
     let d = ItemBackground::default();
@@ -341,5 +381,6 @@ pub(super) fn item_background(root: &Obj, warnings: &mut Vec<String>) -> ItemBac
         keyboard: r.flag("keyboard", d.keyboard),
         bluetooth: r.flag("bluetooth", d.bluetooth),
         stats: r.flag("stats", d.stats),
+        microphone: r.flag("microphone", d.microphone),
     }
 }

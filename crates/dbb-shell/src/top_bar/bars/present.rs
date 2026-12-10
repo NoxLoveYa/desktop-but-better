@@ -114,6 +114,7 @@ fn compose_frame(
         bell: settings.top_bar.notification_icon,
         volume: status.volume,
         display: status.display,
+        microphone: status.microphone,
         network: status.network,
         bluetooth: status.bluetooth,
         keyboard: status.keyboard.clone(),

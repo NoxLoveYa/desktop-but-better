@@ -11,11 +11,13 @@ use windows::Win32::{
 };
 
 mod display;
+mod mic;
 pub use display::post_confirm;
 pub use display::{
     post_display, take_confirms, take_display, wake_event, Confirm, TIMER_DISPLAY_REVERT,
     WM_APP_DISPLAY,
 };
+pub use mic::{post_mic, take_mic, MIC_HOTKEY_ID, WM_APP_MIC};
 
 mod status;
 pub use status::{

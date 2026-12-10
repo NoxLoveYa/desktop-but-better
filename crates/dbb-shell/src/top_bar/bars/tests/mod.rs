@@ -3,9 +3,11 @@ use super::*;
 use crate::msgs;
 
 mod media;
+mod mic;
 mod motion;
 mod plates;
 mod slider;
+mod slots;
 mod status;
 mod tray;
 mod wallpaper;
@@ -40,6 +42,9 @@ fn the_click_table() {
     assert_eq!(action(Right, Item::Stats), None);
     assert_eq!(action(Left, Item::Battery), Some(Action::BatteryPopover));
     assert_eq!(action(Right, Item::Battery), None);
+    // The microphone: left mutes, right opens its popover (the tray chevron's split).
+    assert_eq!(action(Left, Item::Microphone), Some(Action::MicMute));
+    assert_eq!(action(Right, Item::Microphone), Some(Action::MicPopover));
     // The chevron shows or hides the icons; the popover with all of them is behind a right click and the "more" item.
     assert_eq!(action(Left, Item::Tray), Some(Action::TrayToggle));
     assert_eq!(action(Right, Item::Tray), Some(Action::TrayPopover));
@@ -57,7 +62,7 @@ fn the_click_table() {
 fn the_status_items_start_hidden() {
     let s = Status::default();
     assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none() && s.tray.is_none());
-    assert!(!s.display);
+    assert!(!s.display && s.microphone.is_none());
     assert!(s.bluetooth.is_none() && s.keyboard.is_none() && s.stats.is_none());
     assert!(TopBars::new().status == s);
 }

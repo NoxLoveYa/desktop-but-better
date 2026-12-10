@@ -131,6 +131,8 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
         msgs::WM_APP_AUDIO => with_app(tag, |a| a.on_audio()),
         // The connectivity, the connection or the Wi-Fi signal changed (`dbb_win::network`'s worker).
         msgs::WM_APP_NETWORK => with_app(tag, |a| a.on_network()),
+        // The mute, the apps that capture or the capture devices changed (`dbb_win::audio::mic`'s worker).
+        msgs::WM_APP_MIC => with_app(tag, |a| a.on_mic()),
         // A tray icon came, went or changed (the tray host's thread posts it).
         msgs::WM_APP_TRAY => with_app(tag, |a| a.on_tray()),
         // The tray host's thread made its window or ended (`wParam` = its generation, `lParam` = which).
@@ -359,6 +361,8 @@ fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT>
             a.dock_ui.cancel_drag(&mut a.docks);
             a.sync_follow_after_slide();
         }),
+        // The microphone's mute shortcut (`top_bar.microphone_hotkey`, registered while the item is on).
+        WM_HOTKEY if wp.0 as i32 == msgs::MIC_HOTKEY_ID => with_app(tag, |a| a.on_mic_hotkey()),
         // The menus (W14): a request from the dock or a bar, and the row the user picked (`menu::WM_APP_MENU`).
         crate::menus::WM_APP_MENU_OPEN => with_app(tag, |a| a.on_menu_open()),
         // A dock click that waited for Start to close: its activation runs on this turn, not in the foreground handler.

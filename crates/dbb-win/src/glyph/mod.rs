@@ -165,8 +165,6 @@ pub enum Glyph {
     BluetoothOff,
     /// The rune between two dots (a device is connected).
     BluetoothConnected,
-    /// A headband over two ear cups (a Bluetooth audio device).
-    Headphones,
     /// A game controller outline.
     Gamepad,
     /// A mouse outline with its wheel.
@@ -177,13 +175,40 @@ pub enum Glyph {
     Phone,
     /// A rounded square with a dot (a device of no known kind).
     DeviceOther,
+    /// A microphone (the microphone item; the device row of an input).
+    Mic,
+    /// A microphone cut by a slash (muted).
+    MicMuted,
+    /// Headband and two ear cups (an output device kind).
+    Headphones,
+    /// Headphones with a boom microphone.
+    Headset,
+    /// A loudspeaker cabinet with a tweeter and a woofer (the built-in or analogue speakers).
+    SpeakerDevice,
+    /// A monitor on a stand (an output on a display). Named `Monitor`, not `Display`, so it does not read as the
+    /// display item (brightness).
+    Monitor,
+    /// A digital connector with pins (a digital output).
+    Digital,
+    /// A diamond over two chevrons, like layers (a virtual device).
+    Virtual,
+    /// A screen with cast waves (a remote device).
+    Remote,
+    /// An eye (show a hidden device).
+    Eye,
+    /// An eye with a slash (hide a device).
+    EyeSlash,
+    /// A ring with a slash (ignore an app).
+    Ignore,
+    /// A counter-clockwise circular arrow (stop ignoring).
+    Restore,
     /// A disc with its left half filled and its right half outlined, ringed by eight short rays (the display item).
     Brightness,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 80] = [
+    pub const ALL: [Glyph; 92] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -257,12 +282,24 @@ impl Glyph {
         Self::Bluetooth,
         Self::BluetoothOff,
         Self::BluetoothConnected,
-        Self::Headphones,
         Self::Gamepad,
         Self::Mouse,
         Self::KeyboardDevice,
         Self::Phone,
         Self::DeviceOther,
+        Self::Mic,
+        Self::MicMuted,
+        Self::Headphones,
+        Self::Headset,
+        Self::SpeakerDevice,
+        Self::Monitor,
+        Self::Digital,
+        Self::Virtual,
+        Self::Remote,
+        Self::Eye,
+        Self::EyeSlash,
+        Self::Ignore,
+        Self::Restore,
         Self::Brightness,
     ];
 }

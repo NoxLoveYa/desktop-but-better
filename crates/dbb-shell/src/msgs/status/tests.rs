@@ -3,9 +3,9 @@ use super::*;
 #[test]
 fn the_three_messages_are_in_the_msgs_block_and_listed() {
     let ids = [
-        ("WM_APP_KEYBOARD", WM_APP_KEYBOARD, 0x1A),
-        ("WM_APP_BLUETOOTH", WM_APP_BLUETOOTH, 0x1B),
-        ("WM_APP_STATS", WM_APP_STATS, 0x1C),
+        ("WM_APP_KEYBOARD", WM_APP_KEYBOARD, 0x1B),
+        ("WM_APP_BLUETOOTH", WM_APP_BLUETOOTH, 0x1C),
+        ("WM_APP_STATS", WM_APP_STATS, 0x1D),
     ];
     for (name, id, offset) in ids {
         assert_eq!(id, WM_APP + offset, "{name}");

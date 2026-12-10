@@ -75,7 +75,26 @@ pub struct ProcItem {
     pub memory: Option<u64>,
     /// Tracked top-level windows of these processes.
     pub windows: usize,
-    pub elevated: bool,
+    /// The processes among `procs` that run elevated; the others dbb ends itself (§3.3.3).
+    pub admin: Vec<ProcRef>,
+}
+
+impl ProcItem {
+    /// Some process runs elevated: the row says "Administrator".
+    pub fn has_admin(&self) -> bool {
+        !self.admin.is_empty()
+    }
+
+    /// Every process runs elevated: nothing of this row can be asked or ended without a Windows prompt.
+    pub fn all_admin(&self) -> bool {
+        self.has_admin() && self.admin.len() == self.procs.len()
+    }
+
+    /// The processes that do not run elevated.
+    pub fn normal(&self) -> Vec<ProcRef> {
+        let normal = |p: &&ProcRef| !self.admin.contains(p);
+        self.procs.iter().filter(normal).copied().collect()
+    }
 }
 
 /// One instant search item.

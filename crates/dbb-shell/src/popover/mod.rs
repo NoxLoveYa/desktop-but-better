@@ -5,7 +5,8 @@
 //! ```text
 //! calendar.rs   Calendar    the clock's popover: month grid in the locale's week, today in the accent, previous/next
 //! about.rs      About       name, version, licence, links to CREDITS.md and the source
-//! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
+//! volume/       Volume      the volume item's popover: mute, slider, output devices, apps, link to the sound settings
+//! microphone/   Microphone  the microphone item's popover: mute, level, input devices, the apps that capture (ignore them)
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
 //! display/      DisplayPopover  the display item's popover: brightness, HDR, display mode; `confirm.rs` keeps or reverts a change
@@ -41,6 +42,7 @@ pub mod calendar;
 pub mod display;
 pub mod keyboard;
 pub mod media;
+pub mod microphone;
 pub mod network;
 pub mod pin;
 pub mod stats;
@@ -104,6 +106,8 @@ pub enum Request {
     About { anchor: Anchor },
     /// Mute, slider and output devices, under the volume item.
     Volume { anchor: Anchor },
+    /// Mute, level, input devices and the apps that capture, under the microphone item.
+    Microphone { anchor: Anchor },
     /// The connection and the Wi-Fi networks in range, under the network item.
     Network { anchor: Anchor },
     /// The level, the time left and the power mode, under the battery item.
@@ -136,6 +140,7 @@ impl Request {
             Request::Calendar { anchor }
             | Request::About { anchor }
             | Request::Volume { anchor }
+            | Request::Microphone { anchor }
             | Request::Network { anchor }
             | Request::Battery { anchor }
             | Request::Tray { anchor }
@@ -156,6 +161,7 @@ impl Request {
             Request::Calendar { .. } => "calendar",
             Request::About { .. } => "about",
             Request::Volume { .. } => "volume",
+            Request::Microphone { .. } => "microphone",
             Request::Network { .. } => "network",
             Request::Battery { .. } => "battery",
             Request::Tray { .. } => "tray",

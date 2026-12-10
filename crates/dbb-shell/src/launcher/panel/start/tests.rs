@@ -40,7 +40,7 @@ fn a_refusal_for_other_users_builds_the_session_through_with_refusal_and_arms_no
             "Someone else is still signed in to this PC.",
         )),
     );
-    let session = session_for(&src, &ports(&clock, None));
+    let (session, _) = session_for(&src, &ports(&clock, None));
     let v = session.view();
     assert_eq!(v.rows[0].key, "act:restart-anyway", "the anyway row, first");
     assert_eq!(v.focus, Some(Focus::Row(0)), "selected");
@@ -65,7 +65,7 @@ fn a_scheduled_shutdown_offers_no_row_and_is_only_logged() {
             "A shutdown is already scheduled.",
         )),
     );
-    let session = session_for(&src, &ports(&clock, None));
+    let (session, _) = session_for(&src, &ports(&clock, None));
     assert!(
         session.view().rows.is_empty(),
         "the session has no place for a notice"
@@ -77,7 +77,7 @@ fn a_scheduled_shutdown_offers_no_row_and_is_only_logged() {
 fn no_refusal_is_the_plain_empty_state_with_the_pins() {
     let usage = Usage::default();
     let clock = Rc::new(Cell::new(0));
-    let session = session_for(&source(&usage, None), &ports(&clock, None));
+    let (session, _) = session_for(&source(&usage, None), &ports(&clock, None));
     assert_eq!(session.view().tiles.len(), 1);
     assert_eq!(session.view().user, "Ada Lovelace");
 }
@@ -146,7 +146,7 @@ fn a_failed_run_reopens_with_the_line_in_the_field_the_run_row_and_the_note() {
         "nosuchthing".to_owned(),
         "Windows cannot find 'nosuchthing'.".to_owned(),
     ));
-    let session = session_for(&src, &ports(&clock, None));
+    let (session, needs) = session_for(&src, &ports(&clock, None));
     let v = session.view();
     assert_eq!(v.query, ">nosuchthing");
     assert_eq!(v.rows[0].section, dbb_launcher::view::Section::Run);
@@ -156,14 +156,22 @@ fn a_failed_run_reopens_with_the_line_in_the_field_the_run_row_and_the_note() {
             "Windows cannot find 'nosuchthing'.".to_owned()
         ))
     );
+    // The `>line` entered the run mode while the session was built: its request for the program names is not lost.
+    assert_eq!(
+        needs,
+        vec![dbb_launcher::intent::Intent::Need(
+            dbb_launcher::intent::Need::RunWords
+        )]
+    );
 }
 
 #[test]
 fn no_failed_run_is_an_empty_field() {
     let usage = Usage::default();
     let clock = Rc::new(Cell::new(0));
-    let session = session_for(&commands_source(&usage), &ports(&clock, None));
+    let (session, needs) = session_for(&commands_source(&usage), &ports(&clock, None));
     assert_eq!(session.view().query, "");
+    assert!(needs.is_empty());
 }
 
 #[test]
@@ -182,11 +190,16 @@ fn the_windows_and_names_held_at_the_open_are_in_the_session() {
         elevated: false,
     }];
     src.data.run_words = Some(Arc::default());
-    let mut session = session_for(&src, &ports(&clock, None));
+    let (mut session, _) = session_for(&src, &ports(&clock, None));
     session.text("todo", &|c| c.to_string(), 0);
     assert!(session.view().rows.iter().any(|r| r.key == "win:4"));
-    // The names are here: entering the run mode asks for nothing.
-    let mut again = session_for(&src, &ports(&clock, None));
+    // The names are here, but only the launcher's cache knows how old they are: entering the run mode still asks.
+    let (mut again, _) = session_for(&src, &ports(&clock, None));
     let o = again.text(">", &|c| c.to_string(), 0);
-    assert!(o.intents.is_empty(), "{:?}", o.intents);
+    assert_eq!(
+        o.intents,
+        vec![dbb_launcher::intent::Intent::Need(
+            dbb_launcher::intent::Need::RunWords
+        )]
+    );
 }

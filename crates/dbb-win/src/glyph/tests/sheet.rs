@@ -64,6 +64,37 @@ fn battery_row(sheet: &mut Canvas, w: usize, mut y: usize) -> usize {
     y
 }
 
+/// The audio glyphs on the bar's colour at 20 and 16 px, as the Sound popover and the microphone item draw them;
+/// returns the `y` below them.
+fn audio_rows(sheet: &mut Canvas, w: usize, mut y: usize) -> usize {
+    const AUDIO: [Glyph; 13] = [
+        Glyph::Mic,
+        Glyph::MicMuted,
+        Glyph::Headphones,
+        Glyph::Headset,
+        Glyph::SpeakerDevice,
+        Glyph::Monitor,
+        Glyph::Digital,
+        Glyph::Virtual,
+        Glyph::Remote,
+        Glyph::Eye,
+        Glyph::EyeSlash,
+        Glyph::Ignore,
+        Glyph::Restore,
+    ];
+    for px in [20u32, 16] {
+        y += 6;
+        sheet.fill(0, y, w, 30, [62, 72, 92]);
+        for (i, glyph) in AUDIO.into_iter().enumerate() {
+            let icon = rasterize(glyph, px).unwrap();
+            let at = [12 + i as i32 * 48, y as i32 + (30 - px as i32) / 2];
+            sheet.blend(&icon.rgba, icon.size, at, [255, 255, 255], 1.0);
+        }
+        y += 30;
+    }
+    y
+}
+
 /// The status glyphs side by side at 20 px, as the bar lines them up: display, volume, network, battery.
 fn status_row(sheet: &mut Canvas, w: usize, mut y: usize) -> usize {
     y += 6;
@@ -179,10 +210,12 @@ fn dock_row(sheet: &mut Canvas, w: usize, mut y: usize) {
 /// label (white with a shadow).
 #[test]
 fn writes_the_glyph_sheet() {
-    let (w, h) = (780usize, 700usize);
+    // 720 px held the audio rows; the status row adds 36 px and the peripherals row 42 px below them.
+    let (w, h) = (780usize, 798usize);
     let mut sheet = Canvas::new(w, h, BG);
     let y = glyph_rows(&mut sheet);
     let y = battery_row(&mut sheet, w, y);
+    let y = audio_rows(&mut sheet, w, y);
     let y = status_row(&mut sheet, w, y);
     let y = super::peripherals::sheet_row(&mut sheet, w, y);
     let y = top_bar_row(&mut sheet, w, y);

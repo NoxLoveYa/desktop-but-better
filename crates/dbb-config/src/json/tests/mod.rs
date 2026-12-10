@@ -1,10 +1,11 @@
-use super::*;
+﻿use super::*;
 use crate::{
     Accent, AccentColor, Choice, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
-    IndicatorColor, IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, Monitors,
+    IndicatorColor, IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, MicShow, Monitors,
     MultiWindowClick, Pin, Scheme, StatsStyle, Switcher, TrayExpanded,
 };
 
+mod audio;
 mod diff;
 mod fps;
 mod items;
@@ -87,6 +88,14 @@ fn top_bar_with_every_key_changed() -> TopBar {
         media_volume: false,
         display: false,
         volume: false,
+        volume_apps: false,
+        volume_switch: false,
+        volume_hidden: vec!["{0.0.0.00000000}.{a}".into()],
+        microphone: false,
+        microphone_show: MicShow::Always,
+        microphone_hotkey: "Ctrl+Alt+M".into(),
+        microphone_hidden: vec!["{0.0.1.00000000}.{b}".into()],
+        microphone_ignore: vec!["better-mic.exe".into()],
         network: false,
         battery: false,
         keyboard: false,
@@ -121,6 +130,7 @@ fn top_bar_with_every_key_changed() -> TopBar {
             keyboard: true,
             bluetooth: true,
             stats: true,
+            microphone: true,
         },
     }
 }

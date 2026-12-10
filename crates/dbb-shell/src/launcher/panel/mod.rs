@@ -132,7 +132,11 @@ fn open_now(
         work,
         dpi,
     };
-    let session = start::session_for(&src, &ports);
+    let (session, needs) = start::session_for(&src, &ports);
+    // The reads the session's first query asked for (the run mode's program names, for a failed run's `>line`).
+    for intent in needs {
+        l.execute(intent);
+    }
     let animate = settings.motion.animations && (ports.client_animations)();
     let panel = Panel::new(Parts {
         session,

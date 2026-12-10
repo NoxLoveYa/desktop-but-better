@@ -388,7 +388,7 @@ fn the_elevated_end_of_a_program_allows_the_foreground_for_its_prompt() {
             procs: vec![ProcRef { pid: 9, created: 3 }],
             memory: Some(1 << 20),
             windows: 0,
-            elevated: true,
+            admin: vec![ProcRef { pid: 9, created: 3 }],
         }]);
     link::take_work();
     calls(|c| {

@@ -3,6 +3,7 @@
 use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::glyph::{self, Glyph};
 
+use super::paint_mic::{dot_colour, paint_mic};
 use super::paint_status::{paint_bluetooth, paint_stats};
 use super::paint_tray::{paint_tray_glyphs, tray_icon_quads, TrayPaint};
 use super::plates::plate_quad;
@@ -10,12 +11,12 @@ use super::{
     GlyphPx, IMAGE_BATTERY, IMAGE_BELL, IMAGE_DISPLAY, IMAGE_LOGO, IMAGE_NETWORK, IMAGE_VOLUME,
     ITEMS, QUAD_BATTERY, QUAD_BATTERY_SHADOW, QUAD_BELL, QUAD_BELL_SHADOW, QUAD_BLUETOOTH_PLATE,
     QUAD_DISPLAY, QUAD_DISPLAY_PLATE, QUAD_DISPLAY_SHADOW, QUAD_KEYBOARD_PLATE, QUAD_LOGO,
-    QUAD_LOGO_SHADOW, QUAD_MORE_PLATE, QUAD_NETWORK, QUAD_NETWORK_SHADOW, QUAD_STATS_PLATE,
-    QUAD_TRAY_PLATE, QUAD_VOLUME, QUAD_VOLUME_SHADOW, TEXT_BATTERY, TEXT_CLOCK, TEXT_KEYBOARD,
-    TEXT_MEDIA_ARTIST, TEXT_MEDIA_TITLE, TEXT_NAME, TEXT_SHADOW, TEXT_TITLE, Z_CONTENT,
+    QUAD_LOGO_SHADOW, QUAD_MIC_PLATE, QUAD_MORE_PLATE, QUAD_NETWORK, QUAD_NETWORK_SHADOW,
+    QUAD_STATS_PLATE, QUAD_TRAY_PLATE, QUAD_VOLUME, QUAD_VOLUME_SHADOW, TEXT_BATTERY, TEXT_CLOCK,
+    TEXT_KEYBOARD, TEXT_MEDIA_ARTIST, TEXT_MEDIA_TITLE, TEXT_NAME, TEXT_SHADOW, TEXT_TITLE, Z_CONTENT,
 };
 use crate::bar::Rect;
-use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
+use crate::glass_window::{GlassWindow, Look, Paint, QuadSpec, TextSpec};
 use crate::top_bar::compose::{Area, Frame, Item, Label};
 use crate::top_bar::input;
 use crate::top_bar::style::{self, Ink};
@@ -147,10 +148,16 @@ pub(super) fn paint(
         ([rgb[0], rgb[1], rgb[2], 1.0], style::shadow_rgba(look, ink))
     };
     let moving = tray.motion.as_ref().map(|m| m.drawn);
+    // The in-use dot is orange; in high contrast it takes the theme's text colour (read only then).
+    let hc_text = matches!(look.paint, Paint::HighContrast(_)).then(|| {
+        let [r, g, b, _] = crate::menu::style::system_hc().text;
+        [r, g, b, 1.0]
+    });
+    let dot = dot_colour(hc_text);
     paint_labels(glass, frame, &colours);
     paint_stats(glass, frame, &colours);
     paint_plates(glass, frame, pointer, ink_of);
-    paint_glyphs(glass, frame, glyphs, &colours, moving);
+    paint_glyphs(glass, frame, glyphs, &colours, (moving, dot));
     tray_icon_quads(glass, frame, tray, colours(Item::TrayIcon(0)).0);
 }
 
@@ -222,14 +229,16 @@ fn paint_plates(
             _ => glass.clear_quad(slot),
         }
     }
-    // The plates of the tray icons and of the "more" item: they come and go with the row.
+    // The plates of the sun, the microphone, the keyboard, Bluetooth, stats and the "more" item (their slots are not among
+    // the first eight), and of the tray icons: they come and go with the bar's items and the row.
     let plate_of = |item: Item| frame.areas.iter().find(|a: &&Area| a.item == item);
-    // The items whose plates are not among the first eight slots.
     for (item, slot) in [
         (Item::Display, QUAD_DISPLAY_PLATE),
+        (Item::Microphone, QUAD_MIC_PLATE),
         (Item::Keyboard, QUAD_KEYBOARD_PLATE),
         (Item::Bluetooth, QUAD_BLUETOOTH_PLATE),
         (Item::Stats, QUAD_STATS_PLATE),
+        (Item::TrayMore, QUAD_MORE_PLATE),
     ] {
         match plate_of(item) {
             Some(a) if pointer.hover == Some(item) || pressed == Some(item) => glass.set_quad(
@@ -238,14 +247,6 @@ fn paint_plates(
             ),
             _ => glass.clear_quad(slot),
         }
-    }
-    let more = Item::TrayMore;
-    match plate_of(more) {
-        Some(a) if pointer.hover == Some(more) || pressed == Some(more) => glass.set_quad(
-            QUAD_MORE_PLATE,
-            plate_quad(a.rect, pressed == Some(more), ink_of(more)),
-        ),
-        _ => glass.clear_quad(QUAD_MORE_PLATE),
     }
     for n in 0..MAX_INLINE {
         let item = Item::TrayIcon(n as u16);
@@ -265,14 +266,14 @@ pub(super) fn glyph_colours(colours: &Colours<'_>, item: Item) -> ([f32; 4], [f3
     (colour, [shadow[0], shadow[1], shadow[2], shadow[3] * 0.6])
 }
 
-/// The glyphs, in the order of their slots: Windows, bell, speaker, network, battery, the chevron and the "more" item
-/// (`moving`: what the tray row draws while it moves).
+/// The glyphs, in the order of their slots: Windows, bell, speaker, microphone, network, battery, the chevron and the "more"
+/// item (`moving`: what the tray row draws while it moves; `dot`: the microphone's in-use dot's colour).
 fn paint_glyphs(
     glass: &mut GlassWindow,
     frame: &Frame,
     glyphs: &mut GlyphPx,
     colours: &Colours<'_>,
-    moving: Option<&Drawn>,
+    (moving, dot): (Option<&Drawn>, [f32; 4]),
 ) {
     let (colour, glyph_shadow) = glyph_colours(colours, Item::Logo);
     glyph_quads(
@@ -295,6 +296,7 @@ fn paint_glyphs(
         glyph_shadow,
     );
     paint_status_glyphs(glass, frame, glyphs, colours);
+    paint_mic(glass, frame, glyphs, colours, dot);
     paint_tray_glyphs(glass, frame, glyphs, colours, moving);
 }
 

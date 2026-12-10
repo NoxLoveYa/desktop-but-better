@@ -5,6 +5,7 @@ mod cuts;
 mod display;
 mod measure;
 mod media;
+mod microphone;
 mod plates;
 mod slider;
 mod status;
@@ -44,6 +45,7 @@ fn inputs() -> Inputs {
         bell: true,
         volume: None,
         display: false,
+        microphone: None,
         network: None,
         bluetooth: None,
         keyboard: None,

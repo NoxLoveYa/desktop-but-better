@@ -1,10 +1,15 @@
 //! Reads for the launcher's Run command (docs/launcher-extras.md §3.2): environment expansion, whether a path exists,
 //! the program names on the PATH and in App Paths for completion, and the two folders a launch needs.
 //!
-//! Nothing here starts anything. The environment is dbb-shell's own, fixed when it started (§3.2.1).
+//! Nothing here starts anything. The environment is dbb-shell's own, fixed when it started (§3.2.1); only the PATH and
+//! PATHEXT for completions are read from the registry (`sysenv`), so a change of them is seen.
+
+mod sysenv;
 
 #[cfg(test)]
 mod tests;
+
+pub use sysenv::{environment_path, environment_pathext};
 
 use std::collections::HashSet;
 
@@ -76,6 +81,24 @@ pub fn exists(path: &str) -> bool {
     let w = wide(path);
     // SAFETY: `w` is a NUL-terminated wide string that outlives the call.
     unsafe { GetFileAttributesW(PCWSTR(w.as_ptr())) != INVALID_FILE_ATTRIBUTES }
+}
+
+/// `path` as the line's working directory sees it: a relative path joined to `dir` (a rooted or drive-qualified one stays
+/// as typed, as `Path::join` keeps it), `path` itself without a directory (pure).
+pub(crate) fn resolve(dir: Option<&str>, path: &str) -> String {
+    match dir {
+        Some(dir) if !path.is_empty() => std::path::Path::new(dir)
+            .join(path)
+            .to_string_lossy()
+            .into_owned(),
+        _ => path.to_owned(),
+    }
+}
+
+/// [`exists`] for a path relative to `dir`, the folder the line runs in (the profile folder), not to dbb-shell's own
+/// working directory.
+pub fn exists_in(dir: Option<&str>, path: &str) -> bool {
+    exists(&resolve(dir, path))
 }
 
 /// The folders of a `PATH`-style variable: split at `;`, trimmed, quotes removed, empties dropped (pure).

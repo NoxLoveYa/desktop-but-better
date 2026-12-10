@@ -8,6 +8,7 @@ use super::{
     Glyph,
 };
 
+mod audio;
 mod battery;
 mod display;
 mod peripherals;
@@ -455,6 +456,13 @@ impl Glyph {
             Self::BatteryCharging3 => battery(3, Mark::Bolt),
             Self::BatteryCharging4 => battery(4, Mark::Bolt),
             Self::BatteryCharging5 => battery(5, Mark::Bolt),
+            other => other.module_ops(),
+        }
+    }
+
+    /// The drawing of a glyph that has its own module (media, launcher, audio).
+    fn module_ops(self) -> Vec<Op> {
+        match self {
             Self::MediaPrevious
             | Self::MediaPlay
             | Self::MediaPause
@@ -471,6 +479,19 @@ impl Glyph {
             | Self::Calculator
             | Self::File
             | Self::ControlPanel => super::launcher::ops(self),
+            Self::Mic
+            | Self::MicMuted
+            | Self::Headphones
+            | Self::Headset
+            | Self::SpeakerDevice
+            | Self::Monitor
+            | Self::Digital
+            | Self::Virtual
+            | Self::Remote
+            | Self::Eye
+            | Self::EyeSlash
+            | Self::Ignore
+            | Self::Restore => audio::ops(self),
             // The Bluetooth rune and the device kinds: `peripherals::ops` names them all.
             _ => peripherals::ops(self),
         }

@@ -157,9 +157,62 @@ fn the_run_words_are_asked_for_once_per_entry() {
         vec![Intent::Need(Need::RunWords)],
         "no words yet: a new entry asks again"
     );
+    // The shell hands its cached names at every open; only its cache knows their age, so the entry asks anyway.
     s.set_run_words(words(&["notepad"]));
     backspaces(&mut s, 1);
-    assert!(type_intents(&mut s, ">").is_empty(), "the words are here");
+    assert_eq!(
+        type_intents(&mut s, ">"),
+        vec![Intent::Need(Need::RunWords)],
+        "the words are here: still asked, the shell's cache decides whether to read"
+    );
+    assert!(
+        type_intents(&mut s, "x").is_empty(),
+        "typing inside asks nothing"
+    );
+}
+
+#[test]
+fn a_program_name_with_a_space_runs_and_tabs_quoted() {
+    let mut s = run_session();
+    s.set_run_words(words(&["my tool", "notepad"]));
+    type_text(&mut s, ">my");
+    let v = s.view();
+    assert_eq!(v.rows[1].key, "run:p:my tool");
+    assert_eq!(v.rows[1].title, "my tool", "shown as it is");
+    s.hover(Some(Focus::Row(1)));
+    let o = press(&mut s, VK_RETURN);
+    assert_eq!(
+        o.intents,
+        vec![Intent::Run {
+            line: "\"my tool\"".to_owned(),
+            admin: false
+        }],
+        "Enter: not `my` with the argument `tool`"
+    );
+    // The menu's run says the same.
+    s.hover(Some(Focus::Row(1)));
+    press(&mut s, VK_APPS);
+    let o = press(&mut s, VK_RETURN);
+    assert_eq!(
+        o.intents,
+        vec![Intent::Run {
+            line: "\"my tool\"".to_owned(),
+            admin: false
+        }]
+    );
+    // Tab: the field holds the quoted name and a space for the arguments.
+    s.hover(Some(Focus::Row(1)));
+    let o = s.key(VK_TAB, false, false, false, T0);
+    assert!(o.intents.iter().all(|i| matches!(i, Intent::Need(_))));
+    assert_eq!(s.view().query, ">\"my tool\" ");
+    assert_eq!(s.view().rows[0].title, "Run \"my tool\"");
+    // A plain name stays plain.
+    let mut s = cmd_session();
+    s.set_run_words(words(&["my tool", "notepad"]));
+    type_text(&mut s, ">note");
+    s.hover(Some(Focus::Row(1)));
+    s.key(VK_TAB, false, false, false, T0);
+    assert_eq!(s.view().query, ">notepad ");
 }
 
 #[test]

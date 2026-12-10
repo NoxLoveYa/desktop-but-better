@@ -2,9 +2,9 @@
 //! `None` for a key that is not its own, so `get` and `set` try the sections in turn.
 
 use dbb_config::{
-    check_date_format, AccentColor, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
-    IndicatorColor, IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, Monitors,
-    MultiWindowClick, Scheme, Settings, StatsStyle, WebEngine,
+    check_date_format, hotkey, AccentColor, DockMonitor, DockSpace, FpsRatio, GlassMode,
+    HoverEffect, IndicatorColor, IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, MicShow,
+    Monitors, MultiWindowClick, Scheme, Settings, StatsStyle, WebEngine,
 };
 
 use super::{choice, name, num_of, Value};
@@ -71,6 +71,11 @@ fn get_top_bar(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.media_volume" => Value::Bool(t.media_volume),
         "top_bar.display" => Value::Bool(t.display),
         "top_bar.volume" => Value::Bool(t.volume),
+        "top_bar.volume_apps" => Value::Bool(t.volume_apps),
+        "top_bar.volume_switch" => Value::Bool(t.volume_switch),
+        "top_bar.microphone" => Value::Bool(t.microphone),
+        "top_bar.microphone_show" => name(t.microphone_show),
+        "top_bar.microphone_hotkey" => Value::Name(t.microphone_hotkey.clone()),
         "top_bar.network" => Value::Bool(t.network),
         "top_bar.battery" => Value::Bool(t.battery),
         "top_bar.keyboard" => Value::Bool(t.keyboard),
@@ -100,6 +105,7 @@ fn get_top_bar(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.item_background.keyboard" => Value::Bool(i.keyboard),
         "top_bar.item_background.bluetooth" => Value::Bool(i.bluetooth),
         "top_bar.item_background.stats" => Value::Bool(i.stats),
+        "top_bar.item_background.microphone" => Value::Bool(i.microphone),
         _ => return None,
     })
 }
@@ -232,6 +238,17 @@ fn set_top_bar(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "top_bar.media_volume" => done(flag(v).map(|b| t.media_volume = b)),
         "top_bar.display" => done(flag(v).map(|b| t.display = b)),
         "top_bar.volume" => done(flag(v).map(|b| t.volume = b)),
+        "top_bar.volume_apps" => done(flag(v).map(|b| t.volume_apps = b)),
+        "top_bar.volume_switch" => done(flag(v).map(|b| t.volume_switch = b)),
+        "top_bar.microphone" => done(flag(v).map(|b| t.microphone = b)),
+        "top_bar.microphone_show" => done(choice::<MicShow>(v).map(|c| t.microphone_show = c)),
+        "top_bar.microphone_hotkey" => done(match v {
+            Value::Name(n) if hotkey::is_valid(n) => {
+                t.microphone_hotkey = n.trim().to_string();
+                Some(())
+            }
+            _ => None,
+        }),
         "top_bar.network" => done(flag(v).map(|b| t.network = b)),
         "top_bar.battery" => done(flag(v).map(|b| t.battery = b)),
         "top_bar.keyboard" => done(flag(v).map(|b| t.keyboard = b)),
@@ -269,6 +286,7 @@ fn set_item_background(i: &mut dbb_config::ItemBackground, key: &str, v: &Value)
         "top_bar.item_background.keyboard" => done(flag(v).map(|b| i.keyboard = b)),
         "top_bar.item_background.bluetooth" => done(flag(v).map(|b| i.bluetooth = b)),
         "top_bar.item_background.stats" => done(flag(v).map(|b| i.stats = b)),
+        "top_bar.item_background.microphone" => done(flag(v).map(|b| i.microphone = b)),
         _ => None,
     }
 }

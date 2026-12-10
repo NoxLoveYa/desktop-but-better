@@ -68,6 +68,12 @@ pub(super) const QUAD_STATS_PLATE: usize = 50;
 pub(super) const QUAD_SPARK: usize = 51;
 /// The most graph segments (CPU, memory and GPU; the temperature and the network stay text).
 pub(super) const MAX_SPARKS: usize = 3;
+/// The microphone item: its hover plate, its glyph with the shadow quad, and the in-use dot (a filled circle, no image).
+/// After the stats item's graph segments (quads 51 to 80).
+pub(super) const QUAD_MIC_PLATE: usize = 81;
+pub(super) const QUAD_MIC: usize = 82;
+pub(super) const QUAD_MIC_SHADOW: usize = 83;
+pub(super) const QUAD_MIC_DOT: usize = 84;
 /// The tray icons drawn in the bar: icon `n` has the hover plate `QUAD_TRAY_PLATE + n` and the picture `QUAD_TRAY_ICON + n`
 /// (image `IMAGE_TRAY_ICON + n`), `n < MAX_INLINE`.
 pub(super) const QUAD_TRAY_PLATE: usize = 100;
@@ -90,6 +96,8 @@ pub(super) const IMAGE_MEDIA_NEXT: usize = 12;
 pub(super) const IMAGE_DISPLAY: usize = 13;
 /// The Bluetooth item's glyph.
 pub(super) const IMAGE_BLUETOOTH: usize = 14;
+/// The microphone item's glyph (the plain and the muted one share the slot).
+pub(super) const IMAGE_MIC: usize = 15;
 pub(super) const IMAGE_TRAY_ICON: usize = 100;
 /// Plates under text and glyphs (content sits at 100 and up).
 pub(super) const Z_PLATE: i32 = 100;

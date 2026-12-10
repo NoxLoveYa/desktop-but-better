@@ -86,6 +86,12 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         "top_bar.enabled",
         "top_bar.tray",
         "top_bar.tray_expanded",
+        // docs/audio-items.md 8: the kill switch, the endpoint ids, the shortcut and the ignore list stay on this PC.
+        "top_bar.volume_switch",
+        "top_bar.volume_hidden",
+        "top_bar.microphone_hotkey",
+        "top_bar.microphone_hidden",
+        "top_bar.microphone_ignore",
         "motion.fps_ratio",
         "dock.enabled",
         "dock.monitor",
@@ -143,6 +149,27 @@ fn the_keyboard_bluetooth_and_stats_keys_are_preset_keys() {
     assert_eq!(keys.len(), 14, "{keys:?}");
     for key in keys {
         assert!(is_preset_key(&key) && !is_local_key(&key), "{key}");
+    }
+}
+
+#[test]
+fn the_audio_items_are_in_presets_and_what_is_local_to_a_pc_is_not() {
+    for key in [
+        "top_bar.volume_apps",
+        "top_bar.microphone",
+        "top_bar.microphone_show",
+        "top_bar.item_background.microphone",
+    ] {
+        assert!(is_preset_key(key) && !is_local_key(key), "{key}");
+    }
+    for key in [
+        "top_bar.volume_switch",
+        "top_bar.volume_hidden",
+        "top_bar.microphone_hotkey",
+        "top_bar.microphone_hidden",
+        "top_bar.microphone_ignore",
+    ] {
+        assert!(is_local_key(key) && !is_preset_key(key), "{key}");
     }
 }
 

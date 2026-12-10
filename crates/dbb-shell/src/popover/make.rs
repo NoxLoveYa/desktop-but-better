@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use dbb_win::backdrop::Rect;
 
 use super::{
-    about, battery, bluetooth, calendar, display, keyboard, media, network, pin, stats, tray,
-    volume, window_list, Anchor, Request,
+    about, battery, bluetooth, calendar, display, keyboard, media, microphone, network, pin, stats,
+    tray, volume, window_list, Anchor, Request,
 };
 use crate::popup;
 
@@ -31,6 +31,10 @@ pub(super) fn content(
         )),
         Request::Volume { .. } => Box::new(pin::Pin::new(
             volume::Volume::new(anchor, work, dpi),
+            pinned,
+        )),
+        Request::Microphone { .. } => Box::new(pin::Pin::new(
+            microphone::Microphone::new(anchor, work, dpi),
             pinned,
         )),
         Request::Network { .. } => Box::new(pin::Pin::new(

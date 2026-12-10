@@ -17,6 +17,7 @@ members = [
     "spikes/tab-probe",
     "spikes/layout-probe",
     "spikes/bt-probe",
+    "spikes/audio-probe",
     "crates/dbb-taskbar",
     "crates/dbb",
     "crates/dbb-shell",

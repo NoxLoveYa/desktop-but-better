@@ -111,6 +111,8 @@ pub struct Display {
     pressed: Option<Target>,
     /// The display whose slider is held: moves set its brightness.
     dragging: Option<usize>,
+    /// News came while a slider was held and was not read: the end of the drag reads it.
+    reload_skipped: bool,
     /// The level the user put on each slider (kept when a monitor stops answering).
     shown: Vec<(TargetId, u8)>,
     /// The failure of the last mode switch, shown once under the mode rows.
@@ -151,6 +153,7 @@ impl Display {
             focus: None,
             pressed: None,
             dragging: None,
+            reload_skipped: false,
             shown: Vec::new(),
             mode_error: None,
             hdr_failed: Vec::new(),
@@ -163,6 +166,20 @@ impl Display {
         };
         me.reload();
         me
+    }
+
+    /// Reads the system again after news; the popover closes when the item went off.
+    pub(super) fn refresh(&mut self) -> Reply {
+        self.reload_skipped = false;
+        // The item went off (`top_bar.display`): there is nothing to control any more.
+        if !self.host.item_on() {
+            return Reply {
+                redraw: false,
+                close: true,
+                timer: TimerRequest::Keep,
+            };
+        }
+        reply(self.reload())
     }
 
     /// Reads the system again. `true` when what is shown changed (the layout and the place are made again).
@@ -442,19 +459,13 @@ impl Content for Display {
     }
 
     fn external_changed(&mut self) -> Reply {
-        // A drag owns the value while it lasts: the echo of our own change would only make the thumb jitter.
+        // A drag owns the value while it lasts: the echo of our own change would only make the thumb jitter. The news is
+        // read once when the drag ends (`end_drag`), or a display change in between would leave the sliders dead.
         if self.dragging.is_some() {
+            self.reload_skipped = true;
             return Reply::IDLE;
         }
-        // The item went off (`top_bar.display`): there is nothing to control any more.
-        if !self.host.item_on() {
-            return Reply {
-                redraw: false,
-                close: true,
-                timer: TimerRequest::Keep,
-            };
-        }
-        reply(self.reload())
+        self.refresh()
     }
 
     fn expects_system_change(&mut self, _: Option<u32>) -> bool {

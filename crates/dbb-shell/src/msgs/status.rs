@@ -11,14 +11,14 @@ use super::post;
 
 /// The input language or the list of input methods changed (`dbb_win::keyboard`'s worker, or the shell hook's
 /// `HSHELL_LANGUAGE`): the keyboard item and an open keyboard popover read the state again. Clear of the other ids of
-/// this block (1 to 0x19); listed in `APP_MESSAGES`.
-pub const WM_APP_KEYBOARD: u32 = WM_APP + 0x1A;
+/// this block (1 to 0x1A); listed in `APP_MESSAGES`.
+pub const WM_APP_KEYBOARD: u32 = WM_APP + 0x1B;
 /// The radio or a paired device changed (`dbb_win::bluetooth`'s worker): the Bluetooth item and an open popover read the
 /// state again.
-pub const WM_APP_BLUETOOTH: u32 = WM_APP + 0x1B;
+pub const WM_APP_BLUETOOTH: u32 = WM_APP + 0x1C;
 /// The shown text of the stats item changed or the popover is open (`dbb_win::stats`'s worker through `stats::start`), or an
 /// input of the sampling gate changed (the popover opened or closed, the item was placed on a bar or left one).
-pub const WM_APP_STATS: u32 = WM_APP + 0x1C;
+pub const WM_APP_STATS: u32 = WM_APP + 0x1D;
 
 static KEYBOARD_PENDING: AtomicBool = AtomicBool::new(false);
 static BLUETOOTH_PENDING: AtomicBool = AtomicBool::new(false);

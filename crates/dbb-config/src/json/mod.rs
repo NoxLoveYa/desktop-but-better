@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::store::Error;
 use crate::{
     range, Accent, Apps, Clock, Dock, Glass, ItemBackground, Launcher, Motion, Num, Settings,
-    Switcher, TopBar,
+    Switcher, TopBar, MICROPHONE_IGNORE_DEFAULT,
 };
 use reader::{item_background, Reader};
 
@@ -117,6 +117,14 @@ fn read_top_bar(root: &Obj, w: &mut Vec<String>) -> TopBar {
         media_volume: r.flag("media_volume", d.media_volume),
         display: r.flag("display", d.display),
         volume: r.flag("volume", d.volume),
+        volume_apps: r.flag("volume_apps", d.volume_apps),
+        volume_switch: r.flag("volume_switch", d.volume_switch),
+        volume_hidden: r.strings("volume_hidden"),
+        microphone: r.flag("microphone", d.microphone),
+        microphone_show: r.choice("microphone_show"),
+        microphone_hotkey: r.hotkey("microphone_hotkey", &d.microphone_hotkey),
+        microphone_hidden: r.strings("microphone_hidden"),
+        microphone_ignore: r.file_names("microphone_ignore", MICROPHONE_IGNORE_DEFAULT),
         network: r.flag("network", d.network),
         battery: r.flag("battery", d.battery),
         keyboard: r.flag("keyboard", d.keyboard),

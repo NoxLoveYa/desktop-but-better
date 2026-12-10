@@ -403,6 +403,7 @@ impl Launcher {
         self.files = None;
         self.cmd.procs.clear();
         self.fed = windows::Fed::default();
+        self.ask_deferred_run();
         self.history.close(now);
         if let Some((power, action)) = self.power.closed() {
             act::run_power(&*self.runner, &self.mail, power, action);
