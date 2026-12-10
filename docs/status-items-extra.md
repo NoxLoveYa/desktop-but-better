@@ -553,15 +553,16 @@ interval (1..5 s, default 2) otherwise
   stands for the component, the value follows it at full opacity (owner, 2026-12-10: glyphs replace the `CPU`/`RAM`/`GPU`
   labels; no plate behind them):
   - `[chip] 12%`, `[memory stick] 41%`, `[card] 40%` (glyphs of §7, box 16 px);
-  - the GPU temperature belongs to the GPU: after the GPU's value, a **divider** (1 px wide, 55 % of the text's ink height,
-    ink at 28 %), a **thermometer** (box 12 px, three quarters of the others) and the value in **dimmer ink** (62 %, the
+  - the GPU temperature belongs to the GPU: after the GPU's value, a **divider** (1 px wide, 55 % of the text's line height,
+    the measured image less its two paddings; ink at 28 %), a **thermometer** (box 12 px, three quarters of the others) and the value in **dimmer ink** (62 %, the
     thermometer too): `[card] 40% | [thermometer] 62°`;
   - the temperature **without the GPU's load** (the GPU does not report it, or `stats_gpu` is off) follows a GPU glyph of
     its own, with no divider, and keeps the thermometer and the dimmer ink: `[card] [thermometer] 62°`;
   - network: `↓1.2M ↑80K`, in bytes per second with K/M/G, one decimal under 10. No glyph: the arrows stay text, since they
     are part of the one string whose cell is fixed, and a glyph pair would add a second cell for nothing.
   - Gaps (scale 1.0): 8 px between segments; 2 px between a glyph and its value; 1 px between the thermometer and its value;
-    5 px before the divider and 1 px after it (the thermometer's box carries about 4 px of empty room on each side).
+    5 px before the divider and 1 px after it (the thermometer's box carries about 2.8 px of empty room on each side).
+    In high contrast the divider, the thermometer and the temperature are drawn at full opacity, in the bar's ink.
 - **Fixed width:** each value cell is as wide as its widest form (`100%`, `100°`, `↓999M ↑999M`, measured once per
   scale), and values are right-aligned in it. The glyphs, the divider and the gaps have fixed widths, so the item's width
   changes only when the set of values changes, and a tick never moves the items around it.

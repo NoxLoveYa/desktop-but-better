@@ -8,6 +8,7 @@ mod motion;
 mod plates;
 mod slider;
 mod slots;
+mod stats_paint;
 mod status;
 mod tray;
 mod wallpaper;
@@ -94,7 +95,7 @@ fn the_keyboard_bluetooth_and_stats_items_have_slots_of_their_own() {
         "no slot is used twice"
     );
     const { assert!(IMAGE_BLUETOOTH > IMAGE_DISPLAY && IMAGE_BLUETOOTH < IMAGE_TRAY_ICON) };
-    // The texts: the keyboard's, then the stats' labels and values, after the bar's own six.
+    // The texts: the keyboard's, then the stats' values, after the bar's own six.
     const { assert!(TEXT_KEYBOARD > TEXT_MEDIA_ARTIST && TEXT_STATS > TEXT_KEYBOARD) };
     const { assert!(MAX_STATS_TEXTS >= 5, "five values, each a text") };
 }

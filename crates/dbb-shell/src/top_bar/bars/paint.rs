@@ -149,13 +149,14 @@ pub(super) fn paint(
     );
     let moving = tray.motion.as_ref().map(|m| m.drawn);
     // The in-use dot is orange; in high contrast it takes the theme's text colour (read only then).
-    let hc_text = matches!(look.paint, Paint::HighContrast(_)).then(|| {
+    let high_contrast = matches!(look.paint, Paint::HighContrast(_));
+    let hc_text = high_contrast.then(|| {
         let [r, g, b, _] = crate::menu::style::system_hc().text;
         [r, g, b, 1.0]
     });
     let dot = dot_colour(hc_text);
     paint_labels(glass, frame, colours);
-    paint_stats(glass, frame, glyphs, colours);
+    paint_stats(glass, frame, glyphs, colours, high_contrast);
     paint_plates(glass, frame, pointer, bar_ink);
     paint_glyphs(glass, frame, glyphs, colours, (moving, dot));
     tray_icon_quads(glass, frame, tray, colours.0);
