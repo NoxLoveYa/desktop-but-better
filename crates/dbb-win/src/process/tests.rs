@@ -139,7 +139,8 @@ fn list_is_filtered_and_reads_memory() {
     for p in &procs {
         assert!(p.pid != 0 && p.pid != 4 && p.pid != own, "{p:?}");
         assert!(!is_denied(&p.image), "{p:?}");
-        assert_eq!(session_of(p.pid), Some(session), "{p:?}");
+        // A process the other tests start and end meanwhile has no session to read any more: only a different one fails.
+        assert!(session_of(p.pid).is_none_or(|s| s == session), "{p:?}");
         assert_ne!(p.created, 0, "{p:?}");
         elevated += usize::from(p.elevated);
         described += usize::from(p.description.is_some());
