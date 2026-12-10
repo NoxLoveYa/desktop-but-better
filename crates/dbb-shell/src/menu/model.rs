@@ -117,7 +117,6 @@ impl Row {
     }
 
     /// The icon of `key` in the leading column (the row's glyph, or a page, stands in until the cache has it).
-    #[allow(dead_code)] // first caller: JL3
     pub fn with_image(mut self, key: IconKey) -> Row {
         if let Row::Item { image, .. } = &mut self {
             *image = Some(key);
@@ -126,7 +125,6 @@ impl Row {
     }
 
     /// `rows` open as a cascade level on a right press of this row.
-    #[allow(dead_code)] // first caller: JL3
     pub fn with_context(mut self, rows: Vec<Row>) -> Row {
         if let Row::Item { context, .. } = &mut self {
             *context = Some(MenuModel { rows });
@@ -135,7 +133,6 @@ impl Row {
     }
 
     /// Delete with this row selected picks `id` (not the row's own id).
-    #[allow(dead_code)] // first caller: JL3
     pub fn with_delete_id(mut self, id: u32) -> Row {
         if let Row::Item { delete_id, .. } = &mut self {
             *delete_id = Some(id);

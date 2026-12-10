@@ -20,7 +20,6 @@ pub use dbb_win::jumplist::Known;
 
 /// What a pick on a row does (3.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub enum OpenSpec {
     /// A task or a custom link: start `target` with `args` in `dir`, or activate the packaged app `aumid`.
     Task {
@@ -35,9 +34,9 @@ pub enum OpenSpec {
     Folder { parsing_name: String },
 }
 
-#[allow(dead_code)] // first caller: JL3
 impl OpenSpec {
     /// The item's parsing name; `None` for a task that has none.
+    #[cfg(test)]
     pub fn parsing_name(&self) -> Option<&str> {
         match self {
             Self::Document { parsing_name } | Self::Folder { parsing_name } => Some(parsing_name),
@@ -48,7 +47,6 @@ impl OpenSpec {
 
 /// One row of a jump list section.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub struct JumpItem {
     /// What the row shows.
     pub label: String,
@@ -64,7 +62,6 @@ pub struct JumpItem {
 
 /// Which part of a jump list a section is.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub enum SectionKind {
     Pinned,
     Known(Known),
@@ -75,7 +72,6 @@ pub enum SectionKind {
 
 /// A titled run of rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub struct Section {
     pub kind: SectionKind,
     pub title: String,
@@ -84,14 +80,13 @@ pub struct Section {
 
 /// The sections of one app, top to bottom; empty sections are never in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub struct JumpList {
     pub sections: Vec<Section>,
 }
 
-#[allow(dead_code)] // first caller: JL3
 impl JumpList {
     /// No row at all: the menu is as it was before jump lists.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()
     }

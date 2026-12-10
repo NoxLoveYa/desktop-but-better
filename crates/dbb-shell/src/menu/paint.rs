@@ -31,9 +31,13 @@ const CHEVRON_IMAGE: usize = Glyph::ALL.len();
 /// yet (the row's placeholder glyph is drawn).
 pub type IconSource = fn(&IconKey) -> Option<Arc<IconImage>>;
 
-/// A source with no icons: every image row keeps its placeholder.
-pub fn no_icons(_: &IconKey) -> Option<Arc<IconImage>> {
-    None
+/// The app's shared icon cache (`apps::icons::shared`): a key it has comes back at once, one it has not starts its request
+/// and the row keeps its placeholder until `WM_APP_ICONS` makes the menu draw again. The cache is busy only while the
+/// app pumps it, never while a menu paints: a busy one just shows the placeholder.
+pub fn shared_icons(key: &IconKey) -> Option<Arc<IconImage>> {
+    let cache = crate::apps::icons::shared();
+    let mut cache = cache.try_borrow_mut().ok()?;
+    cache.get_key(key)
 }
 
 /// The image slot of the icon of row `row` (after the glyph slots and the chevron).

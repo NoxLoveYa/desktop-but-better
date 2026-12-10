@@ -19,6 +19,7 @@ use windows::{
     },
 };
 
+mod indexed;
 mod packaged;
 
 use super::pick;

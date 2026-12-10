@@ -5,10 +5,14 @@
 //!                                                    Show Windows taskbar, Restart dbb, Quit dbb
 //! app menu         click on the app name             header, New window, Minimise, Hide others, Close window, Quit app,
 //!                                                    Force quit
-//! dock icon menu   right click on a dock icon        windows, New window, Pin/Unpin, Show in Explorer, Close all, Quit,
-//!                                                    Force quit (both menus: only for a running app that is not Explorer)
+//! dock icon menu   right click on a dock icon        jump list sections, windows, New window, Pin/Unpin, Show in
+//!                                                    Explorer, Close all, Quit, Force quit (the last groups: only for a
+//!                                                    running app that is not Explorer)
 //! empty-dock menu  right click between the icons     Magnification, Refraction, Appearance >, Light/dark >,
-//!                                                    Hide automatically, Start button, Dock settings…
+//!                                                    Hide automatically, Start button, Recycle Bin, Add folder to
+//!                                                    dock…, Dock settings…
+//! stack menu       right click on a stack            Open <name>, Sort by >, Remove from dock
+//! bin menu         right click on the Recycle Bin    Open, Empty Recycle Bin (disabled when the bin is empty)
 //! ```
 //!
 //! # Flow
@@ -23,17 +27,22 @@
 //! [`launch_settings`](pick::launch_settings) is pure and unit-tested. Rows of later milestones are left out, not greyed (W14); so is "Show
 //! Windows taskbar" when there is no guard to ask (`--standalone`).
 
+mod jump;
 mod open;
 mod pick;
+mod special;
 
+pub use jump::jump_request;
 pub use open::{build, dbb_anchor_point, set_active, submit, take_active, take_pending, Pending};
 pub use pick::{perform, resolve};
+pub use special::{bin_menu, stack_menu};
 
 use dbb_config::{DockSpace, GlassMode, HoverEffect, Pin, Scheme, Settings};
 use dbb_win::glyph::Glyph;
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 use crate::actions::{self, Action, AppRef};
+use crate::dock::jump::JumpList;
 use crate::menu::{MenuModel, Row};
 
 /// Posted to the app window by [`submit`]: a menu was asked for; the handler calls [`take_pending`] and [`build`]. Clear
@@ -160,6 +169,26 @@ enum Cmd {
     App(AppCmd),
     /// The `i`-th row of the window list.
     Window(usize),
+    /// The `i`-th row of the jump list sections (all sections in menu order): opens the item.
+    Jump(usize),
+    /// "Open" in the context level of jump row `i`.
+    JumpOpen(usize),
+    /// "Remove from this list" of jump row `i` (also what Delete picks on it).
+    JumpRemove(usize),
+    /// "Show in folder" of jump row `i`.
+    JumpLocation(usize),
+    /// A stack menu: open its folder.
+    StackOpen,
+    /// A stack menu: `SORTS[i]`.
+    StackSort(usize),
+    StackRemove,
+    /// The bin menu: open it, empty it.
+    BinOpen,
+    BinEmpty,
+    /// `dock.recycle_bin`, the empty dock's row.
+    RecycleBin,
+    /// The empty dock's "Add folder to dock…".
+    AddFolder,
 }
 
 const ID_SETTINGS: u32 = 0x100;
@@ -175,8 +204,20 @@ const ID_HIDE_AUTO: u32 = 0x136;
 const ID_START_BUTTON: u32 = 0x137;
 const ID_WINDOWS_SETTINGS: u32 = 0x138;
 const ID_TASK_MANAGER: u32 = 0x139;
+const ID_STACK_OPEN: u32 = 0x13A;
+const ID_STACK_REMOVE: u32 = 0x13B;
+const ID_BIN_OPEN: u32 = 0x13C;
+const ID_BIN_EMPTY: u32 = 0x13D;
+const ID_RECYCLE_BIN: u32 = 0x13E;
+const ID_ADD_FOLDER: u32 = 0x13F;
 const ID_APP: u32 = 0x140;
+const ID_STACK_SORT: u32 = 0x150;
 const ID_WINDOW: u32 = 0x200;
+/// The jump rows: [`jump::MAX_JUMP_ROWS`] ids from each base.
+const ID_JUMP: u32 = 0x300;
+const ID_JUMP_REMOVE: u32 = 0x400;
+const ID_JUMP_LOCATION: u32 = 0x500;
+const ID_JUMP_OPEN: u32 = 0x600;
 
 impl Cmd {
     fn id(self) -> u32 {
@@ -198,6 +239,17 @@ impl Cmd {
             Cmd::TaskManager => ID_TASK_MANAGER,
             Cmd::App(c) => ID_APP + AppCmd::ALL.iter().position(|x| *x == c).unwrap_or(0) as u32,
             Cmd::Window(i) => ID_WINDOW + i as u32,
+            Cmd::Jump(i) => ID_JUMP + i as u32,
+            Cmd::JumpOpen(i) => ID_JUMP_OPEN + i as u32,
+            Cmd::JumpRemove(i) => ID_JUMP_REMOVE + i as u32,
+            Cmd::JumpLocation(i) => ID_JUMP_LOCATION + i as u32,
+            Cmd::StackOpen => ID_STACK_OPEN,
+            Cmd::StackSort(i) => ID_STACK_SORT + i as u32,
+            Cmd::StackRemove => ID_STACK_REMOVE,
+            Cmd::BinOpen => ID_BIN_OPEN,
+            Cmd::BinEmpty => ID_BIN_EMPTY,
+            Cmd::RecycleBin => ID_RECYCLE_BIN,
+            Cmd::AddFolder => ID_ADD_FOLDER,
         }
     }
 
@@ -217,6 +269,16 @@ impl Cmd {
             Some(Cmd::App(AppCmd::ALL[i]))
         } else if let Some(i) = at(ID_WINDOW, MAX_WINDOW_ROWS) {
             Some(Cmd::Window(i))
+        } else if let Some(i) = at(ID_STACK_SORT, special::SORTS.len()) {
+            Some(Cmd::StackSort(i))
+        } else if let Some(i) = at(ID_JUMP, jump::MAX_JUMP_ROWS) {
+            Some(Cmd::Jump(i))
+        } else if let Some(i) = at(ID_JUMP_REMOVE, jump::MAX_JUMP_ROWS) {
+            Some(Cmd::JumpRemove(i))
+        } else if let Some(i) = at(ID_JUMP_LOCATION, jump::MAX_JUMP_ROWS) {
+            Some(Cmd::JumpLocation(i))
+        } else if let Some(i) = at(ID_JUMP_OPEN, jump::MAX_JUMP_ROWS) {
+            Some(Cmd::JumpOpen(i))
         } else {
             match id {
                 ID_MAGNIFICATION => Some(Cmd::Magnification),
@@ -229,6 +291,12 @@ impl Cmd {
                 ID_REVEAL => Some(Cmd::RevealTaskbar),
                 ID_WINDOWS_SETTINGS => Some(Cmd::WindowsSettings),
                 ID_TASK_MANAGER => Some(Cmd::TaskManager),
+                ID_STACK_OPEN => Some(Cmd::StackOpen),
+                ID_STACK_REMOVE => Some(Cmd::StackRemove),
+                ID_BIN_OPEN => Some(Cmd::BinOpen),
+                ID_BIN_EMPTY => Some(Cmd::BinEmpty),
+                ID_RECYCLE_BIN => Some(Cmd::RecycleBin),
+                ID_ADD_FOLDER => Some(Cmd::AddFolder),
                 _ => None,
             }
         }
@@ -328,8 +396,9 @@ pub fn app_menu(app: &AppRef, others: &[AppRef], pins: &[Pin]) -> MenuModel {
     ])
 }
 
-/// The dock icon menu for `app`. `foreground`: the system's foreground window (the one that gets the check mark).
-pub fn dock_icon_menu(app: &AppRef, foreground: isize, pins: &[Pin]) -> MenuModel {
+/// The dock icon menu for `app`: the sections of its jump list (`jump`, empty when it has none) above the groups of the
+/// app itself. `foreground`: the system's foreground window (the one that gets the check mark).
+pub fn dock_icon_menu(app: &AppRef, foreground: isize, pins: &[Pin], jump: &JumpList) -> MenuModel {
     let can = |a: Action| !actions::plan(&a, app, &[], pins).is_empty();
     let windows: Vec<Row> = actions::window_rows(app, foreground)
         .into_iter()
@@ -363,7 +432,9 @@ pub fn dock_icon_menu(app: &AppRef, foreground: isize, pins: &[Pin]) -> MenuMode
             close.push(row(Cmd::App(AppCmd::ForceQuit), "Force quit").with_glyph(Glyph::ForceQuit));
         }
     }
-    grouped(vec![windows, app_rows, close])
+    let mut groups = jump::groups(jump);
+    groups.extend([windows, app_rows, close]);
+    grouped(groups)
 }
 
 /// The menu of the empty dock: the dock's own settings.
@@ -399,6 +470,8 @@ pub fn dock_empty_menu(settings: &Settings) -> MenuModel {
             row(Cmd::HideAutomatically, "Hide automatically")
                 .checked(settings.dock.space == DockSpace::Autohide),
             row(Cmd::StartButton, "Start button").checked(settings.dock.start_button),
+            row(Cmd::RecycleBin, "Recycle Bin").checked(settings.dock.recycle_bin),
+            row(Cmd::AddFolder, "Add folder to dock…").with_glyph(Glyph::Folder),
         ],
         vec![row(Cmd::OpenSettings(Page::Dock), "Dock settings…").with_glyph(Glyph::Gear)],
     ])

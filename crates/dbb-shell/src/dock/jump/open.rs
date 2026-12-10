@@ -151,7 +151,6 @@ fn activate(aumid: &str, args: Option<&str>) -> bool {
 
 /// Does what a pick on `spec` asks for; `true` when it was started. `owner_exe` is the exe of the app that owns the list
 /// (a document opens with it when it is one of the file type's handlers). COM must be initialised (an STA thread).
-#[allow(dead_code)] // first caller: JL3
 pub fn open(spec: &OpenSpec, owner_exe: Option<&str>) -> bool {
     match spec {
         OpenSpec::Task {
@@ -181,7 +180,6 @@ pub fn open(spec: &OpenSpec, owner_exe: Option<&str>) -> bool {
 }
 
 /// Opens the folder of the item and selects it ("Show in folder").
-#[allow(dead_code)] // first caller: JL3
 pub fn reveal(parsing_name: &str) -> bool {
     let mut pidl = std::ptr::null_mut();
     // SAFETY: `pidl` receives a list freed below; the string outlives the call.
@@ -218,13 +216,11 @@ fn spawn_thread(name: &str, work: impl FnOnce() -> bool + Send + 'static) {
 }
 
 /// [`open`] on a short-lived STA thread; the caller closes the menu first and allows the foreground change.
-#[allow(dead_code)] // first caller: JL3
 pub fn spawn(spec: OpenSpec, owner_exe: Option<String>) {
     spawn_thread("dbb-jump-open", move || open(&spec, owner_exe.as_deref()));
 }
 
 /// [`reveal`] on a short-lived STA thread.
-#[allow(dead_code)] // first caller: JL3
 pub fn spawn_reveal(parsing_name: String) {
     spawn_thread("dbb-jump-reveal", move || reveal(&parsing_name));
 }

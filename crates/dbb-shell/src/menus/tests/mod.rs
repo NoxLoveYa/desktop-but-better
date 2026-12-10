@@ -1,11 +1,15 @@
 mod app_menus;
 mod dock_empty;
+mod jump_rows;
+mod special_menus;
 
+use super::jump::JumpCtx;
 use super::pick::{Ctx, Outcome};
 use super::*;
 use crate::actions::WindowRef;
 use crate::popover;
 use crate::popup::Anchor;
+use dbb_config::StackSort;
 
 fn win(hwnd: isize, title: &str, minimised: bool) -> WindowRef {
     WindowRef {
@@ -112,6 +116,18 @@ fn ids_round_trip_and_stay_apart() {
     all.extend((0..SCHEMES.len()).map(Cmd::Scheme));
     all.extend(AppCmd::ALL.map(Cmd::App));
     all.extend((0..MAX_WINDOW_ROWS).map(Cmd::Window));
+    all.extend([
+        Cmd::StackOpen,
+        Cmd::StackRemove,
+        Cmd::BinOpen,
+        Cmd::BinEmpty,
+        Cmd::RecycleBin,
+        Cmd::AddFolder,
+    ]);
+    all.extend((0..special::SORTS.len()).map(Cmd::StackSort));
+    for make in [Cmd::Jump, Cmd::JumpOpen, Cmd::JumpRemove, Cmd::JumpLocation] {
+        all.extend((0..jump::MAX_JUMP_ROWS).map(make));
+    }
     let mut seen = Vec::new();
     for c in all {
         assert_eq!(Cmd::from_id(c.id()), Some(c), "{c:?}");
@@ -121,6 +137,26 @@ fn ids_round_trip_and_stay_apart() {
     assert_eq!(Cmd::from_id(0), None);
     assert_eq!(Cmd::from_id(ID_WINDOW + MAX_WINDOW_ROWS as u32), None);
     assert_eq!(Cmd::from_id(ID_PRESET + PRESETS.len() as u32), None);
+    for base in [ID_JUMP, ID_JUMP_REMOVE, ID_JUMP_LOCATION, ID_JUMP_OPEN] {
+        assert_eq!(Cmd::from_id(base + jump::MAX_JUMP_ROWS as u32), None);
+    }
+    assert_eq!(
+        Cmd::from_id(ID_STACK_SORT + special::SORTS.len() as u32),
+        None
+    );
+}
+
+#[test]
+fn the_jump_ranges_are_0x300_0x400_0x500_and_hold_every_row() {
+    assert_eq!(Cmd::Jump(0).id(), 0x300);
+    assert_eq!(Cmd::JumpRemove(0).id(), 0x400);
+    assert_eq!(Cmd::JumpLocation(0).id(), 0x500);
+    // A range ends before the next one starts, so a row id is never read as another range's.
+    assert!(jump::MAX_JUMP_ROWS as u32 <= 0x100);
+    assert_eq!(jump::MAX_JUMP_ROWS, 3 * 20, "three sections of at most 20");
+    let last = jump::MAX_JUMP_ROWS - 1;
+    assert_eq!(Cmd::from_id(Cmd::Jump(last).id()), Some(Cmd::Jump(last)));
+    assert_eq!(Cmd::from_id(0x300 + 0x100), Some(Cmd::JumpRemove(0)));
 }
 
 #[test]
@@ -134,9 +170,12 @@ fn every_id_of_every_menu_is_a_known_command_and_unique() {
             std::slice::from_ref(&notes(vec![win(9, "x", false)])),
             &pins,
         ),
-        dock_icon_menu(&app, 3, &pins),
-        dock_icon_menu(&app, 3, &[]),
+        dock_icon_menu(&app, 3, &pins, &JumpList::default()),
+        dock_icon_menu(&app, 3, &[], &JumpList::default()),
         dock_empty_menu(&Settings::default()),
+        stack_menu("Downloads", StackSort::Added),
+        bin_menu(3),
+        bin_menu(0),
     ];
     for m in &menus {
         let mut seen = ids(m);

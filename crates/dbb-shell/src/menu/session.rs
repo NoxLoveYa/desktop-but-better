@@ -11,7 +11,7 @@ use windows::Win32::{
 use super::layout::{self, LevelLayout};
 use super::model::MenuModel;
 use super::nav::{Key, Nav, Out, Timer};
-use super::paint::{no_icons, IconSource, Painter};
+use super::paint::{shared_icons, IconSource, Painter};
 use super::style::{self, px, Hc, Palette};
 use super::WM_APP_MENU;
 use crate::glass_window::{GlassWindow, Look};
@@ -101,7 +101,7 @@ impl Menu {
             picked: None,
             hands_over: None,
             measure,
-            icons: no_icons,
+            icons: shared_icons,
             hc: style::system_hc(),
             painter: Painter::default(),
         }

@@ -20,6 +20,8 @@ mod taskband;
 
 use dbb_config::Pin;
 
+pub(crate) use jumplist::new_window_index;
+
 pub use exec::{has_association, open_target, perform};
 pub use pins::{find_pin, pin_from_app, process_env, reorder_app};
 

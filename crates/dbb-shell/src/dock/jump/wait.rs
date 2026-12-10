@@ -12,7 +12,6 @@ use std::{sync::OnceLock, time::Instant};
 pub const BUDGET_MS: u64 = 150;
 
 /// Milliseconds on a monotonic clock, from the first call.
-#[allow(dead_code)] // first caller: JL3
 pub fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
@@ -20,7 +19,6 @@ pub fn now_ms() -> u64 {
 
 /// What [`Waiter::begin`] decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub enum Begin {
     /// Wait: arm `TIMER_JUMP_BUDGET` for this many milliseconds.
     Armed(u32),
@@ -30,7 +28,6 @@ pub enum Begin {
 
 /// What [`Waiter::timer`] decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub enum Timer {
     /// Nothing is waiting (a timer that fired after the answer): ignore it.
     Idle,
@@ -48,13 +45,11 @@ struct Wait {
 
 /// Hands out tickets and holds the one menu that waits (a new right click replaces it).
 #[derive(Debug, Default)]
-#[allow(dead_code)] // first caller: JL3
 pub struct Waiter {
     last_ticket: u64,
     current: Option<Wait>,
 }
 
-#[allow(dead_code)] // first caller: JL3
 impl Waiter {
     /// A new ticket, never 0 and never used before.
     pub fn issue(&mut self) -> u64 {
@@ -107,6 +102,7 @@ impl Waiter {
     }
 
     /// A menu waits.
+    #[cfg(test)]
     pub fn is_waiting(&self) -> bool {
         self.current.is_some()
     }
