@@ -11,7 +11,7 @@ use windows::{
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         UI::{
             Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
-            WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL},
+            WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_HIDE, SW_SHOWNORMAL},
         },
     },
 };
@@ -261,27 +261,77 @@ fn launch_blocking(target: &Target, elevated: bool) -> Result<(), String> {
 }
 
 fn shell_execute(a: &Attempt, elevated: bool) -> windows::core::Result<()> {
-    let file: Vec<u16> = a.file.encode_utf16().chain(Some(0)).collect();
-    let args: Option<Vec<u16>> = a
-        .args
-        .as_ref()
-        .map(|s| s.encode_utf16().chain(Some(0)).collect());
+    shell_execute_line(&Line {
+        file: a.file.clone(),
+        args: a.args.clone(),
+        elevated,
+        ..Line::default()
+    })
+}
+
+/// One line for `ShellExecuteExW`: the Run command's file and arguments, a URL, or the hidden `taskkill` of an end.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    pub file: String,
+    pub args: Option<String>,
+    /// The working directory (`lpDirectory`); the shell's own when `None`.
+    pub dir: Option<String>,
+    /// The `runas` verb.
+    pub elevated: bool,
+    /// `SW_HIDE` instead of `SW_SHOWNORMAL`.
+    pub hidden: bool,
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn shell_execute_line(l: &Line) -> windows::core::Result<()> {
+    let file = wide(&l.file);
+    let args = l.args.as_deref().map(wide);
+    let dir = l.dir.as_deref().map(wide);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         // NOASYNC: this thread ends right after the call, so the shell must not hand the work to another thread.
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpVerb: if elevated {
+        lpVerb: if l.elevated {
             w!("runas")
         } else {
             PCWSTR::null()
         },
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
-        nShow: SW_SHOWNORMAL.0,
+        lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+        nShow: if l.hidden { SW_HIDE } else { SW_SHOWNORMAL }.0,
         ..Default::default()
     };
     // SAFETY: `info` and the strings it points at live across the call; the shell does not keep them.
     unsafe { ShellExecuteExW(&mut info) }
+}
+
+/// The Win32 error of a failed `ShellExecuteExW`: the low word of an `HRESULT_FROM_WIN32` value (`ERROR_FILE_NOT_FOUND`
+/// is 2), the whole value for any other `HRESULT`.
+pub fn win32_code(hresult: i32) -> u32 {
+    let bits = hresult as u32;
+    if bits >> 16 == 0x8007 {
+        bits & 0xFFFF
+    } else {
+        bits
+    }
+}
+
+/// Runs `line` on the calling thread (an STA, as the shell's verbs and handlers expect), the way [`launch`] does: `Ok`
+/// as soon as the shell accepted it, `Err` with the Win32 error otherwise (`1223`: the UAC prompt was declined). Call it
+/// from a thread of its own: a slow shortcut or a network share must never stall the UI.
+pub fn execute_line(line: &Line) -> Result<(), u32> {
+    // SAFETY: balanced with `CoUninitialize` below.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let result = shell_execute_line(line).map_err(|e| win32_code(e.code().0));
+    if com {
+        // SAFETY: pairs with the successful `CoInitializeEx` above.
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 mod report;

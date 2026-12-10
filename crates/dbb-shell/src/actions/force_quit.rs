@@ -152,6 +152,21 @@ fn owner_of(h: isize) -> Option<Owner> {
     Some(Owner { window, children })
 }
 
+/// The processes that stand for a window's app: the window's own, or for a packaged app's frame the processes of its
+/// child windows (the app's `CoreWindow`), never the frame host.
+pub fn owner_pids(o: &Owner) -> Vec<u32> {
+    if is_frame_host(&o.window) {
+        o.children.iter().map(|p| p.pid).collect()
+    } else {
+        vec![o.window.pid]
+    }
+}
+
+/// [`owner_pids`] of the window `h`; empty when it is gone.
+pub fn content_pids(h: isize) -> Vec<u32> {
+    owner_of(h).map_or_else(Vec::new, |o| owner_pids(&o))
+}
+
 /// `TerminateProcess` on `pid`; failures (access denied for an elevated app, a process already gone) are logged.
 fn terminate(pid: u32) {
     // SAFETY: the handle is closed before returning; `TerminateProcess` does not wait for the process.

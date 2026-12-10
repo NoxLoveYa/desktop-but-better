@@ -2,6 +2,7 @@
 //! that leaves the process (workers, launches, the power call), so no test starts, opens or shuts down anything.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -9,12 +10,18 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use dbb_config::Settings;
+use dbb_launcher::intent::{ProcRef, Target};
+use dbb_win::process::ProcInfo;
 use dbb_win::session::{PowerAction, PowerError};
 
-use super::act::{PowerDone, Runner};
+use super::act::{EndDone, PowerDone, RunDone, Runner};
+use super::commands::run::RunError;
+use super::commands::Ended;
 use super::sources::{FileIndex, Guard, Mailbox, Os};
+use super::windows::WinEnv;
 use super::{Launcher, Parts};
-use crate::apps::launch::Target as LaunchTarget;
+use crate::apps::launch::{Line, Target as LaunchTarget};
+use crate::apps::{AppId, Hwnd};
 
 /// A folder under the system's temp folder, removed when dropped.
 pub(super) struct TempDir(PathBuf);
@@ -50,15 +57,30 @@ pub(super) enum Call {
     Reveal(String),
     Copy(String),
     Power(PowerAction),
+    /// A typed line handed over to run.
+    RunLine {
+        line: String,
+        admin: bool,
+    },
+    /// A prepared line (a URL, the `taskkill`) and what the log calls it.
+    Execute(Line, &'static str),
+    Close(i64),
+    End(Vec<ProcRef>),
 }
 
-/// A runner that records its calls and answers a power call at once with `power_answer`.
+/// A runner that records its calls and answers a power call at once with `power_answer`, a run with `run_answer`
+/// and an end with `end_refused` and `end_list`.
 #[derive(Clone)]
 pub(super) struct FakeRunner {
     pub calls: Rc<RefCell<Vec<Call>>>,
     /// The `app` flag of each launch, in order.
     pub launched_as_app: Rc<RefCell<Vec<bool>>>,
     pub power_answer: Rc<RefCell<Result<(), PowerError>>>,
+    pub run_answer: Rc<RefCell<Result<(), RunError>>>,
+    pub end_refused: Rc<RefCell<Vec<ProcRef>>>,
+    pub end_list: Rc<RefCell<Vec<ProcInfo>>>,
+    /// The System32 folder the runner reports.
+    pub system_dir: Rc<RefCell<Option<String>>>,
 }
 
 impl FakeRunner {
@@ -67,6 +89,10 @@ impl FakeRunner {
             calls: Rc::default(),
             launched_as_app: Rc::default(),
             power_answer: Rc::new(RefCell::new(Ok(()))),
+            run_answer: Rc::new(RefCell::new(Ok(()))),
+            end_refused: Rc::default(),
+            end_list: Rc::default(),
+            system_dir: Rc::new(RefCell::new(Some(r"C:\Windows\System32".into()))),
         }
     }
 
@@ -96,6 +122,31 @@ impl Runner for FakeRunner {
     fn power(&self, action: PowerAction, done: PowerDone) {
         self.calls.borrow_mut().push(Call::Power(action));
         done(self.power_answer.borrow().clone());
+    }
+
+    fn run_line(&self, line: String, admin: bool, done: RunDone) {
+        self.calls.borrow_mut().push(Call::RunLine { line, admin });
+        done(self.run_answer.borrow().clone());
+    }
+
+    fn execute(&self, line: Line, what: &'static str) {
+        self.calls.borrow_mut().push(Call::Execute(line, what));
+    }
+
+    fn system_dir(&self) -> Option<String> {
+        self.system_dir.borrow().clone()
+    }
+
+    fn close_window(&self, hwnd: i64) {
+        self.calls.borrow_mut().push(Call::Close(hwnd));
+    }
+
+    fn end_processes(&self, procs: Vec<ProcRef>, done: EndDone) {
+        self.calls.borrow_mut().push(Call::End(procs));
+        done(Ended {
+            refused: self.end_refused.borrow().clone(),
+            list: self.end_list.borrow().clone(),
+        });
     }
 }
 
@@ -132,6 +183,9 @@ pub(super) struct FakeOs {
     pub today: Rc<Cell<u32>>,
     /// The Windows Update worker cannot be started.
     pub refuse_updates: Rc<Cell<bool>>,
+    /// The run words worker cannot be started.
+    pub refuse_words: Rc<Cell<bool>>,
+    pub tick: Rc<Cell<u32>>,
     pub index: FakeIndex,
     pub stops: mpsc::Sender<&'static str>,
 }
@@ -173,6 +227,19 @@ impl Os for FakeOs {
         self.log.borrow_mut().push("user".into());
     }
 
+    fn read_procs(&self, _: Arc<Mailbox>, token: u64) {
+        self.log.borrow_mut().push(format!("procs {token}"));
+    }
+
+    fn read_run_words(&self, _: Arc<Mailbox>, token: u64) -> bool {
+        self.log.borrow_mut().push(format!("words {token}"));
+        !self.refuse_words.get()
+    }
+
+    fn tick(&self) -> u32 {
+        self.tick.get()
+    }
+
     fn recent_tracking(&self) -> bool {
         self.tracking.get()
     }
@@ -199,6 +266,8 @@ pub(super) struct Harness {
     pub index: FakeIndex,
     pub tracking: Rc<Cell<bool>>,
     pub refuse_updates: Rc<Cell<bool>>,
+    pub refuse_words: Rc<Cell<bool>>,
+    pub tick: Rc<Cell<u32>>,
     pub now: Rc<Cell<Instant>>,
     pub stopped: mpsc::Receiver<&'static str>,
     pub posts: Arc<AtomicUsize>,
@@ -212,6 +281,8 @@ impl Harness {
         let log = Rc::new(RefCell::new(Vec::new()));
         let tracking = Rc::new(Cell::new(true));
         let refuse_updates = Rc::new(Cell::new(false));
+        let refuse_words = Rc::new(Cell::new(false));
+        let tick = Rc::new(Cell::new(1_000));
         let index = FakeIndex::default();
         let runner = FakeRunner::new();
         let start = Instant::now();
@@ -222,6 +293,8 @@ impl Harness {
             tracking: Rc::clone(&tracking),
             today: Rc::new(Cell::new(20_000)),
             refuse_updates: Rc::clone(&refuse_updates),
+            refuse_words: Rc::clone(&refuse_words),
+            tick: Rc::clone(&tick),
             index: index.clone(),
             stops,
         };
@@ -245,6 +318,8 @@ impl Harness {
             index,
             tracking,
             refuse_updates,
+            refuse_words,
+            tick,
             now,
             stopped,
             posts,
@@ -278,4 +353,30 @@ pub(super) fn enabled() -> Settings {
     let mut s = Settings::default();
     s.launcher.enabled = true;
     s
+}
+
+/// The answers of a [`WinEnv`] fixed by the test: names by app, the elevated windows, the processes of a window.
+#[derive(Default)]
+pub(super) struct FakeWinEnv {
+    pub names: HashMap<AppId, String>,
+    pub elevated: HashSet<Hwnd>,
+    pub pids: HashMap<Hwnd, Vec<u32>>,
+}
+
+impl WinEnv for FakeWinEnv {
+    fn app_name(&mut self, id: &AppId, _: Hwnd) -> String {
+        self.names.get(id).cloned().unwrap_or_else(|| id.key())
+    }
+
+    fn icon(&mut self, id: &AppId, _: Hwnd) -> Option<Target> {
+        Some(Target::Path(id.key()))
+    }
+
+    fn elevated(&mut self, hwnd: Hwnd) -> bool {
+        self.elevated.contains(&hwnd)
+    }
+
+    fn pids(&mut self, hwnd: Hwnd) -> Vec<u32> {
+        self.pids.get(&hwnd).cloned().unwrap_or_default()
+    }
 }

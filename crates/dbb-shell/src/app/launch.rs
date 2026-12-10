@@ -106,6 +106,8 @@ fn plan_request(request: &AppRequest, quitting: bool, enabled: bool) -> Reaction
         // Turned off meanwhile: no panel opens for a refusal.
         AppRequest::PowerRefused(_) if enabled => Reaction::Reopen,
         AppRequest::PowerRefused(_) => Reaction::Ignore,
+        // The reopen of a failed run is wired by E6 (`launcher-extras.md` §3.2.4); until then it is not shown.
+        AppRequest::RunFailed { .. } => Reaction::Ignore,
     }
 }
 
