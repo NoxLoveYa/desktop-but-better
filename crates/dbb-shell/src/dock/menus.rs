@@ -51,14 +51,12 @@ pub enum Request {
     /// The empty part of the dock.
     Empty { anchor: Anchor },
     /// The stack item `dock.stacks[index]`; `name` is its label.
-    #[allow(dead_code)] // first caller: DK2
     Stack {
         index: usize,
         name: String,
         anchor: Anchor,
     },
     /// The Recycle Bin item; `items` is the count of its last query (the menu's "Empty Recycle Bin" needs a current one).
-    #[allow(dead_code)] // first caller: DK2
     Bin { items: i64, anchor: Anchor },
 }
 

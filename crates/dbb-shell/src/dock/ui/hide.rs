@@ -377,7 +377,7 @@ impl View {
 
     /// The cursor is on the trigger or the dock, or it is not.
     pub(super) fn sync_over(&mut self, bar: &mut BarWindow) {
-        let over = self.trigger_over || self.state.inside;
+        let over = self.is_over();
         let out = self.ah.as_mut().map(|m| m.over(over));
         if let Some(out) = out {
             self.apply_out(bar, out);

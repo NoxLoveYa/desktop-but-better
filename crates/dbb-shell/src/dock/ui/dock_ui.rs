@@ -52,6 +52,7 @@ impl DockUi {
                 front: dodge::Fronts::default(),
                 monitors: Vec::new(),
                 preview: Default::default(),
+                extras: Default::default(),
             },
             views: Vec::new(),
             animations: true,
@@ -107,6 +108,7 @@ impl DockUi {
             self.shared.apps = m.apps();
         }
         self.shared.rebuild();
+        self.sync_extras();
     }
 
     /// Reserves the strip of `bar`, sizes and places its window for the items and settings of [`DockUi::prepare`], and
@@ -416,6 +418,8 @@ impl DockUi {
                 if !crate::popup::is_open() && !crate::popover::has_pending() {
                     self.menu_closed(bars);
                 }
+                // A stack's popover that closed ends its folder watch; the bin's menu that closed reads the state again.
+                self.extras_popup_closed();
                 Delta::default()
             }
             wm::APPS => self.tracker_step(bars, tracker, Tracker::process),

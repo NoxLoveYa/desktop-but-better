@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use dbb_config::{Dock, HoverEffect};
 use dbb_glass::RectF;
+use dbb_win::ole::SharedZones;
 
 use super::shared::{label_changed, slide_end, Shared, SlideCheck};
 use super::{anim_id, Clock, View, BOUNCE, PRESS, SCALE, SHIFT};
@@ -93,6 +94,9 @@ impl View {
             fullscreen: false,
             start_here: false,
             start_why: crate::dock::autohide::START_REASON,
+            input_drop: None,
+            zones: SharedZones::default(),
+            drag_over: [false; 2],
         }
     }
 
@@ -274,6 +278,7 @@ impl View {
         crate::trace::step("dock render");
         self.update_input(bar);
         crate::trace::step("dock input");
+        self.sync_drop(sh, bar);
     }
 
     // --- frame ---------------------------------------------------------------------------------------------------

@@ -122,7 +122,6 @@ impl Item {
 
     /// What a click with the left (`right` false) or right button does when this is a special item; `None` for an
     /// app item.
-    #[allow(dead_code)] // first caller: DK2
     pub fn special_action(&self, right: bool) -> Option<SpecialAction> {
         Some(match (self.special, right) {
             (Special::None, _) => return None,
@@ -367,7 +366,6 @@ fn stack_name(stack: &Stack) -> String {
 /// `slots` followed by the trailing group (`docs/dock-extras.md` 2.1): the stacks in order, then the Recycle Bin when
 /// `bin`, after a divider when anything comes before the group. An empty group adds nothing, not even the divider.
 /// A stack of a known folder has no target yet (its path is resolved when the icon is asked for); one of a path has it.
-#[allow(dead_code)] // first caller: DK2
 pub fn with_trailing(mut slots: Vec<Slot>, stacks: &[Stack], bin: bool) -> Vec<Slot> {
     if stacks.is_empty() && !bin {
         return slots;

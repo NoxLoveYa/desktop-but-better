@@ -107,6 +107,16 @@ pub fn newest(
     sort: Sort,
     cancel: &AtomicBool,
 ) -> Result<Vec<Entry>, ListError> {
+    newest_counted(dir, n, sort, cancel).map(|(entries, _)| entries)
+}
+
+/// [`newest`] and how many items the folder holds in all, under the same exclusions (what "N more" counts from).
+pub fn newest_counted(
+    dir: &Path,
+    n: usize,
+    sort: Sort,
+    cancel: &AtomicBool,
+) -> Result<(Vec<Entry>, usize), ListError> {
     let mut picker = Picker::new(n, sort);
     let mut pattern: Vec<u16> = dir
         .join("*")
@@ -148,7 +158,8 @@ pub fn newest(
     if cancel.load(AtomicOrdering::Relaxed) {
         return Err(ListError::Cancelled);
     }
-    Ok(picker.finish())
+    let total = picker.total();
+    Ok((picker.finish(), total))
 }
 
 /// Closes a `FindFirstFileExW` handle.
@@ -285,6 +296,8 @@ pub struct Picker {
     heap: BinaryHeap<Ranked>,
     n: usize,
     sort: Sort,
+    /// Entries seen that are not excluded, kept or not.
+    total: usize,
 }
 
 impl Picker {
@@ -293,11 +306,21 @@ impl Picker {
             heap: BinaryHeap::with_capacity(n.saturating_add(1).min(1024)),
             n,
             sort,
+            total: 0,
         }
     }
 
+    /// How many entries pushed so far are not excluded (the folder's count for "N more").
+    pub fn total(&self) -> usize {
+        self.total
+    }
+
     pub fn push(&mut self, entry: Entry) {
-        if self.n == 0 || is_excluded(&entry.name, entry.attrs) {
+        if is_excluded(&entry.name, entry.attrs) {
+            return;
+        }
+        self.total += 1;
+        if self.n == 0 {
             return;
         }
         self.heap.push(Ranked {

@@ -83,7 +83,6 @@ impl IconKey {
 
     /// The key of the thumbnail of the file `path` at `px`, last written at `modified` (a changed file gets a new
     /// thumbnail). The path compares case-insensitively.
-    #[allow(dead_code)] // first caller: DK2 (folder stacks)
     pub fn thumb(path: &Path, px: u32, modified: SystemTime) -> Self {
         Self {
             id: path.to_string_lossy().to_lowercase(),
@@ -340,7 +339,6 @@ impl IconCache {
     /// of the file written at `modified`; `placeholder` is the file's cloud-placeholder state
     /// (`folder_list::Entry::is_cloud_placeholder`): its thumbnail is only taken when the shell has it cached, so
     /// asking never downloads the file. `None` while it is not ready or on failure.
-    #[allow(dead_code)] // first caller: DK2 (folder stacks)
     pub fn get_thumb(
         &mut self,
         path: &Path,
