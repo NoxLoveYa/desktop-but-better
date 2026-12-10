@@ -380,6 +380,7 @@ fn inputs(tray: Option<TrayRow>) -> Inputs {
         clock: "12:00".into(),
         bell: true,
         volume: None,
+        display: false,
         network: None,
         battery: None,
         tray,

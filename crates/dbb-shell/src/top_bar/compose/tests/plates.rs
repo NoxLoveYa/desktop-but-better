@@ -75,6 +75,7 @@ fn only(item: &str) -> ItemBackground {
         "clock" => b.clock = true,
         "tray" => b.tray = true,
         "volume" => b.volume = true,
+        "display" => b.display = true,
         "network" => b.network = true,
         "battery" => b.battery = true,
         "bell" => b.bell = true,
@@ -86,6 +87,7 @@ fn only(item: &str) -> ItemBackground {
 fn every_element() -> Inputs {
     Inputs {
         tray: row(3, true),
+        display: true,
         ..all_on()
     }
 }
@@ -103,6 +105,7 @@ fn each_element_toggle_gives_a_plate_behind_that_element_only() {
         ("clock", Item::Clock),
         ("tray", Item::Tray),
         ("volume", Item::Volume),
+        ("display", Item::Display),
         ("network", Item::Network),
         ("battery", Item::Battery),
         ("bell", Item::Bell),
@@ -137,12 +140,13 @@ fn each_element_toggle_gives_a_plate_behind_that_element_only() {
         clock: true,
         tray: true,
         volume: true,
+        display: true,
         network: true,
         battery: true,
         bell: true,
         ..ItemBackground::default()
     };
-    assert_eq!(plates(&f, &all, 37, 96).len(), 8);
+    assert_eq!(plates(&f, &all, 37, 96).len(), 9);
 }
 
 #[test]

@@ -387,6 +387,14 @@ impl TopBars {
         }
     }
 
+    /// `top_bar.display` changed: the item comes or goes at the next layout (it has no state of its own to follow).
+    pub fn on_display(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        if settings.top_bar.display != self.status.display {
+            self.status.display = settings.top_bar.display;
+            self.refresh(bars, settings);
+        }
+    }
+
     /// The connection or the Wi-Fi signal changed (or the setting did): the glyph is chosen again, and the bars are drawn
     /// again only when it differs from the one shown.
     pub fn on_network(&mut self, bars: &mut [BarWindow], settings: &Settings) {

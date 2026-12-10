@@ -8,6 +8,9 @@ struct Probe {
     /// What a pick (`MouseUp`, Enter) and Escape ask for.
     close_on_pick: bool,
     external_close: bool,
+    /// The `shown` values `visibility` got, and what `expects_system_change` answers.
+    shown: Vec<bool>,
+    expects: bool,
 }
 
 const GLASS: Rect = Rect {
@@ -53,6 +56,17 @@ impl Content for Probe {
             redraw: false,
             close: self.external_close,
             timer: TimerRequest::Keep,
+        }
+    }
+    fn expects_system_change(&mut self, dpi: Option<u32>) -> bool {
+        self.expects && dpi.is_none()
+    }
+    fn visibility(&mut self, shown: bool) -> TimerRequest {
+        self.shown.push(shown);
+        if shown {
+            TimerRequest::Arm(250)
+        } else {
+            TimerRequest::Cancel
         }
     }
     fn closed(&mut self, _: CloseReason) {}
@@ -232,6 +246,21 @@ fn a_pick_closes_an_open_popover_and_leaves_a_pinned_one_open() {
 fn escape_still_closes_a_pinned_popover() {
     let mut pinned = popover(true);
     assert!(pinned.event(Event::Key(VK_ESCAPE)).close);
+}
+
+#[test]
+fn visibility_and_the_expected_system_change_reach_the_popover() {
+    let mut p = popover(true);
+    assert_eq!(p.visibility(false), TimerRequest::Cancel);
+    assert_eq!(p.visibility(true), TimerRequest::Arm(250));
+    assert_eq!(p.inner.shown, [false, true]);
+    assert!(!p.expects_system_change(None));
+    p.inner.expects = true;
+    assert!(p.expects_system_change(None));
+    assert!(
+        !p.expects_system_change(Some(144)),
+        "the argument is passed on"
+    );
 }
 
 #[test]

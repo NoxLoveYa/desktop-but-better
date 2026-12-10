@@ -140,6 +140,8 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
         }
         // What is playing changed (`dbb_win::media`'s worker, a resolved source name, or the user's pick of a player).
         msgs::WM_APP_MEDIA => with_app(tag, |a| a.on_media()),
+        // A display worker has news, or the confirmation of a display mode answered (`dbb_win::display`'s workers).
+        msgs::WM_APP_DISPLAY => with_app(tag, |a| a.on_display()),
         // The Alt+Tab hook's commands, and its thread's life (`wParam` = generation, `lParam` = which).
         crate::switcher::WM_APP_SWITCH => {
             let (w, l) = (wp.0, lp.0);
@@ -250,6 +252,10 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
             with_app(tag, |a| a.on_replace_retry_timer())
         }
         WM_TIMER if wp.0 == msgs::TIMER_MEDIA_GRACE => with_app(tag, |a| a.on_media_grace()),
+        // The 15 s of "Keep these display settings?" ran out: the old display mode comes back.
+        WM_TIMER if wp.0 == msgs::TIMER_DISPLAY_REVERT => {
+            with_app(tag, |a| a.on_display_revert_timer())
+        }
         // The launcher's deadline (the usage history's delayed write).
         WM_TIMER if wp.0 == msgs::TIMER_LAUNCHER => with_app(tag, |a| a.on_launcher_timer()),
         WM_APP_QUIT | WM_CLOSE => with_app(tag, |a| a.quit(Quit::All)),

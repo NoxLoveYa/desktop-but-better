@@ -26,6 +26,8 @@ impl App {
         let new = monitors::restrict(monitors::enumerate(), self.only_monitor.as_ref());
         let changes = monitors::diff(&self.monitors, &new);
         self.monitors = new;
+        // A display change ends the DDC workers; a mode that waits for its answer shows its question on a monitor that exists.
+        self.display_monitors_changed(display_changed || !changes.is_empty());
         // A display change is a long stall for the system: the Alt+Tab hook may have been dropped. A scale or work-area
         // change that moves no monitor (`WM_APP_MONITORS` also comes from a DPI change of one bar) leaves it alone.
         if display_changed || !changes.is_empty() {
@@ -376,6 +378,9 @@ impl App {
         }
         if keys.iter().any(|k| k == "top_bar.battery") {
             self.sync_battery();
+        }
+        if keys.iter().any(|k| k == "top_bar.display") {
+            self.sync_display();
         }
         if keys.iter().any(|k| k == "top_bar.tray") {
             self.sync_tray();

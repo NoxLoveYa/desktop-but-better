@@ -93,7 +93,7 @@ impl App {
     }
 
     /// `pinned`: opens pinned at once (`--pin-popover`).
-    fn open_popover_as(&mut self, request: crate::popover::Request, pinned: bool) {
+    pub(super) fn open_popover_as(&mut self, request: crate::popover::Request, pinned: bool) {
         let look = self.popup_look(request.anchor());
         let ctx = crate::popover::Context {
             host: &self.host,
@@ -168,8 +168,10 @@ impl App {
             DevPopover::Volume => (strip.right - 232, strip.right - 200),
             DevPopover::Battery => (strip.right - 264, strip.right - 232),
             DevPopover::Tray => (strip.right - 296, strip.right - 264),
+            // The display item is left of the speaker; the tray row and the media item are left of it.
+            DevPopover::Display => (strip.right - 328, strip.right - 296),
             // The media item is the innermost of the right group, left of the tray row.
-            DevPopover::Media => (strip.right - 420, strip.right - 304),
+            DevPopover::Media => (strip.right - 452, strip.right - 336),
         };
         let item = Rect {
             left,
@@ -189,6 +191,7 @@ impl App {
                 DevPopover::Network => crate::popover::Request::Network { anchor: centred },
                 DevPopover::Battery => crate::popover::Request::Battery { anchor: centred },
                 DevPopover::Tray => crate::popover::Request::Tray { anchor: centred },
+                DevPopover::Display => crate::popover::Request::Display { anchor: centred },
                 DevPopover::Media => crate::popover::Request::Media { anchor: centred },
             },
             pinned,

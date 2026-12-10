@@ -194,6 +194,11 @@ impl<H: Tagged> Hosts<H> {
         self.pinned.iter().any(|h| h.tag() == Some(tag))
     }
 
+    /// The active popup is the one of widget `tag`.
+    pub fn active_is(&self, tag: &str) -> bool {
+        self.active.as_ref().is_some_and(|h| h.tag() == Some(tag))
+    }
+
     /// Takes the pinned popup of widget `tag` out of the list (to be closed).
     pub fn take_pinned(&mut self, tag: &str) -> Option<H> {
         let i = self.pinned.iter().position(|h| h.tag() == Some(tag))?;
