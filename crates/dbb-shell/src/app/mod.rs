@@ -312,18 +312,19 @@ fn setting_is(lp: LPARAM, name: &str) -> bool {
     if p.is_null() {
         return false;
     }
-    let want: Vec<u16> = name.encode_utf16().collect();
-    let mut units: Vec<u16> = Vec::with_capacity(want.len() + 1);
-    for i in 0..=want.len() {
-        // SAFETY: for `WM_SETTINGCHANGE` a non-null `lParam` is a NUL-terminated string; reading stops at the NUL, so a
-        // shorter string is never read past its end, and a longer one is read only one unit past `name`.
-        let c = unsafe { p.add(i).read() };
-        if c == 0 {
-            break;
+    // Compared in place, no copy. `name` has no NUL, so the first unit that differs ends the walk at the latest at the
+    // string's own NUL: a shorter string is never read past its end, a longer one one unit past `name`.
+    let mut i = 0;
+    for want in name.encode_utf16() {
+        // SAFETY: for `WM_SETTINGCHANGE` a non-null `lParam` is a NUL-terminated string; every unit read so far matched a
+        // non-NUL unit of `name`, so unit `i` is within the string.
+        if unsafe { p.add(i).read() } != want {
+            return false;
         }
-        units.push(c);
+        i += 1;
     }
-    units == want
+    // SAFETY: as above; all of `name` matched, so the next unit is at most the string's NUL.
+    unsafe { p.add(i).read() == 0 }
 }
 
 /// The clock needs its text and timer made again (posted: the sender may be explorer in the middle of our call).

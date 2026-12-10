@@ -164,3 +164,12 @@ fn stopping_makes_the_next_worker_get_its_rate_again() {
     assert!(!dbb_win::stats::running());
     assert_eq!(*lock(&SENT), None);
 }
+
+#[test]
+fn a_regional_change_wakes_the_app_only_while_the_service_runs() {
+    let mut posts = 0;
+    wake_for_locale(false, || posts += 1);
+    assert_eq!(posts, 0, "the item is off: nothing to redraw");
+    wake_for_locale(true, || posts += 1);
+    assert_eq!(posts, 1);
+}

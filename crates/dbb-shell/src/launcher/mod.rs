@@ -11,6 +11,7 @@
 mod act;
 mod catalog;
 pub(crate) mod commands;
+mod deadline;
 mod history;
 mod panel;
 mod path;
@@ -467,20 +468,6 @@ impl Launcher {
     /// The PC resumed from sleep: the pending-updates cache is dropped.
     pub(crate) fn on_resume(&mut self) {
         self.updates.resume();
-    }
-
-    /// When the app's deadline timer must call [`Launcher::on_deadline`] (the history write); `None` when nothing waits.
-    pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.history.deadline()
-    }
-
-    pub(crate) fn on_deadline(&mut self, now: Instant) {
-        self.history.write_if_due(now);
-    }
-
-    /// Writes the history pick that still waits for its deadline (the session ends: one atomic file write).
-    pub(crate) fn flush_history(&mut self) {
-        self.history.flush();
     }
 
     /// Opens the panel on the monitor `at` (the cursor's when `None`; nothing happens when it is open). `seq`: the open

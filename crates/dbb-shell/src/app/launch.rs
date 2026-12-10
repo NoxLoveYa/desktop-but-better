@@ -262,11 +262,12 @@ impl App {
     }
 
     /// A window came, went or was renamed, or a name was resolved, while the panel may be open: it is handed the new
-    /// list. Nothing happens for a closed panel (its next open takes the list).
+    /// list, at most one `launcher::FEED_GAP` later and once for a burst of changes (the feed reads every title).
+    /// Nothing happens for a closed panel (its next open takes the list).
     pub(super) fn refresh_launcher_data(&mut self) {
         if self.launcher.is_open() && self.launcher.feeds() {
-            self.feed_launcher();
-            self.hand_panel_data();
+            self.launcher.feed_later(Instant::now());
+            self.arm_launcher_timer();
         }
     }
 
@@ -377,10 +378,16 @@ impl App {
         self.launcher.flush_history();
     }
 
-    /// `TIMER_LAUNCHER`: the deadline is due.
+    /// `TIMER_LAUNCHER`: the deadline is due: the history write, and the feed of the open panel that a model change asked
+    /// for.
     pub(super) fn on_launcher_timer(&mut self) {
         msgs::kill_timer(TIMER_LAUNCHER);
-        self.launcher.on_deadline(Instant::now());
+        let now = Instant::now();
+        self.launcher.on_deadline(now);
+        if self.launcher.take_feed_due(now) && self.launcher.is_open() && self.launcher.feeds() {
+            self.feed_launcher();
+            self.hand_panel_data();
+        }
         self.arm_launcher_timer();
     }
 
