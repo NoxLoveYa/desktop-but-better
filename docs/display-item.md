@@ -577,7 +577,7 @@ dropped)**; D5 no "all" slider; **D6 no wheel on the glyph**; D7 Windows' Win+P 
 | D1 | `top_bar.display` default for existing and new installs | **On** in both (like volume, network, battery); alternative: off in code, on in release (the tray pattern) so upgrades do not show it |
 | D2 | Glyph | **Brightness sun, no state**; alternative: an HDR badge (one colour-info subscription per monitor for the item's life) |
 | D3 | Confirm every mode change, or only the single-screen modes | **Every change**, 15 s |
-| D4 | Refresh rate | **In, phase 2** (WP8) |
+| D4 | Refresh rate | **No** (owner, 2026-12-10: WP8 dropped) |
 | D5 | "All" slider | **No** |
 | D6 | Wheel on the glyph | **No** (owner, 2026-12-10): the glyph only opens the popover; the wheel works over a slider in the popover |
 | D7 | Row names | **Windows' Win+P names** (users know them) |
