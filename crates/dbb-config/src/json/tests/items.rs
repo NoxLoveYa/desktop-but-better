@@ -27,6 +27,39 @@ fn the_battery_item_is_on_by_default_and_a_file_can_turn_it_off() {
 }
 
 #[test]
+fn the_display_item_is_on_by_default_and_a_file_can_turn_it_off() {
+    // A settings file from before the display item has no key for it: the item is on (docs/display-item.md D1).
+    let old = parse(r#"{"top_bar": {"volume": false}}"#).unwrap();
+    assert!(old.settings.top_bar.display && old.warnings.is_empty());
+    assert!(parse("{}").unwrap().settings.top_bar.display);
+    let off = parse(r#"{"top_bar": {"display": false}}"#).unwrap();
+    assert!(!off.settings.top_bar.display && off.warnings.is_empty());
+    assert_eq!(
+        parse(&to_json(&off.settings)).unwrap().settings,
+        off.settings,
+        "round trip"
+    );
+    assert!(to_json(&off.settings).contains("\"display\": false"));
+    assert_eq!(
+        changed_keys(&Settings::default(), &off.settings),
+        ["top_bar.display"]
+    );
+    let bad = parse(r#"{"top_bar": {"display": "yes"}}"#).unwrap();
+    assert!(
+        bad.settings.top_bar.display && !bad.warnings.is_empty(),
+        "a wrong kind keeps the default and warns"
+    );
+    // The plate is off by default and has its own key.
+    assert!(!Settings::default().top_bar.item_background.display);
+    let plate = parse(r#"{"top_bar": {"item_background": {"display": true}}}"#).unwrap();
+    assert!(plate.settings.top_bar.item_background.display && plate.warnings.is_empty());
+    assert_eq!(
+        changed_keys(&Settings::default(), &plate.settings),
+        ["top_bar.item_background.display"]
+    );
+}
+
+#[test]
 fn the_tray_host_is_off_by_default_and_a_file_can_turn_it_on() {
     assert!(!Settings::default().top_bar.tray);
     // A file from before the tray host has no key for it: off.
@@ -201,6 +234,7 @@ fn the_element_backgrounds_are_off_by_default_and_each_one_has_its_own_key() {
             && !b.windows
             && !b.app
             && !b.tray
+            && !b.display
             && !b.volume
             && !b.network
             && !b.battery

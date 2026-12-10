@@ -90,7 +90,7 @@ fn the_top_bar_background_places_its_glass_and_both_keys_restyle() {
 #[test]
 fn each_element_background_is_a_live_layout_change_and_no_look_change() {
     for k in [
-        "windows", "app", "clock", "tray", "volume", "network", "battery", "bell",
+        "windows", "app", "clock", "tray", "display", "volume", "network", "battery", "bell",
     ] {
         let key = format!("top_bar.item_background.{k}");
         assert_eq!(
@@ -280,6 +280,9 @@ fn motion_accent_and_bounce_keys_run_their_hooks() {
     for k in [
         "launcher.enabled",
         "launcher.win_key",
+        "launcher.windows",
+        "launcher.commands",
+        "launcher.web_engine",
         "launcher.pinned",
         "dock.pinned",
     ] {

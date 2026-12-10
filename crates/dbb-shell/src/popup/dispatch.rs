@@ -180,6 +180,15 @@ fn step(
     foreground: &dyn Fn() -> isize,
 ) -> Vec<(Host, CloseReason)> {
     let mut closed = Vec::new();
+    // Decided here, on the list as it is when the message is taken: a popover the user opened since stays open.
+    if let Raw::DismissWidget(id) = msg.raw {
+        closed.extend(
+            hosts
+                .take_active_of(id)
+                .map(|host| (host, CloseReason::Dismissed)),
+        );
+        return closed;
+    }
     let for_it = |host: &Host| msg.win == 0 || host.owns(msg.win);
     // A press that makes a pinned popup take the foreground: the window to go back to is the user's, resolved through the
     // list before anything is activated (the foreground may be another pinned popup that is about to let it go).

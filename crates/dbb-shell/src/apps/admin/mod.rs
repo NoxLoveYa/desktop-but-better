@@ -55,6 +55,12 @@ fn elevated_pid(h: Hwnd) -> Option<u32> {
     elevation::is_elevated(pid).then_some(pid)
 }
 
+/// Whether the window `h` itself belongs to a process above our integrity level (the foreground window is not asked,
+/// unlike [`party_of`]). The launcher's window rows say "Administrator" for these.
+pub fn is_elevated_window(h: Hwnd) -> bool {
+    elevated_pid(h).is_some()
+}
+
 /// The one `info` line of a window that stays on the normal path although it is elevated.
 fn note_refused(what: &str, h: Hwnd, who: &str, pid: u32) {
     log::info!(

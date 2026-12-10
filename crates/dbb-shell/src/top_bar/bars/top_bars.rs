@@ -202,6 +202,12 @@ impl TopBars {
         self.names.take_ready()
     }
 
+    /// The app names the bars resolved: the launcher names its windows from them (one cache, one worker: a second
+    /// cache would take answers the bars wait for).
+    pub fn names_mut(&mut self) -> &mut crate::apps::names::Names {
+        &mut self.names
+    }
+
     /// The tab title worker read a title ([`crate::apps::tab_title::WM_APP_TAB_TITLE`]): `true` when the fronts are to be
     /// synced again so the bars show it.
     pub fn take_tab_titles(&mut self) -> bool {
@@ -377,6 +383,14 @@ impl TopBars {
             .then(|| volume::glyph_for(state.percent(), state.muted));
         if view != self.status.volume {
             self.status.volume = view;
+            self.refresh(bars, settings);
+        }
+    }
+
+    /// `top_bar.display` changed: the item comes or goes at the next layout (it has no state of its own to follow).
+    pub fn on_display(&mut self, bars: &mut [BarWindow], settings: &Settings) {
+        if settings.top_bar.display != self.status.display {
+            self.status.display = settings.top_bar.display;
             self.refresh(bars, settings);
         }
     }

@@ -159,11 +159,13 @@ pub enum Glyph {
     File,
     /// Three sliders (a Control Panel item).
     ControlPanel,
+    /// A disc with its left half filled and its right half outlined, ringed by eight short rays (the display item).
+    Brightness,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 70] = [
+    pub const ALL: [Glyph; 71] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -234,6 +236,7 @@ impl Glyph {
         Self::Calculator,
         Self::File,
         Self::ControlPanel,
+        Self::Brightness,
     ];
 }
 

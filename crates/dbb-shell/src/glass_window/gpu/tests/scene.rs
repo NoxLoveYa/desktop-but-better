@@ -147,6 +147,7 @@ fn top_bar_pieces(strip: bool) -> Vec<(RectF, f32, bool)> {
         clock: "Fri 4 Dec 21:42".into(),
         bell: true,
         volume: Some(Glyph::Speaker2),
+        display: false,
         network: Some(Glyph::Wifi3),
         battery: Some(crate::battery::Item {
             glyph: Glyph::Battery4,

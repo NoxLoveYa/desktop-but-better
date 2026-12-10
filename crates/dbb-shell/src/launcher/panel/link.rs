@@ -9,8 +9,9 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use dbb_launcher::catalog::{Catalog, Doc, Facts, Tile};
+use dbb_launcher::catalog::{Catalog, Doc, Facts, ProcItem, Tile, WinItem};
 use dbb_launcher::intent::{Intent, Power};
+use dbb_launcher::run::RunWords;
 
 use super::ports::PasteSlot;
 use crate::launcher::{AppRequest, Launcher, WM_APP_LAUNCHER_DATA};
@@ -35,6 +36,21 @@ pub(super) struct Data {
     pub files: Option<(u64, Vec<Doc>)>,
     pub facts: Facts,
     pub user: String,
+    /// The open windows (`launcher.windows`); empty while off.
+    pub windows: Vec<WinItem>,
+    /// The running programs of the kill mode, once listed.
+    pub procs: Option<Vec<ProcItem>>,
+    /// The program names of the run mode's completions, once read.
+    pub run_words: Option<Arc<RunWords>>,
+}
+
+/// Two optional shared values are the same value (both none, or the same `Arc`).
+pub(super) fn same_arc<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 impl Data {
@@ -46,10 +62,13 @@ impl Data {
             files: l.files(),
             facts: l.facts(),
             user: l.user(),
+            windows: l.fed.windows.clone(),
+            procs: l.fed.procs.clone(),
+            run_words: l.run_words(),
         }
     }
 
-    /// Nothing the panel shows differs (the catalog by identity: it is rebuilt, never edited).
+    /// Nothing the panel shows differs (the catalog and the run words by identity: they are rebuilt, never edited).
     pub(super) fn same(&self, other: &Data) -> bool {
         Arc::ptr_eq(&self.catalog, &other.catalog)
             && self.pins == other.pins
@@ -57,6 +76,9 @@ impl Data {
             && self.files == other.files
             && self.facts == other.facts
             && self.user == other.user
+            && self.windows == other.windows
+            && self.procs == other.procs
+            && same_arc(&self.run_words, &other.run_words)
     }
 }
 
@@ -109,6 +131,8 @@ struct Link {
     paste: PasteSlot,
     /// Where the cursor is when the app saw it on another monitor than the panel's: the panel follows it.
     follow: Option<(i32, i32)>,
+    /// What went wrong with the kill mode since the panel last took them: the row key and the note's text.
+    failures: Vec<(String, String)>,
 }
 
 thread_local! {
@@ -129,8 +153,23 @@ pub(super) fn set_open(open: bool) {
             l.given = None;
             l.paste = PasteSlot::default();
             l.follow = None;
+            l.failures.clear();
         }
     });
+}
+
+/// The kill mode failed (`Session::end_failed`'s row key and text): left for the open panel.
+pub(super) fn push_failures(failures: Vec<(String, String)>) {
+    with(|l| l.failures.extend(failures));
+}
+
+pub(super) fn take_failures() -> Vec<(String, String)> {
+    with(|l| std::mem::take(&mut l.failures))
+}
+
+/// Failures wait for the panel.
+pub(super) fn failures_ready() -> bool {
+    with(|l| !l.failures.is_empty())
 }
 
 /// The cursor is at `at` (the app found it on another monitor than the panel's, or does not know): the panel follows it

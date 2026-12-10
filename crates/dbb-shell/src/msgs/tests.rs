@@ -131,6 +131,7 @@ fn the_app_messages_are_distinct() {
         WM_APP_MEDIA,
         WM_APP_LAUNCHER_START,
         WM_APP_STICKY_KEYS,
+        WM_APP_DISPLAY,
     ];
     for (i, a) in all.iter().enumerate() {
         assert!(all[i + 1..].iter().all(|b| a != b));
@@ -174,7 +175,8 @@ fn every_timer_id_of_the_app_window_is_its_own() {
 
 #[test]
 fn the_dock_extras_ids_are_the_reserved_block_and_the_timers_of_the_spec() {
-    // docs/dock-extras.md 2.4: `WM_APP + 0x84..=0x8F` is reserved; the timers are 15, 16 and 17.
+    // docs/dock-extras.md 2.4: `WM_APP + 0x84..=0x8F` is reserved; the timers are 18, 16 and 17 (15 is the display's
+    // revert timer).
     let block = (WM_APP + 0x84)..=(WM_APP + 0x8F);
     assert_eq!(dock_extras::APP_MESSAGES.len(), 7);
     for &(name, id) in dock_extras::APP_MESSAGES {
@@ -191,7 +193,7 @@ fn the_dock_extras_ids_are_the_reserved_block_and_the_timers_of_the_spec() {
             .iter()
             .map(|t| t.1)
             .collect::<Vec<_>>(),
-        [15, 16, 17]
+        [18, 16, 17]
     );
     // No id of the other blocks falls inside it.
     assert!(APP_MESSAGES.iter().all(|(_, id)| !block.contains(id)));

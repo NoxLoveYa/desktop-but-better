@@ -7,7 +7,7 @@ use crate::view::{Focus, FooterItem, Menu, MenuItem, Row};
 use super::input::{VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_UP};
 use super::{Outcome, Session};
 
-fn item(label: &str, intent: Intent, enabled: bool) -> MenuItem {
+pub(super) fn item(label: &str, intent: Intent, enabled: bool) -> MenuItem {
     MenuItem {
         label: label.to_owned(),
         intent,
@@ -15,11 +15,17 @@ fn item(label: &str, intent: Intent, enabled: bool) -> MenuItem {
     }
 }
 
-/// Whether a menu pick leaves the panel open: pins are written and come back as `set_pins`.
+/// Whether a menu pick leaves the panel open: pins are written and come back as `set_pins`; a closed window, an
+/// ended program and a forgotten run line show in the list at once.
 fn keeps_panel(intent: &Intent) -> bool {
     matches!(
         intent,
-        Intent::SetPin { .. } | Intent::MovePin { .. } | Intent::Picked { .. }
+        Intent::SetPin { .. }
+            | Intent::MovePin { .. }
+            | Intent::Picked { .. }
+            | Intent::CloseWindow { .. }
+            | Intent::EndProcesses { .. }
+            | Intent::ForgetRun { .. }
     )
 }
 
@@ -135,6 +141,11 @@ impl Session {
         o.close = !keeps_panel(&item.intent);
         match item.intent {
             Intent::Open { key, launch } => o.intents = self.open_intents(&key, launch),
+            Intent::ForgetRun { line } => {
+                self.usage.forget_run(&line);
+                self.rebuild(false);
+                o.intents.push(Intent::ForgetRun { line });
+            }
             other => o.intents.push(other),
         }
     }
@@ -188,6 +199,7 @@ impl Session {
             Kind::Calc => self.answer.iter().map(|a| copy_item(&a.text)).collect(),
             // A power row acts through Enter (the "anyway" twin must never run plain): no menu.
             Kind::Action => Vec::new(),
+            Kind::Window | Kind::Command | Kind::Process | Kind::Web => self.command_items(row),
         }
     }
 

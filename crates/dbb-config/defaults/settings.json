@@ -77,7 +77,10 @@
     "win_key": true,
     "file_search": true,
     "recent_files": true,
-    "history": true
+    "history": true,
+    "windows": true,
+    "commands": true,
+    "web_engine": "duckduckgo"
   },
   "hot_corners": {
     "top_left": "none",

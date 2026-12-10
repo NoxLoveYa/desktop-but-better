@@ -125,6 +125,7 @@ fn a_request_hands_out_its_anchor() {
     assert_eq!(Request::Volume { anchor: a }.anchor(), a);
     assert_eq!(Request::Network { anchor: a }.anchor(), a);
     assert_eq!(Request::Battery { anchor: a }.anchor(), a);
+    assert_eq!(Request::Display { anchor: a }.anchor(), a);
     assert_eq!(Request::Tray { anchor: a }.anchor(), a);
     assert_eq!(Request::Media { anchor: a }.anchor(), a);
 }
@@ -138,12 +139,13 @@ fn each_widget_has_its_own_pin_id_and_the_dev_flag_names_them() {
         Request::Volume { anchor: a }.id(),
         Request::Network { anchor: a }.id(),
         Request::Battery { anchor: a }.id(),
+        Request::Display { anchor: a }.id(),
         Request::Tray { anchor: a }.id(),
         Request::Media { anchor: a }.id(),
     ];
     assert_eq!(
         ids,
-        ["calendar", "about", "volume", "network", "battery", "tray", "media"]
+        ["calendar", "about", "volume", "network", "battery", "display", "tray", "media"]
     );
     for id in ids {
         assert!(
@@ -151,6 +153,11 @@ fn each_widget_has_its_own_pin_id_and_the_dev_flag_names_them() {
             "--pin-popover {id}"
         );
     }
+    // The confirmation is opened by the app, never by the dev flag.
+    assert_eq!(
+        Request::DisplayConfirm { anchor: a }.id(),
+        crate::display::CONFIRM_ID
+    );
 }
 
 #[test]

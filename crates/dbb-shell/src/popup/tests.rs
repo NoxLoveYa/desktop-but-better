@@ -158,6 +158,28 @@ fn a_message_that_arrives_while_the_host_list_is_borrowed_waits_and_is_not_dropp
 }
 
 #[test]
+fn a_dismissal_by_widget_while_the_host_list_is_borrowed_waits_for_the_borrow_to_end() {
+    assert!(QUEUE.with(|q| q.borrow().is_empty()));
+    HOSTS.with(|h| {
+        let _borrowed = h.borrow_mut();
+        // A handler is on the stack: `is_open` says "yes, being handled", so the message is queued, not dropped.
+        dismiss_widget("display-confirm");
+        assert_eq!(
+            QUEUE.with(|q| q.borrow().len()),
+            1,
+            "the close was lost instead of queued"
+        );
+    });
+    assert!(!PUMPING.get());
+    // The borrow is over: the next pump takes it (no popup of that widget is open here, so nothing closes).
+    pump();
+    assert!(QUEUE.with(|q| q.borrow().is_empty()));
+    // With nothing open, nothing is queued.
+    dismiss_widget("display-confirm");
+    assert!(QUEUE.with(|q| q.borrow().is_empty()));
+}
+
+#[test]
 fn a_capture_another_window_took_is_not_released_by_a_popup_that_lost_it() {
     use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
     let (a, b) = (timer_window(), timer_window());

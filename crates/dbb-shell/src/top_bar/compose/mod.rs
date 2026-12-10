@@ -4,12 +4,13 @@
 //! and a rounded translucent plate behind the item the pointer is on.
 //!
 //! ```text
-//! [Windows] Finder  Documents - Projects…        Fri 4 Dec 21:42        [speaker] [network] [battery 83%] [bell]
-//!   logo    name    title (70 %, ellipsis)      clock, centred on the bar   volume    network    battery    notification icon
+//! [Windows] Finder  Documents - Projects…     Fri 4 Dec 21:42     [display] [speaker] [network] [battery 83%] [bell]
+//!   logo    name    title (70 %, ellipsis)   clock, centred on the bar   display   volume    network    battery    notification icon
 //! ```
 //!
-//! The clock is centred on the bar. The status items (M3: the tray row, volume, network and battery) sit in the
-//! right group with the bell at the far edge, in the order of `visual-design.md` 4 (tray row, volume, network, battery).
+//! The clock is centred on the bar. The status items (M3: the tray row, display, volume, network and battery) sit in the
+//! right group with the bell at the far edge, in the order of `visual-design.md` 4 (tray row, display, volume, network,
+//! battery).
 //! The tray row is a chevron and, when expanded, the tray icons after it (the ones that fit, then a "more" item; see
 //! [`super::tray_row`]). On a narrow bar the left text is cut first; then the right group gives up items, from the one
 //! nearest the clock, so it never reaches the clock; a clock that would touch the logo is left out.
@@ -66,6 +67,8 @@ pub const MIN_TEXT_PX: i32 = 12;
 const BELL_PX: i32 = 16;
 /// The speaker's box (the drawing inside it spans about 80 % of the side).
 const VOLUME_PX: i32 = 18;
+/// The display item's box: the speaker's.
+const DISPLAY_PX: i32 = VOLUME_PX;
 /// The network glyph's box.
 const NETWORK_PX: i32 = 18;
 /// The battery glyph's box (the outline is wider than tall: its drawing spans 84 % of the side).
@@ -95,6 +98,8 @@ pub enum Item {
     Bell,
     /// The speaker: the wheel changes the volume, a click opens the volume popover.
     Volume,
+    /// The brightness sun, left of the speaker: a click opens the display popover (no wheel).
+    Display,
     /// The Wi-Fi fan, Ethernet or the crossed fan: a click opens the network popover.
     Network,
     /// The battery and its percentage: a click opens the battery popover.
@@ -141,6 +146,8 @@ pub struct Inputs {
     /// The speaker the volume item shows (`crate::volume::glyph_for`); `None`: no volume item (the setting is off, or
     /// there is no output device).
     pub volume: Option<Glyph>,
+    /// The display item is on (`top_bar.display`): its glyph never changes.
+    pub display: bool,
     /// The glyph the network item shows (`crate::network::glyph_for`); `None`: no network item (the setting is off, or
     /// the system's network service does not answer).
     pub network: Option<Glyph>,
@@ -181,6 +188,8 @@ pub struct Frame {
     pub bell: Option<Rect>,
     /// The speaker's box (a square), window pixels, and the glyph it shows.
     pub volume: Option<(Rect, Glyph)>,
+    /// The display item's glyph box (a square), window pixels; its glyph is `Glyph::Brightness`.
+    pub display: Option<Rect>,
     /// The network glyph's box (a square), window pixels, and the glyph it shows.
     pub network: Option<(Rect, Glyph)>,
     /// The battery glyph's box (a square), window pixels, and the glyph it shows.
@@ -412,6 +421,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         battery_text,
         network,
         volume,
+        display,
     } = status::items(i, measure, &g, st.text, &mut cur, &mut areas);
     let (
         TrayItems {
@@ -429,6 +439,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let right_group = bell.is_some()
         || tray.is_some()
         || volume.is_some()
+        || display.is_some()
         || network.is_some()
         || battery.is_some()
         || media.is_some();
@@ -446,6 +457,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         clock: clock_label,
         bell,
         volume,
+        display,
         network,
         battery,
         battery_text,

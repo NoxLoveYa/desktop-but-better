@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     AccentColor, CornerAction, DockMonitor, DockSpace, GlassMode, HotCorners, HoverEffect,
     IndicatorStyle, ItemBackground, KnownFolder, LabelStyle, LabelWeight, Monitors,
-    MultiWindowClick, Scheme, Stack,
+    MultiWindowClick, Scheme, Stack, WebEngine,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -151,11 +151,26 @@ fn the_media_volume_slider_is_on_in_the_code_and_the_release_defaults() {
 }
 
 #[test]
+fn the_display_item_is_on_in_the_code_and_the_release_defaults_without_a_release_entry() {
+    // docs/display-item.md 12 (owner decision D1): on for every install, so the release file needs no key for it.
+    assert!(Settings::default().top_bar.display);
+    assert!(release_defaults().top_bar.display);
+    assert!(!release_defaults().top_bar.item_background.display);
+    assert!(!RELEASE_DEFAULTS_JSON.contains("\"display\""));
+}
+
+#[test]
 fn the_launcher_is_off_in_the_code_defaults_and_on_in_the_release_defaults() {
     let (code, release) = (Settings::default(), release_defaults());
     assert!(!code.launcher.enabled && release.launcher.enabled);
     assert!(release.launcher.win_key && release.launcher.file_search);
     assert!(release.launcher.recent_files && release.launcher.history);
+    // The extras (`docs/launcher-extras.md` 6): on in both, DuckDuckGo in both.
+    for l in [&code.launcher, &release.launcher] {
+        assert!(l.windows && l.commands);
+        assert_eq!(l.web_engine, WebEngine::DuckDuckGo);
+    }
+    assert!(RELEASE_DEFAULTS_JSON.contains("\"web_engine\": \"duckduckgo\""));
     // A file written before the launcher has no section and keeps Windows' Start.
     assert!(!parse("{}").unwrap().settings.launcher.enabled);
     assert!(

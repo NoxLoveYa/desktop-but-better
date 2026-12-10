@@ -11,7 +11,7 @@
 
 pub(crate) mod desktop;
 mod exec;
-mod force_quit;
+pub(crate) mod force_quit;
 mod jumplist;
 pub(crate) mod lnk;
 mod pin_sync;

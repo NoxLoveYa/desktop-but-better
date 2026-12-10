@@ -10,13 +10,15 @@ use windows::Win32::UI::{
         GetDoubleClickTime, GetKeyState, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON,
     },
     WindowsAndMessaging::{
-        GetCaretBlinkTime, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+        GetCaretBlinkTime, GetMessageExtraInfo, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     },
 };
 
+use dbb_launcher::winkey::REPLAY_TAG;
 use dbb_win::backdrop::Rect;
 
+use crate::apps::focus::{self, Entitlement, Way};
 use crate::launcher::WM_APP_LAUNCHER_DATA;
 
 /// The caret blink time Windows reports for "never blink" (`INFINITE`).
@@ -93,6 +95,11 @@ pub(super) struct Ports {
     pub flush_typeahead: fn(u32, bool),
     /// `apps::launch::allow_foreground`: what a pick starts may take the foreground the panel is about to give up.
     pub allow_foreground: fn(),
+    /// The key being handled is one the type-ahead replayed (`GetMessageExtraInfo` is `REPLAY_TAG`, §3.7 rule 4).
+    pub replayed: fn() -> bool,
+    /// Brings a window to the front before the panel closes (`focus::bring_to_front_as`, the panel holding the
+    /// foreground). `false` when the ladder failed: the panel then gives the foreground to nobody.
+    pub switch_to: fn(i64) -> bool,
     /// `nls::decompose` of one character.
     pub decompose: fn(char) -> String,
     /// The width in pixels of a piece of query text at the given pixel size (GDI).
@@ -135,6 +142,8 @@ impl Ports {
             panel_open: crate::switcher::hook::set_launcher_panel_open,
             flush_typeahead: crate::switcher::hook::flush_typeahead,
             allow_foreground: crate::apps::launch::allow_foreground,
+            replayed,
+            switch_to,
             decompose: |c| dbb_win::nls::decompose(&c.to_string()),
             text_width: |s, px| super::texts::width(s, dbb_win::text::TextStyle::regular(px)),
             client_animations,
@@ -144,6 +153,20 @@ impl Ports {
             monitor_at: crate::popup::screen::monitor_at,
         }
     }
+}
+
+/// The key message being handled was made by the type-ahead's replay: its `dwExtraInfo` is [`REPLAY_TAG`]. Only
+/// meaningful while the window procedure handles the `WM_KEYDOWN`, which is where the panel's key events come from.
+fn replayed() -> bool {
+    // SAFETY: a plain call that reads the calling thread's message state.
+    let extra = unsafe { GetMessageExtraInfo() };
+    extra.0 as usize == REPLAY_TAG
+}
+
+/// The window comes to the front by the shared ladder, the panel's foreground entitling the plain call (§2.4).
+fn switch_to(hwnd: i64) -> bool {
+    let done = focus::bring_to_front_as(hwnd as isize, Entitlement::Foreground, "launcher");
+    done.way != Way::Failed
 }
 
 /// A button is down (`GetKeyState`, as of the message being handled) and the window under the cursor is ours.

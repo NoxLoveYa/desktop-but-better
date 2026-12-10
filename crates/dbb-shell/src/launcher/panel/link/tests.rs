@@ -132,3 +132,54 @@ fn a_new_open_never_sees_the_paste_of_an_open_before() {
     );
     assert_eq!(take_paste(), None);
 }
+
+#[test]
+fn the_windows_the_programs_and_the_run_words_are_part_of_what_the_panel_shows() {
+    let d = data(Vec::new(), facts());
+    baseline(d.clone());
+    let mut with_windows = d.clone();
+    with_windows.windows = vec![dbb_launcher::catalog::WinItem {
+        hwnd: 1,
+        title: "Todo".into(),
+        app: "Notes".into(),
+        app_key: None,
+        icon: None,
+        place: String::new(),
+        minimized: false,
+        elevated: false,
+    }];
+    assert!(publish(with_windows.clone()), "a window came");
+    assert!(!publish(with_windows.clone()), "already given");
+    let mut with_procs = with_windows.clone();
+    with_procs.procs = Some(Vec::new());
+    assert!(publish(with_procs.clone()), "the listing came, empty");
+    let mut with_words = with_procs.clone();
+    with_words.run_words = Some(Arc::default());
+    assert!(publish(with_words.clone()), "the names came");
+    // The names by identity: an equal list in another `Arc` is a new read.
+    let mut again = with_words.clone();
+    again.run_words = Some(Arc::default());
+    assert!(publish(again), "read again");
+}
+
+#[test]
+fn the_failures_of_the_kill_mode_wait_for_the_panel_and_go_with_the_open() {
+    set_open(true);
+    push_failures(vec![("proc:x".into(), "Windows refused to end X.".into())]);
+    push_failures(vec![(String::new(), "Could not read.".into())]);
+    assert!(failures_ready());
+    assert_eq!(
+        take_failures(),
+        vec![
+            ("proc:x".to_owned(), "Windows refused to end X.".to_owned()),
+            (String::new(), "Could not read.".to_owned()),
+        ]
+    );
+    assert!(!failures_ready(), "taken once");
+    push_failures(vec![("k".into(), "t".into())]);
+    set_open(false);
+    assert!(
+        take_failures().is_empty(),
+        "closed: nothing stays for the next open"
+    );
+}

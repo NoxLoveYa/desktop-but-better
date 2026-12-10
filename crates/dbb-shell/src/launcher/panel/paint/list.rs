@@ -22,13 +22,17 @@ use crate::apps::icons::IconImage;
 pub(in crate::launcher::panel) fn section_title(s: Section) -> Option<&'static str> {
     Some(match s {
         Section::Apps => "Apps",
+        Section::Windows => "Windows",
         Section::Settings => "Settings",
         Section::Places => "Places",
         Section::Actions => "Actions",
         Section::Files => "Files",
         Section::Pinned => "Pinned",
         Section::Recent => "Recent",
-        Section::TopHit | Section::Calc => return None,
+        // The command modes show a note instead of a header (§3.6).
+        Section::TopHit | Section::Calc | Section::Run | Section::Processes | Section::Web => {
+            return None
+        }
     })
 }
 
@@ -46,6 +50,10 @@ pub(in crate::launcher::panel) fn kind_name(k: Kind) -> &'static str {
         Kind::Action => "Action",
         Kind::Recent | Kind::File => "File",
         Kind::Calc => "Calculator",
+        Kind::Window => "Window",
+        Kind::Command => "Command",
+        Kind::Process => "Process",
+        Kind::Web => "Web search",
     }
 }
 
@@ -90,7 +98,13 @@ pub(super) fn pic(row: &Row, icons: &mut dyn IconSource, cx: &Cx, px: u32) -> Pi
         Kind::Setting => Pic::Glyph(Glyph::Gear),
         Kind::Action => Pic::Glyph(action_glyph(&row.key)),
         Kind::ControlPanel => from_target(icons).unwrap_or(Pic::Glyph(Glyph::ControlPanel)),
-        Kind::App => from_target(icons).unwrap_or(Pic::Glyph(Glyph::Window)),
+        // A window shows its app's icon; a program its image's (the glyph stands in until the icon worker answers).
+        Kind::App | Kind::Window | Kind::Process => {
+            from_target(icons).unwrap_or(Pic::Glyph(Glyph::Window))
+        }
+        // The `>` prompt itself, and the magnifier of a search.
+        Kind::Command => Pic::Glyph(Glyph::ChevronRight),
+        Kind::Web => Pic::Glyph(Glyph::Search),
         Kind::Place => from_target(icons).unwrap_or(Pic::Glyph(Glyph::Folder)),
         Kind::File | Kind::Recent => {
             let path = row.key.strip_prefix("file:").unwrap_or_default();

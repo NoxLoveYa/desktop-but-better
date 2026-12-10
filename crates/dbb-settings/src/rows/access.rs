@@ -4,7 +4,7 @@
 use dbb_config::{
     check_date_format, AccentColor, CornerAction, DockMonitor, DockSpace, FpsRatio, GlassMode,
     HoverEffect, IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight, Monitors,
-    MultiWindowClick, Scheme, Settings,
+    MultiWindowClick, Scheme, Settings, WebEngine,
 };
 
 use super::{choice, name, num_of, Value};
@@ -70,6 +70,7 @@ fn get_top_bar(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.media_artist" => Value::Bool(t.media_artist),
         "top_bar.media_cover" => Value::Bool(t.media_cover),
         "top_bar.media_volume" => Value::Bool(t.media_volume),
+        "top_bar.display" => Value::Bool(t.display),
         "top_bar.volume" => Value::Bool(t.volume),
         "top_bar.network" => Value::Bool(t.network),
         "top_bar.battery" => Value::Bool(t.battery),
@@ -80,6 +81,7 @@ fn get_top_bar(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.item_background.app" => Value::Bool(i.app),
         "top_bar.item_background.clock" => Value::Bool(i.clock),
         "top_bar.item_background.tray" => Value::Bool(i.tray),
+        "top_bar.item_background.display" => Value::Bool(i.display),
         "top_bar.item_background.volume" => Value::Bool(i.volume),
         "top_bar.item_background.network" => Value::Bool(i.network),
         "top_bar.item_background.battery" => Value::Bool(i.battery),
@@ -165,6 +167,9 @@ fn get_look(s: &Settings, key: &str) -> Option<Value> {
         "launcher.file_search" => Value::Bool(s.launcher.file_search),
         "launcher.recent_files" => Value::Bool(s.launcher.recent_files),
         "launcher.history" => Value::Bool(s.launcher.history),
+        "launcher.windows" => Value::Bool(s.launcher.windows),
+        "launcher.commands" => Value::Bool(s.launcher.commands),
+        "launcher.web_engine" => name(s.launcher.web_engine),
         "apps.admin_windows" => Value::Bool(s.apps.admin_windows),
         _ => return None,
     })
@@ -230,6 +235,7 @@ fn set_top_bar(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "top_bar.media_artist" => done(flag(v).map(|b| t.media_artist = b)),
         "top_bar.media_cover" => done(flag(v).map(|b| t.media_cover = b)),
         "top_bar.media_volume" => done(flag(v).map(|b| t.media_volume = b)),
+        "top_bar.display" => done(flag(v).map(|b| t.display = b)),
         "top_bar.volume" => done(flag(v).map(|b| t.volume = b)),
         "top_bar.network" => done(flag(v).map(|b| t.network = b)),
         "top_bar.battery" => done(flag(v).map(|b| t.battery = b)),
@@ -248,6 +254,7 @@ fn set_item_background(i: &mut dbb_config::ItemBackground, key: &str, v: &Value)
         "top_bar.item_background.app" => done(flag(v).map(|b| i.app = b)),
         "top_bar.item_background.clock" => done(flag(v).map(|b| i.clock = b)),
         "top_bar.item_background.tray" => done(flag(v).map(|b| i.tray = b)),
+        "top_bar.item_background.display" => done(flag(v).map(|b| i.display = b)),
         "top_bar.item_background.volume" => done(flag(v).map(|b| i.volume = b)),
         "top_bar.item_background.network" => done(flag(v).map(|b| i.network = b)),
         "top_bar.item_background.battery" => done(flag(v).map(|b| i.battery = b)),
@@ -359,6 +366,9 @@ fn set_look(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "launcher.file_search" => done(flag(v).map(|b| s.launcher.file_search = b)),
         "launcher.recent_files" => done(flag(v).map(|b| s.launcher.recent_files = b)),
         "launcher.history" => done(flag(v).map(|b| s.launcher.history = b)),
+        "launcher.windows" => done(flag(v).map(|b| s.launcher.windows = b)),
+        "launcher.commands" => done(flag(v).map(|b| s.launcher.commands = b)),
+        "launcher.web_engine" => done(choice::<WebEngine>(v).map(|c| s.launcher.web_engine = c)),
         "apps.admin_windows" => done(flag(v).map(|b| s.apps.admin_windows = b)),
         _ => None,
     }

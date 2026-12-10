@@ -84,8 +84,8 @@ use windows::{
 };
 
 pub use control::{
-    backdrop_deadline, close_pinned, content_changed, dismiss, dismiss_all, drop_gpu,
-    on_backdrop_deadline, on_backdrop_wake, open, open_pinned, pinned_ids, redraw,
+    backdrop_deadline, close_pinned, content_changed, dismiss, dismiss_all, dismiss_widget,
+    drop_gpu, on_backdrop_deadline, on_backdrop_wake, open, open_pinned, pinned_ids, redraw,
     retry_refraction, send_key, set_backdrop_facts, set_look, sync_pinned, time_changed,
 };
 pub use dispatch::{any_open, is_open, return_handover};
@@ -345,6 +345,8 @@ enum Raw {
     Dismiss,
     /// A bar was clicked, or something asked for another popup: the active popup is over; pinned ones stay.
     DismissActive,
+    /// Like `DismissActive`, but only when the active popup is the one of this widget (`dismiss_widget`).
+    DismissWidget(&'static str),
     /// A display, DPI or work-area change: an active popup is over, a pinned one is laid out again by the app. `Some(dpi)`:
     /// the window's DPI changed to this one (`WM_DPICHANGED`).
     System(Option<u32>),

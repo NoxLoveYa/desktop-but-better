@@ -59,6 +59,41 @@ fn names(hosts: &Hosts<Fake>) -> (Option<&'static str>, Vec<&'static str>) {
 }
 
 #[test]
+fn the_active_popup_is_told_by_its_widget() {
+    let mut hosts = Hosts::new();
+    assert!(!hosts.active_is("question"), "nothing is open");
+    hosts.open_active(Fake("other", Some("media")));
+    assert!(!hosts.active_is("question"), "another popup is in front");
+    hosts.open_active(Fake("question", Some("question")));
+    assert!(hosts.active_is("question"));
+    // A popup without a widget, and a pinned one of the widget, are not the active one.
+    hosts.open_active(Fake("plain", None));
+    hosts.pinned.push(Fake("pinned", Some("question")));
+    assert!(!hosts.active_is("question"));
+}
+
+#[test]
+fn a_dismissal_by_widget_takes_only_the_active_popup_of_that_widget() {
+    let mut hosts = Hosts::new();
+    assert_eq!(hosts.take_active_of("question"), None);
+    hosts.open_active(Fake("other", Some("media")));
+    assert_eq!(hosts.take_active_of("question"), None);
+    assert!(hosts.active.is_some(), "another popup stays");
+    hosts.open_active(Fake("question", Some("question")));
+    hosts.pinned.push(Fake("pinned", Some("question")));
+    assert_eq!(
+        hosts.take_active_of("question"),
+        Some(Fake("question", Some("question")))
+    );
+    assert!(hosts.active.is_none());
+    assert_eq!(
+        hosts.pinned.len(),
+        1,
+        "a pinned one is left to close_pinned"
+    );
+}
+
+#[test]
 fn the_pin_cycle_open_pin_focus_loss_unpin_outside_click() {
     // Open: a normal popup. A focus loss to another program closes it, an outside press too.
     let mut mode = Mode::Active;

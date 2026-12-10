@@ -11,6 +11,7 @@
 //! [`Os`] is the seam to the system: [`system::System`] starts the real workers, the tests of the launcher bring their
 //! own fake.
 
+mod cmd_reads;
 mod recent;
 mod settings;
 mod settings_match;
@@ -21,13 +22,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dbb_launcher::catalog::{Doc, Folded};
-use dbb_launcher::intent::Power;
+use dbb_launcher::intent::{Power, ProcRef};
+use dbb_launcher::run::RunWords;
 use dbb_win::apps_folder::AppsEvent;
 use dbb_win::control_panel::CplEvent;
 use dbb_win::places::Place;
+use dbb_win::process::ProcInfo;
 use dbb_win::search_index::FileHit;
 use dbb_win::session::PowerError;
 
+use super::commands::run::RunError;
 pub(super) use system::{post_to, System};
 
 /// Extra search words of the built-in Settings pages as the Settings index gave them, by the page's `ms-settings:`
@@ -70,6 +74,21 @@ pub(super) enum Msg {
     Power {
         action: Power,
         result: Result<(), PowerError>,
+    },
+    /// The running programs read for the listing numbered `token`, or why they could not be.
+    Procs {
+        token: u64,
+        answer: Result<Vec<ProcInfo>, String>,
+    },
+    /// An end of processes: the ones Windows refused to end (the new listing follows as [`Msg::Procs`]).
+    Ended { refused: Vec<ProcRef> },
+    /// The program names of the Run command's completions, read for `token`.
+    RunWords { token: u64, words: Arc<RunWords> },
+    /// What `ShellExecuteExW` said about `line`, run on the Enter at `tick` (`GetTickCount`).
+    Ran {
+        line: String,
+        tick: u32,
+        result: Result<(), RunError>,
     },
 }
 
@@ -146,6 +165,13 @@ pub(super) trait Os {
     fn ask_updates(&self, mail: Arc<Mailbox>, epoch: u64) -> bool;
     /// Reads the account name on a worker, then posts [`Msg::User`].
     fn read_user(&self, mail: Arc<Mailbox>);
+    /// Lists the running programs on a worker (`dbb-launcher-procs`), then posts [`Msg::Procs`] (also when it fails).
+    fn read_procs(&self, mail: Arc<Mailbox>, token: u64);
+    /// Reads the program names on a worker (`dbb-launcher-path`), then posts [`Msg::RunWords`]. Whether the worker
+    /// started; when it did not, no answer will come.
+    fn read_run_words(&self, mail: Arc<Mailbox>, token: u64) -> bool;
+    /// `GetTickCount`: the clock the user's last input is measured on.
+    fn tick(&self) -> u32;
     /// Whether Windows keeps recent items (`recent::tracking_on`).
     fn recent_tracking(&self) -> bool;
     /// The user's decimal separator.

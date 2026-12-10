@@ -1,7 +1,7 @@
 use super::*;
 use dbb_config::{
     range, to_value, CornerAction, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
-    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
+    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme, WebEngine,
 };
 
 mod extras;
@@ -32,6 +32,7 @@ fn names_of(key: &str) -> &'static [&'static str] {
         | "hot_corners.top_right"
         | "hot_corners.bottom_left"
         | "hot_corners.bottom_right" => CornerAction::NAMES,
+        "launcher.web_engine" => WebEngine::NAMES,
         other => panic!("no choice enum for {other}"),
     }
 }
@@ -225,6 +226,25 @@ fn the_battery_row_is_a_toggle_of_the_top_bar_page_that_starts_on() {
 }
 
 #[test]
+fn the_display_row_is_a_toggle_of_the_top_bar_items_card_that_starts_on() {
+    let r = row_of("top_bar.display").expect("a display row");
+    assert_eq!(
+        (r.page, r.card, r.label),
+        (Page::TopBar, "Items", "Display")
+    );
+    assert!(matches!(r.control, Control::Toggle) && r.gate.is_none());
+    let mut s = Settings::default();
+    assert_eq!(get(&s, "top_bar.display"), Some(Value::Bool(true)));
+    assert!(set(&mut s, "top_bar.display", &Value::Bool(false)));
+    assert!(!s.top_bar.display && s.top_bar.volume && s.top_bar.network);
+    assert!(
+        !set(&mut s, "top_bar.display", &Value::Name("on".into())),
+        "a wrong kind changes nothing"
+    );
+    assert!(!s.top_bar.display);
+}
+
+#[test]
 fn the_tray_row_is_a_toggle_of_the_top_bar_items_card_that_is_no_longer_called_experimental() {
     let r = row_of("top_bar.tray").expect("a tray row");
     assert_eq!(
@@ -326,7 +346,7 @@ fn the_top_bar_background_rows_are_a_toggle_and_a_percent_slider_in_the_backgrou
 #[test]
 fn every_element_has_its_own_background_toggle_that_starts_off() {
     let keys = [
-        "windows", "app", "clock", "tray", "volume", "network", "battery", "bell",
+        "windows", "app", "clock", "tray", "display", "volume", "network", "battery", "bell",
     ]
     .map(|k| format!("top_bar.item_background.{k}"));
     let mut s = Settings::default();

@@ -38,6 +38,8 @@ impl App {
         // opening the panel again.
         self.quitting = true;
         self.release_keyboard();
+        // A display mode the user did not keep goes back before the guard restores the taskbar and the process ends.
+        self.revert_before_quit();
         match how {
             Quit::All => {
                 if let Some(g) = &self.guard {
@@ -72,6 +74,7 @@ impl App {
         crate::volume::stop();
         crate::network::stop();
         crate::battery::stop();
+        crate::display::stop();
         crate::media::stop();
         // The host's window goes and the apps are told (bounded wait), then the guard: it has nothing left to undo. A host that
         // did not end in time leaves the guard at 1, so the guard tells the apps when this process is gone.
@@ -238,6 +241,7 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_audio();
         a.sync_network();
         a.sync_battery();
+        a.sync_display();
         a.sync_tray();
         a.sync_media();
         a.sync_switcher();

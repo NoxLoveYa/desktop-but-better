@@ -14,6 +14,7 @@ struct Rig {
     history: History,
     pins: Pins,
     power: PowerState,
+    cmd: State,
     generation: u64,
     search_on: bool,
     dir: TempDir,
@@ -33,6 +34,10 @@ impl Rig {
             history,
             pins,
             power: PowerState::default(),
+            cmd: State {
+                on: true,
+                ..State::default()
+            },
             generation: 0,
             search_on: true,
             dir,
@@ -48,8 +53,10 @@ impl Rig {
             power: &mut self.power,
             index: self.search_on.then_some(&self.index as &dyn FileIndex),
             query_generation: &mut self.generation,
+            cmd: &mut self.cmd,
             day: 100,
             now: Instant::now(),
+            tick: 7,
         };
         run(&mut cx, intent)
     }

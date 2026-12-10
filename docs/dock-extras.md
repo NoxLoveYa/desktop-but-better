@@ -146,7 +146,7 @@ A parked thread costs no CPU; its stack is reserved, not committed.
 | `WM_APP + 0x88` | `WM_APP_CORNER` | corner window procedure | enter, dwell done, leave, button (§6.3) |
 | `WM_APP + 0x89` | `WM_APP_DROP` | drop target | `DropEvent` (payload in a thread-local queue, as `popup` does) |
 | `WM_APP + 0x8A` | `WM_APP_DRAG_OUT` | stack popover's `closed` | start `ole::drag_paths` on the next turn |
-| timer 15 | `TIMER_JUMP_BUDGET` | | the menu stops waiting for the jump list |
+| timer 18 | `TIMER_JUMP_BUDGET` (15 is the display's revert timer) | | the menu stops waiting for the jump list |
 | timer 16 | `TIMER_STACK_SETTLE` | | 200 ms quiet after a folder change, then one re-list |
 | timer 17 | `TIMER_BIN_SETTLE` | | 300 ms quiet after a bin notification, then one query |
 

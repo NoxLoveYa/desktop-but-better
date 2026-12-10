@@ -104,6 +104,9 @@ fn the_excluded_set_is_the_one_of_the_spec() {
         "launcher.file_search",
         "launcher.recent_files",
         "launcher.history",
+        "launcher.windows",
+        "launcher.commands",
+        "launcher.web_engine",
         "launcher.pinned",
         // docs/window-switching.md 2.8: a preset never turns the administrator helper on.
         "apps.admin_windows",
@@ -153,7 +156,7 @@ fn the_part_1_keys_and_the_item_backgrounds_are_preset_keys() {
         assert!(is_preset_key(key), "{key}");
     }
     for part in [
-        "windows", "app", "clock", "tray", "volume", "network", "battery", "bell",
+        "windows", "app", "clock", "tray", "display", "volume", "network", "battery", "bell",
     ] {
         assert!(is_preset_key(&format!("top_bar.item_background.{part}")));
     }
@@ -166,7 +169,7 @@ fn every_launcher_key_is_local_and_no_preset_key_is_a_launcher_key() {
         .into_iter()
         .filter(|k| k.starts_with("launcher."))
         .collect();
-    assert_eq!(launcher.len(), 6, "{launcher:?}");
+    assert_eq!(launcher.len(), 9, "{launcher:?}");
     for key in &launcher {
         assert!(is_local_key(key) && !is_preset_key(key), "{key}");
     }
