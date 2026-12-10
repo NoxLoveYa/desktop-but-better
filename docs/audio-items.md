@@ -803,6 +803,8 @@ Behaviour studied, no code read or copied:
 
 ## 14. Decisions for the owner
 
+**Answered (owner, 2026-12-10):** every recommendation below is taken (D1–D11; D3 as recommended, no setting).
+
 | # | Question | Recommended |
 |---|---|---|
 | D1 | Use the undocumented `IPolicyConfig` for switching (reverses "no undocumented API" in `visual-design.md` §4) | **Yes**, with the probe, the effect check and `top_bar.volume_switch` as the kill switch |
