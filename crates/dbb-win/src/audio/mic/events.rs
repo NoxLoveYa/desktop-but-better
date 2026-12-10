@@ -1,6 +1,7 @@
 //! The callbacks of the microphone worker. Every one runs on a COM thread and does one thing: send a job and return
 //! (never a COM call back into Core Audio from inside a callback).
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 
 use windows::{
@@ -18,10 +19,11 @@ use windows::{
     },
 };
 
-use super::{Job, EVENT_CONTEXT};
+use super::{Job, EVENT_CONTEXT, WANT_LEVEL};
 
-/// The list of devices changed (an id carries no flow, so a render device event also comes here: the worker's sync
-/// finds nothing new and does no work), or a capture default moved.
+/// The list of devices changed (an id carries no flow, so a render device event also comes here: the worker takes it as
+/// a change of the capture devices too and does a full rescan: endpoints, defaults, targets and sessions), or a capture
+/// default moved.
 #[implement(IMMNotificationClient)]
 pub(super) struct DeviceEvents {
     pub(super) jobs: Sender<Job>,
@@ -110,20 +112,55 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
     }
 }
 
+/// The mute flag of a target not seen yet (`LevelEvents::muted`); [`mute_code`] gives the other two values.
+const MUTE_UNSEEN: u8 = 0;
+
+/// The value `LevelEvents::muted` holds for a mute flag.
+fn mute_code(muted: bool) -> u8 {
+    1 + u8::from(muted)
+}
+
+/// Whether a notification of a target's level or mute asks the worker for a read. Not the echo of our own change (the
+/// worker reads after applying it anyway); and, while nobody wants the level (`want_level`: the popover is closed), only
+/// when the mute flag differs from the last one seen (`last`, a [`mute_code`] or [`MUTE_UNSEEN`]): an app's AGC moves
+/// the level many times a second, and a full read for each would be work nobody sees.
+fn needs_read(echo: bool, want_level: bool, last: u8, muted: bool) -> bool {
+    !echo && (want_level || last != mute_code(muted))
+}
+
 /// The level and mute of a target capture endpoint. A change from outside (the Sound panel, hardware, an app's AGC)
-/// asks for a read; the echo of our own change does not (the worker reads after applying it anyway).
+/// asks for a read ([`needs_read`]).
 #[implement(IAudioEndpointVolumeCallback)]
 pub(super) struct LevelEvents {
     pub(super) jobs: Sender<Job>,
+    /// The mute flag the last notification (ours or not) carried, as [`mute_code`]; [`MUTE_UNSEEN`] before the first.
+    pub(super) muted: AtomicU8,
+}
+
+impl LevelEvents {
+    pub(super) fn new(jobs: Sender<Job>) -> Self {
+        Self {
+            jobs,
+            muted: AtomicU8::new(MUTE_UNSEEN),
+        }
+    }
 }
 
 impl IAudioEndpointVolumeCallback_Impl for LevelEvents_Impl {
     fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
         // SAFETY: Core Audio passes a valid notification for the duration of the call; null is not used.
-        let echo = unsafe { data.as_ref() }.is_some_and(|d| d.guidEventContext == EVENT_CONTEXT);
-        if !echo {
+        let Some(data) = (unsafe { data.as_ref() }) else {
+            return Ok(());
+        };
+        let echo = data.guidEventContext == EVENT_CONTEXT;
+        let muted = data.bMuted.as_bool();
+        let last = self.muted.swap(mute_code(muted), Ordering::Relaxed);
+        if needs_read(echo, WANT_LEVEL.load(Ordering::SeqCst), last, muted) {
             let _ = self.jobs.send(Job::Changed);
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

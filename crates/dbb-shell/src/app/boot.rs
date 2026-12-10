@@ -147,6 +147,8 @@ impl App {
         self.sync_pinned();
         // The corner windows hide on a monitor with a fullscreen app and come back with the bars.
         self.sync_corner_fullscreen();
+        // The stats read while a bar that shows them is not behind a fullscreen app (`stats::visible_bar`).
+        self.sync_stats_gate();
     }
 
     /// `DBB_UI_READY`, once: a bar is on the screen (or there is none to show), so the guard may hide the Windows

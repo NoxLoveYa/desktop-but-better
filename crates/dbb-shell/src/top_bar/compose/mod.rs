@@ -4,14 +4,15 @@
 //! and a rounded translucent plate behind the item the pointer is on.
 //!
 //! ```text
-//! [Windows] Finder  Documents - Projects…     Fri 4 Dec 21:42     [display] [speaker] [network] [battery 83%] [bell]
-//!   logo    name    title (70 %, ellipsis)   clock, centred on the bar   display   volume    network    battery    notification icon
+//! [Windows] Finder  Documents - Projects…   Fri 4 Dec 21:42   [stats] [display] [speaker] [bluetooth] [network] [battery 83%] [FR] [bell]
+//!   logo    name    title (70 %, ellipsis)   clock, centred   CPU 12%  sun      volume    bluetooth   network    battery      keyboard bell
 //! ```
 //!
-//! The clock is centred on the bar. The status items (M3: the tray row, display, microphone, volume, network and battery)
-//! sit in the right group with the bell at the far edge, in the order of `visual-design.md` 4 (tray row, display,
-//! microphone, volume, network, battery). The microphone is left of the speaker, so the speaker never moves when the
-//! microphone comes or goes; only what is left of it shifts.
+//! The clock is centred on the bar. The status items (the tray row, stats, display, microphone, volume, Bluetooth, network,
+//! battery and keyboard) sit in the right group with the bell at the far edge, in the order of `visual-design.md` 4,
+//! `docs/status-items-extra.md` 3.1 and `docs/audio-items.md` 5.1 (tray row, stats, display, microphone, volume, Bluetooth,
+//! network, battery, keyboard, bell). The microphone is left of the speaker, so the speaker never moves when the microphone
+//! comes or goes; only what is left of it shifts.
 //! The tray row is a chevron and, when expanded, the tray icons after it (the ones that fit, then a "more" item; see
 //! [`super::tray_row`]). On a narrow bar the left text is cut first; then the right group gives up items, from the one
 //! nearest the clock, so it never reaches the clock; a clock that would touch the logo is left out.
@@ -28,6 +29,7 @@ mod left;
 mod media;
 mod plates;
 mod shift;
+mod stats;
 mod status;
 mod tray;
 
@@ -35,6 +37,7 @@ pub use background::{background, background_shown, strip_line};
 pub use left::left_text;
 pub use media::{MediaBoxes, SliderBoxes, COVER_PX as MEDIA_COVER_PX};
 pub use plates::{has_plate, plate_reserve, plates};
+pub use stats::{SparkBox, StatSegment, StatsInputs, StatsPlaced, SPARK_BARS};
 
 use fit::Cursor;
 use left::{centre_clock, left_texts};
@@ -71,6 +74,8 @@ const BELL_PX: i32 = 16;
 const VOLUME_PX: i32 = 18;
 /// The display item's box: the speaker's.
 const DISPLAY_PX: i32 = VOLUME_PX;
+/// The Bluetooth rune's box: the network glyph's.
+const BLUETOOTH_PX: i32 = 18;
 /// The microphone item's box: the speaker's.
 const MIC_PX: i32 = VOLUME_PX;
 /// The orange in-use dot's diameter, and how far its centre is in from the glyph box's top-right corner.
@@ -112,8 +117,14 @@ pub enum Item {
     Microphone,
     /// The Wi-Fi fan, Ethernet or the crossed fan: a click opens the network popover.
     Network,
+    /// The Bluetooth rune, left of the network item: a click opens the Bluetooth popover.
+    Bluetooth,
     /// The battery and its percentage: a click opens the battery popover.
     Battery,
+    /// The input language (`FR`), right of the battery: a click opens the keyboard popover.
+    Keyboard,
+    /// The CPU, GPU and temperature text, innermost of the status items: a click opens the stats popover.
+    Stats,
     /// The chevron at the left end of the tray row: a click shows or hides the icons (`top_bar.tray_expanded` of the bar's monitor), a right click
     /// opens the popover with all of them.
     Tray,
@@ -164,6 +175,13 @@ pub struct Inputs {
     /// The glyph the network item shows (`crate::network::glyph_for`); `None`: no network item (the setting is off, or
     /// the system's network service does not answer).
     pub network: Option<Glyph>,
+    /// The glyph the Bluetooth item shows (`crate::bluetooth::glyph_for`); `None`: no item (the setting is off, or the PC has
+    /// no Bluetooth).
+    pub bluetooth: Option<Glyph>,
+    /// The keyboard item's text (`crate::keyboard::item_for`); `None`: no item (the setting is off, or one input method).
+    pub keyboard: Option<String>,
+    /// The stats item's segments (`top_bar::stats_item::inputs`); `None`: no item.
+    pub stats: Option<StatsInputs>,
     /// The battery glyph and percentage (`crate::battery::item_for`); `None`: no battery item (the setting is off, or
     /// the machine has no battery).
     pub battery: Option<battery::Item>,
@@ -207,6 +225,12 @@ pub struct Frame {
     pub microphone: Option<MicBoxes>,
     /// The network glyph's box (a square), window pixels, and the glyph it shows.
     pub network: Option<(Rect, Glyph)>,
+    /// The Bluetooth rune's box (a square), window pixels, and the glyph it shows.
+    pub bluetooth: Option<(Rect, Glyph)>,
+    /// The keyboard item's text: the item is this text in its plate (`Item::Keyboard`).
+    pub keyboard_text: Option<Label>,
+    /// The stats item's texts and graphs (its plate is `Item::Stats`).
+    pub stats: Option<StatsPlaced>,
     /// The battery glyph's box (a square), window pixels, and the glyph it shows.
     pub battery: Option<(Rect, Glyph)>,
     /// The percentage beside the battery; `None` without a battery item, or when the text cannot be drawn.
@@ -419,6 +443,16 @@ fn left_limit(
     }
 }
 
+/// The right group's cursor: it starts at the screen edge and never goes below the clock (or the logo when there is no
+/// clock).
+fn right_cursor(i: &Inputs, g: &Geo, clock_plate: Option<Rect>, logo_plate: Rect) -> Cursor {
+    Cursor {
+        right: i.window_w - g.edge,
+        floor: clock_plate.map_or(logo_plate.right, |r| r.right) + g.gap,
+        open: true,
+    }
+}
+
 /// Lays out the strip: the logo and the left text, the clock in the middle, the right group (status items, bell).
 pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let st = styles(i.dpi);
@@ -430,24 +464,25 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
 
     let (clock_plate, clock_label) = centre_clock(i, measure, &g, st.text, logo_plate, &mut areas);
 
-    // --- the right group, from the edge inwards: bell, battery, network, volume, microphone, display, then the tray row --
+    // --- the right group, from the edge inwards: bell, keyboard, battery, network, Bluetooth, volume, microphone, display,
+    // stats, then the tray row ----------------------------------------------------------------------------------------
     // It never reaches the clock (or the logo when there is no clock): an item that does not fit, and every item after
     // it, is left out.
-    let floor = clock_plate.map_or(logo_plate.right, |r| r.right) + g.gap;
-    let mut cur = Cursor {
-        right: i.window_w - g.edge,
-        floor,
-        open: true,
-    };
+    let mut cur = right_cursor(i, &g, clock_plate, logo_plate);
+    let status = status::items(i, measure, &g, st.text, &mut cur, &mut areas);
+    let any_status = status.any();
     let StatusItems {
         bell,
+        keyboard_text,
         battery,
         battery_text,
         network,
+        bluetooth,
         volume,
         microphone,
         display,
-    } = status::items(i, measure, &g, st.text, &mut cur, &mut areas);
+        stats,
+    } = status;
     let (
         TrayItems {
             chevron: tray,
@@ -461,14 +496,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
             artist: media_artist,
         },
     ) = media::with_tray(i, measure, &g, st.text, &mut cur, &mut areas);
-    let right_group = bell.is_some()
-        || tray.is_some()
-        || volume.is_some()
-        || microphone.is_some()
-        || display.is_some()
-        || network.is_some()
-        || battery.is_some()
-        || media.is_some();
+    let right_group = any_status || tray.is_some() || media.is_some();
 
     // --- the left text: name and title, cut before the clock (or the right group without one) ---------------------
     let limit = left_limit(i, &g, clock_plate, right_group, cur.right);
@@ -486,6 +514,9 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         display,
         microphone,
         network,
+        bluetooth,
+        keyboard_text,
+        stats,
         battery,
         battery_text,
         tray,

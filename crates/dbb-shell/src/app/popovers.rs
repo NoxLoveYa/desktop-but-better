@@ -4,6 +4,7 @@ use crate::apps::Tracker;
 use crate::bar::Rect;
 use crate::guard::GuardLink;
 use crate::msgs;
+use crate::top_bar::compose::Item;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::{App, DevPopover};
@@ -115,11 +116,7 @@ impl App {
 
     /// The devices with a fullscreen app that hides the bars.
     pub(super) fn fullscreen_devices(&self) -> Vec<String> {
-        self.fullscreen
-            .iter()
-            .filter(|(_, s)| s.hidden())
-            .map(|(device, _)| device.clone())
-            .collect()
+        super::summon::hidden_devices(&self.fullscreen)
     }
 
     /// The monitors or the high-contrast theme changed (resolution, scale, arrangement, work area, colours): pinned
@@ -151,20 +148,31 @@ impl App {
             return;
         };
         let strip = bar.glass().rect();
+        let device = bar.device.clone();
+        // The items that sit left of the microphone move with it (it comes and goes): their real slot, else the guess.
+        let slot =
+            |item: Item, guess: (i32, i32)| self.top.item_span(&device, item).unwrap_or(guess);
         let (left, right) = match kind {
             DevPopover::Calendar => (strip.right - 140, strip.right - 10),
             DevPopover::About => (strip.left + 10, strip.left + 50),
-            // The network glyph sits left of the clock ("Sat 5 Dec 12:05" is about 120 px) and the bell, the speaker left of it.
-            DevPopover::Network => (strip.right - 200, strip.right - 168),
-            DevPopover::Volume => (strip.right - 232, strip.right - 200),
-            DevPopover::Battery => (strip.right - 264, strip.right - 232),
-            DevPopover::Tray => (strip.right - 296, strip.right - 264),
-            // The microphone is left of the speaker, the display item left of the microphone; the tray row and the media
-            // item are left of them.
-            DevPopover::Microphone => (strip.right - 328, strip.right - 296),
-            DevPopover::Display => (strip.right - 360, strip.right - 328),
+            // The right group from the edge inwards, with the typical plate widths at 100 % (a glyph plus 14 px; the bell
+            // 30, the keyboard text about 30, the battery with its percentage about 62, the stats about 110), every item on:
+            // bell, keyboard, battery, network, Bluetooth, speaker, microphone, display, stats, then the tray row and the
+            // media item. The microphone, display and media item use their real slot when they are shown; the rest are
+            // rough places for the debugging flags: the real ones move with the texts and the items that are off.
+            DevPopover::Keyboard => (strip.right - 68, strip.right - 38),
+            DevPopover::Battery => (strip.right - 130, strip.right - 68),
+            DevPopover::Network => (strip.right - 162, strip.right - 130),
+            DevPopover::Bluetooth => (strip.right - 194, strip.right - 162),
+            DevPopover::Volume => (strip.right - 226, strip.right - 194),
+            DevPopover::Microphone => {
+                slot(Item::Microphone, (strip.right - 258, strip.right - 226))
+            }
+            DevPopover::Display => slot(Item::Display, (strip.right - 290, strip.right - 258)),
+            DevPopover::Stats => (strip.right - 400, strip.right - 290),
+            DevPopover::Tray => (strip.right - 432, strip.right - 400),
             // The media item is the innermost of the right group, left of the tray row.
-            DevPopover::Media => (strip.right - 484, strip.right - 368),
+            DevPopover::Media => slot(Item::MediaInfo, (strip.right - 600, strip.right - 440)),
         };
         let item = Rect {
             left,
@@ -186,6 +194,9 @@ impl App {
                 DevPopover::Battery => crate::popover::Request::Battery { anchor: centred },
                 DevPopover::Tray => crate::popover::Request::Tray { anchor: centred },
                 DevPopover::Display => crate::popover::Request::Display { anchor: centred },
+                DevPopover::Keyboard => crate::popover::Request::Keyboard { anchor: centred },
+                DevPopover::Bluetooth => crate::popover::Request::Bluetooth { anchor: centred },
+                DevPopover::Stats => crate::popover::Request::Stats { anchor: centred },
                 DevPopover::Media => crate::popover::Request::Media { anchor: centred },
             },
             pinned,

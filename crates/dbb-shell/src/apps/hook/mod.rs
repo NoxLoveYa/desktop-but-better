@@ -45,6 +45,8 @@ const HSHELL_WINDOWACTIVATED: u32 = 4;
 /// Sent when a window is minimised, maximised or restored (also by a snap). `lParam` is a `SHELLHOOKINFO*`, not a window.
 const HSHELL_GETMINRECT: u32 = 5;
 const HSHELL_REDRAW: u32 = 6;
+/// The keyboard language changed or a new layout was loaded; `lParam` is the layout handle, not a window.
+const HSHELL_LANGUAGE: u32 = 8;
 const HSHELL_WINDOWREPLACED: u32 = 13;
 const HSHELL_WINDOWREPLACING: u32 = 14;
 const HSHELL_MONITORCHANGED: u32 = 16;
@@ -90,6 +92,8 @@ pub enum Action {
     /// Read the monitor of a window we track.
     Monitor(Hwnd),
     Minimized(Hwnd, bool),
+    /// The keyboard language changed or a layout was loaded (the layout handle): the keyboard item reads again.
+    Language(isize),
     Ignore,
 }
 
@@ -104,6 +108,7 @@ impl Action {
             Action::Title(_) => "event title",
             Action::Monitor(_) => "event monitor",
             Action::Minimized(..) => "event minimized",
+            Action::Language(_) => "event language",
             Action::Ignore => "event ignored",
         }
     }
@@ -121,6 +126,8 @@ pub fn classify(raw: Raw) -> Action {
             HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => Action::Activated(hwnd),
             HSHELL_FLASH => Action::Flash(hwnd),
             HSHELL_MONITORCHANGED => Action::Monitor(hwnd),
+            // The "window" is the layout handle.
+            HSHELL_LANGUAGE => Action::Language(hwnd),
             _ => Action::Ignore,
         },
         Raw::Win { event, hwnd } => match event {
@@ -159,7 +166,7 @@ impl Shared {
         if let Raw::Shell { code, hwnd } = raw {
             if code == HSHELL_WINDOWDESTROYED {
                 self.known.remove(&hwnd);
-            } else {
+            } else if code != HSHELL_LANGUAGE {
                 self.known.insert(hwnd);
             }
         }

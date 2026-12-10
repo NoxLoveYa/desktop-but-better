@@ -223,6 +223,42 @@ fn the_percent_is_rounded_and_clamped() {
     assert_eq!((at(0.0), at(0.426), at(1.0), at(7.0)), (0, 43, 100, 100));
 }
 
+#[test]
+fn a_burst_of_changed_jobs_is_one_read() {
+    let (tx, rx) = channel();
+    for _ in 0..5 {
+        tx.send(Job::Changed).unwrap();
+    }
+    let mut next = None;
+    assert_eq!(worker::drain_changed(&rx, &mut next), 5);
+    assert!(next.is_none());
+    assert!(rx.try_recv().is_err(), "the queue is empty");
+}
+
+#[test]
+fn the_drain_stops_at_a_job_of_another_kind_and_keeps_it() {
+    let (tx, rx) = channel();
+    tx.send(Job::Changed).unwrap();
+    tx.send(Job::Changed).unwrap();
+    tx.send(Job::SetMuted(true)).unwrap();
+    tx.send(Job::Changed).unwrap();
+    let mut next = None;
+    assert_eq!(worker::drain_changed(&rx, &mut next), 2);
+    assert!(matches!(next, Some(Job::SetMuted(true))));
+    assert!(
+        matches!(rx.try_recv(), Ok(Job::Changed)),
+        "what is behind it stays queued"
+    );
+}
+
+#[test]
+fn the_drain_of_an_empty_queue_takes_nothing() {
+    let (_tx, rx) = channel::<Job>();
+    let mut next = None;
+    assert_eq!(worker::drain_changed(&rx, &mut next), 0);
+    assert!(next.is_none());
+}
+
 /// Reads this PC's capture users and mute state once (no write): `cargo test -p dbb-win audio::mic::tests::machine --
 /// --ignored --nocapture`.
 #[test]

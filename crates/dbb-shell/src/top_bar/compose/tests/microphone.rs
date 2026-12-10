@@ -239,3 +239,83 @@ fn a_click_on_the_item_is_a_hit_on_its_plate_only() {
     assert_eq!(f.item_at(plate.right, 10), Some(Item::Volume));
     assert_ne!(f.item_at(plate.left - 1, 10), Some(Item::Microphone));
 }
+
+/// The microphone next to the keyboard layout, Bluetooth and display items (the stats item and the tray row are tested
+/// in `status`).
+fn with_mic_and_status_items() -> Inputs {
+    Inputs {
+        display: true,
+        bluetooth: Some(Glyph::Bluetooth),
+        keyboard: Some("FR".into()),
+        ..with_mic()
+    }
+}
+
+#[test]
+fn the_microphone_is_right_of_the_display_item_and_left_of_the_speaker_among_the_status_items() {
+    let f = frame(&with_mic_and_status_items());
+    let items: Vec<_> = f.areas.iter().map(|a| a.item).collect();
+    assert_eq!(
+        items,
+        [
+            Item::Logo,
+            Item::AppName,
+            Item::Clock,
+            Item::Display,
+            Item::Microphone,
+            Item::Volume,
+            Item::Bluetooth,
+            Item::Network,
+            Item::Battery,
+            Item::Keyboard,
+            Item::Bell
+        ]
+    );
+    // The speaker and what is right of it do not move when the microphone comes; the display item shifts by its width.
+    let without = frame(&Inputs {
+        microphone: None,
+        ..with_mic_and_status_items()
+    });
+    for item in [
+        Item::Volume,
+        Item::Bluetooth,
+        Item::Network,
+        Item::Battery,
+        Item::Keyboard,
+        Item::Bell,
+    ] {
+        assert_eq!(f.area(item), without.area(item), "{item:?}");
+    }
+}
+
+#[test]
+fn on_a_narrow_bar_the_display_item_goes_first_then_the_microphone_then_the_speaker() {
+    let from_the_edge = [
+        Item::Bell,
+        Item::Keyboard,
+        Item::Battery,
+        Item::Network,
+        Item::Bluetooth,
+        Item::Volume,
+        Item::Microphone,
+        Item::Display,
+    ];
+    let mut counts = Vec::new();
+    for w in 100..=1400 {
+        let f = frame(&Inputs {
+            window_w: w,
+            title: Some("x".repeat(100)),
+            ..with_mic_and_status_items()
+        });
+        let shown: Vec<bool> = from_the_edge.iter().map(|i| f.area(*i).is_some()).collect();
+        for k in 1..shown.len() {
+            assert!(!shown[k] || shown[k - 1], "w {w}: {shown:?}");
+        }
+        // With the clock on the bar, more items fit as the bar widens.
+        if f.area(Item::Clock).is_some() {
+            counts.push(shown.iter().filter(|s| **s).count());
+        }
+    }
+    assert!(counts.windows(2).all(|c| c[1] >= c[0]), "{counts:?}");
+    assert_eq!(counts.last(), Some(&from_the_edge.len()));
+}

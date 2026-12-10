@@ -123,21 +123,30 @@ fn the_microphone_rows_are_shut_while_the_microphone_item_is_off() {
 }
 
 #[test]
-fn the_sound_rows_are_shut_while_the_volume_item_is_off() {
+fn the_apps_row_is_shut_while_the_volume_item_is_off() {
     let mut s = Settings::default();
-    for key in ["top_bar.volume_apps", "top_bar.volume_switch"] {
-        let r = row_of(key).unwrap();
-        assert_eq!(
-            r.gate.map(|g| (g.key, g.name)),
-            Some(("top_bar.volume", "true")),
-            "{key}"
-        );
-        assert!(is_enabled(r, &s), "{key}");
-    }
+    let r = row_of("top_bar.volume_apps").unwrap();
+    assert_eq!(
+        r.gate.map(|g| (g.key, g.name)),
+        Some(("top_bar.volume", "true"))
+    );
+    assert!(is_enabled(r, &s));
     assert!(set(&mut s, "top_bar.volume", &Value::Bool(false)));
-    for key in ["top_bar.volume_apps", "top_bar.volume_switch"] {
-        assert!(!is_enabled(row_of(key).unwrap(), &s), "{key}");
-    }
+    assert!(!is_enabled(r, &s));
+}
+
+/// The kill switch covers the output switch and the microphone's input switch: either item opens it.
+#[test]
+fn the_switch_row_is_usable_while_the_volume_or_the_microphone_item_is_on() {
+    let r = row_of("top_bar.volume_switch").unwrap();
+    let mut s = Settings::default();
+    assert!(is_enabled(r, &s));
+    assert!(set(&mut s, "top_bar.volume", &Value::Bool(false)));
+    assert!(is_enabled(r, &s), "the microphone item is still on");
+    assert!(set(&mut s, "top_bar.microphone", &Value::Bool(false)));
+    assert!(!is_enabled(r, &s), "both items are off");
+    assert!(set(&mut s, "top_bar.volume", &Value::Bool(true)));
+    assert!(is_enabled(r, &s), "the volume item is on again");
 }
 
 #[test]
@@ -231,6 +240,8 @@ fn the_shortcut_accepts_a_good_text_trimmed_and_empty_and_refuses_junk() {
         Value::Name("Ctrl+".into()),
         Value::Name("Ctrl+Ctrl+M".into()),
         Value::Name("F25".into()),
+        Value::Name("M".into()),
+        Value::Name("Home".into()),
         Value::Name("hello".into()),
         Value::Bool(true),
         Value::Num(13.0),

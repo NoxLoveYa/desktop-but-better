@@ -149,6 +149,13 @@ impl TopBars {
         Some((rect, g.monitor))
     }
 
+    /// The horizontal screen span `(left, right)` of an item's slot on bar `device`, where the layout put it now; `None`
+    /// when the bar does not show the item. For the dev popover anchors (`--open-popover`).
+    pub(crate) fn item_span(&self, device: &str, item: Item) -> Option<(i32, i32)> {
+        self.plate_on_screen(device, item)
+            .map(|(r, _)| (r.left, r.right))
+    }
+
     /// The screen `y` of the bottom edge of bar `device`'s strip.
     fn bar_bottom(&self, device: &str) -> Option<i32> {
         let g = self.states.get(device)?.geometry?;
@@ -413,7 +420,10 @@ impl TopBars {
             | Action::DisplayPopover
             | Action::MicPopover
             | Action::NetworkPopover
+            | Action::BluetoothPopover
             | Action::BatteryPopover
+            | Action::KeyboardPopover
+            | Action::StatsPopover
             | Action::TrayPopover => {
                 let Some(st) = self.states.get(device) else {
                     return;
@@ -443,7 +453,10 @@ impl TopBars {
                     (Action::DisplayPopover, _) => menus::open_display(anchor),
                     (Action::MicPopover, _) => menus::open_microphone(anchor),
                     (Action::NetworkPopover, _) => menus::open_network(anchor),
+                    (Action::BluetoothPopover, _) => menus::open_bluetooth(anchor),
                     (Action::BatteryPopover, _) => menus::open_battery(anchor),
+                    (Action::KeyboardPopover, _) => menus::open_keyboard(anchor),
+                    (Action::StatsPopover, _) => menus::open_stats(anchor),
                     (Action::TrayPopover, _) => menus::open_tray(anchor),
                     (Action::MediaPopover, _) => menus::open_media(anchor),
                     (_, Some(f)) => menus::open_app_menu(

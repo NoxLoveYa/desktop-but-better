@@ -8,6 +8,9 @@
 //! wrong type or an unknown name takes its default with a warning; a number outside its range is clamped with a
 //! warning.
 
+// The settings `json!` tree in `json/write.rs` now holds both sides' keys and outgrows the default limit of 128.
+#![recursion_limit = "256"]
+
 mod accent;
 mod bar_items;
 #[macro_use]
@@ -60,60 +63,7 @@ impl Num {
 }
 
 /// One `Num` per number key (`min..=max`, default). Pixel values are at 100 % scale.
-pub mod range {
-    use super::Num;
-
-    pub const GLASS_APPEARANCE: Num = Num::new(0.0, 1.0, 0.5);
-    pub const GLASS_OPACITY: Num = Num::new(0.0, 1.0, 1.0);
-    /// The darkened outline of the look doc (`edge_dark`): 0 off, 0.5 default.
-    pub const GLASS_EDGE_DARK: Num = Num::new(0.0, 1.0, 0.5);
-    /// Size of the top bar: every pixel size of the bar (and every fixed one in it) is multiplied by it at layout time,
-    /// on top of the monitor's DPI. 1.0 is the design size. A file written before `top_bar.scale` existed carries this
-    /// number as `ui.scale`; it is read as `top_bar.scale`.
-    pub const TOP_BAR_SCALE: Num = Num::new(0.5, 1.5, 0.75);
-    /// Size of the dock, the same way. The default gives a glass of about 47 px and icons of about 34 px at 100 %.
-    pub const DOCK_SCALE: Num = Num::new(0.4, 1.5, 0.6);
-    pub const TOP_BAR_HEIGHT_PX: Num = Num::new(24.0, 64.0, 37.0);
-    /// How opaque the glass strip behind the top bar is, in percent (`top_bar.background_opacity`): 0 shows nothing, 100
-    /// is the dock's glass.
-    pub const TOP_BAR_BACKGROUND_OPACITY: Num = Num::new(0.0, 100.0, 70.0);
-    pub const DOCK_HEIGHT_PX: Num = Num::new(40.0, 128.0, 79.0);
-    pub const DOCK_ICON_PX: Num = Num::new(24.0, 112.0, 56.0);
-    /// Maximum scale of the hovered icon under `dock.hover_effect = "magnify"`. Default is [U: tune].
-    pub const DOCK_MAGNIFICATION: Num = Num::new(1.1, 2.0, 1.6);
-    /// Gap between two icons (6.1: 8 px).
-    pub const DOCK_GAP_PX: Num = Num::new(0.0, 32.0, 8.0);
-    /// Padding left and right of the icons inside the glass (6.1: 12 px).
-    pub const DOCK_PADDING_PX: Num = Num::new(0.0, 48.0, 18.0);
-    /// Distance from the dock glass to the bottom edge of the monitor (6.1: 6 px).
-    pub const DOCK_BOTTOM_GAP_PX: Num = Num::new(0.0, 48.0, 6.0);
-    /// Height of the band along the bottom edge where the cursor brings an auto-hiding dock up
-    /// (`dock.reveal_zone_px`, logical pixels at the monitor's DPI).
-    pub const DOCK_REVEAL_ZONE_PX: Num = Num::new(1.0, 40.0, 8.0);
-    /// Text size of the dock's name label, before `dock.scale`.
-    pub const DOCK_LABEL_PX: Num = Num::new(9.0, 24.0, 13.0);
-    /// Gap between the name label and the icon under it, before `dock.scale`.
-    pub const DOCK_LABEL_OFFSET_PX: Num = Num::new(0.0, 32.0, 4.0);
-    /// Blur on top of `glass.appearance` (`GlassParams::blur_scale`).
-    pub const GLASS_BLUR: Num = Num::new(0.0, 2.0, 1.0);
-    /// Factor on the lens bending of the refraction glass.
-    pub const GLASS_REFRACTION: Num = Num::new(0.0, 2.0, 1.0);
-    /// Corner radius of the dock as a fraction of the glass height. 0.375 is `(glass_h * 3 + 4) / 8`.
-    pub const DOCK_CORNER_RADIUS: Num = Num::new(0.25, 0.5, 0.375);
-    /// How far the magnification reaches, in icon pitches.
-    pub const DOCK_MAGNIFY_SPREAD: Num = Num::new(1.5, 4.0, 2.5);
-    /// Speed of the dock and menu animations (`motion.speed`).
-    pub const MOTION_SPEED: Num = Num::new(0.5, 2.0, 1.0);
-    /// Share of a monitor's refresh rate the animations may draw (`motion.fps_ratio`, per monitor); 1 is one frame per refresh of that monitor, the default is half.
-    pub const MOTION_FPS_RATIO: Num = Num::new(0.25, 1.0, 0.5);
-    /// Rows per section of a jump list in the dock icon menu (`dock.jump_list_items`); 0 shows no section.
-    pub const DOCK_JUMP_LIST_ITEMS: Num = Num::new(0.0, 20.0, 8.0);
-    /// Items a folder stack's popover lists (`dock.stack_items`).
-    pub const DOCK_STACK_ITEMS: Num = Num::new(4.0, 60.0, 20.0);
-    /// How long the cursor rests in a hot corner before it fires, in ms (`hot_corners.delay_ms`); 0 fires on arrival. The
-    /// settings window moves in steps of 50.
-    pub const HOT_CORNER_DELAY_MS: Num = Num::new(0.0, 1500.0, 300.0);
-}
+pub mod range;
 
 /// `top_bar.microphone_ignore` when the file says nothing: NVIDIA Container holds the microphone all the time
 /// (`docs/audio-items.md` D12). The same list as `dbb_win::audio::mic::DEFAULT_IGNORE` (a test in `dbb-settings` holds
@@ -196,6 +146,26 @@ pub struct TopBar {
     /// The battery status item (icon and percentage; popover with the time left and the power mode) in the right group.
     /// Shown only on a machine that has a battery.
     pub battery: bool,
+    /// The keyboard layout status item (the input language, right of the battery). It hides itself while one layout is
+    /// installed.
+    pub keyboard: bool,
+    /// How the keyboard item names the layout. Used only while `keyboard` is on.
+    pub keyboard_label: KeyboardLabel,
+    /// The Bluetooth status item (radio switch and paired devices), on a PC with Bluetooth.
+    pub bluetooth: bool,
+    /// The system stats item (CPU, memory, GPU, GPU temperature, network speed). Off by default: it samples on a timer
+    /// while it is on screen.
+    pub stats: bool,
+    /// CPU load in the stats item. The `stats_*` values are used only while `stats` is on.
+    pub stats_cpu: bool,
+    pub stats_ram: bool,
+    pub stats_gpu: bool,
+    pub stats_gpu_temp: bool,
+    pub stats_net: bool,
+    /// Numbers or small graphs.
+    pub stats_style: StatsStyle,
+    /// Seconds between two samples while the item is on screen (`range::TOP_BAR_STATS_INTERVAL`, whole seconds).
+    pub stats_interval: u32,
     /// dbb hosts the notification area (off in the code defaults, on in the release defaults): apps' tray icons sit in the right group behind a
     /// chevron (and in a glass popover when they do not all fit). Needs the shell process to own a window of class
     /// `Shell_TrayWnd` (`docs/shell-design.md` 6.5).
@@ -395,6 +365,17 @@ impl Default for TopBar {
                 .collect(),
             network: true,
             battery: true,
+            keyboard: true,
+            keyboard_label: KeyboardLabel::default(),
+            bluetooth: true,
+            stats: false,
+            stats_cpu: true,
+            stats_ram: false,
+            stats_gpu: true,
+            stats_gpu_temp: true,
+            stats_net: false,
+            stats_style: StatsStyle::default(),
+            stats_interval: range::TOP_BAR_STATS_INTERVAL.default as u32,
             tray: false,
             tray_expanded: TrayExpanded::default(),
             background: false,

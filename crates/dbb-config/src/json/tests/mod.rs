@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
     Accent, AccentColor, Choice, CornerAction, DockMonitor, DockSpace, FpsRatio, GlassMode,
-    HoverEffect, IndicatorColor, IndicatorStyle, KnownFolder, LabelStyle, LabelWeight, MicShow,
-    Monitors, MultiWindowClick, Pin, Scheme, Stack, StackSort, Switcher, TrayExpanded,
+    HoverEffect, IndicatorColor, IndicatorStyle, KeyboardLabel, KnownFolder, LabelStyle,
+    LabelWeight, MicShow, Monitors, MultiWindowClick, Pin, Scheme, Stack, StackSort, StatsStyle,
+    Switcher, TrayExpanded,
 };
 
 mod audio;
@@ -75,8 +76,8 @@ fn defaults_survive_a_round_trip() {
     assert!(p.warnings.is_empty());
 }
 
-/// A `TopBar` with every key off its default.
-fn busy_top_bar() -> TopBar {
+/// Every `top_bar` key set to something other than its default.
+fn top_bar_with_every_key_changed() -> TopBar {
     TopBar {
         enabled: false,
         scale: 1.25,
@@ -99,6 +100,17 @@ fn busy_top_bar() -> TopBar {
         microphone_ignore: vec!["better-mic.exe".into()],
         network: false,
         battery: false,
+        keyboard: false,
+        keyboard_label: KeyboardLabel::Name,
+        bluetooth: false,
+        stats: true,
+        stats_cpu: false,
+        stats_ram: true,
+        stats_gpu: false,
+        stats_gpu_temp: false,
+        stats_net: true,
+        stats_style: StatsStyle::Graph,
+        stats_interval: 4,
         tray: true,
         tray_expanded: TrayExpanded {
             default: true,
@@ -117,6 +129,9 @@ fn busy_top_bar() -> TopBar {
             battery: true,
             bell: true,
             media: true,
+            keyboard: true,
+            bluetooth: true,
+            stats: true,
             microphone: true,
         },
     }
@@ -132,7 +147,7 @@ fn every_key_survives_a_round_trip() {
     s.glass.edge_dark = 0.3;
     s.glass.blur = 1.5;
     s.glass.refraction = 0.25;
-    s.top_bar = busy_top_bar();
+    s.top_bar = top_bar_with_every_key_changed();
     s.dock = Dock {
         enabled: false,
         scale: 0.9,

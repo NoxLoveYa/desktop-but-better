@@ -150,6 +150,9 @@ fn top_bar_pieces(strip: bool) -> Vec<(RectF, f32, bool)> {
         display: false,
         microphone: None,
         network: Some(Glyph::Wifi3),
+        bluetooth: None,
+        keyboard: None,
+        stats: None,
         battery: Some(crate::battery::Item {
             glyph: Glyph::Battery4,
             text: "83%".into(),

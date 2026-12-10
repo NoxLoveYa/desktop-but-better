@@ -5,6 +5,7 @@ use super::*;
 mod audio;
 mod launcher;
 mod media;
+mod peripherals;
 mod sheet;
 
 /// Where the glyph sheet goes: `<workspace>/target/glyph-sheet.png`.

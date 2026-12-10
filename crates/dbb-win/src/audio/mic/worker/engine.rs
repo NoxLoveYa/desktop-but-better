@@ -164,10 +164,8 @@ impl Core {
             device
                 .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
                 .and_then(|volume| {
-                    let callback: IAudioEndpointVolumeCallback = LevelEvents {
-                        jobs: self.jobs.clone(),
-                    }
-                    .into();
+                    let callback: IAudioEndpointVolumeCallback =
+                        LevelEvents::new(self.jobs.clone()).into();
                     volume.RegisterControlChangeNotify(&callback)?;
                     Ok(Target {
                         id: id.to_string(),
@@ -322,7 +320,8 @@ impl Core {
             console.as_deref(),
             self.default_id(eCommunications).as_deref(),
         );
-        match self.policy.as_ref().map(|p| p.set_default(id, roles)) {
+        let steps = roles.steps(|r| self.default_id(r));
+        match self.policy.as_ref().map(|p| p.set_default(id, &steps)) {
             None => {}
             Some(Ok(())) => self.tracker.begin(id, Instant::now()),
             Some(Err(e)) => {

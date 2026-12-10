@@ -159,6 +159,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-probe"
+version = "0.1.5"
+dependencies = [
+ "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-future",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -458,6 +468,7 @@ dependencies = [
  "serde_json",
  "wgpu",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-future",
  "windows-numerics",
@@ -1010,6 +1021,14 @@ dependencies = [
  "euclid",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "layout-probe"
+version = "0.1.5"
+dependencies = [
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

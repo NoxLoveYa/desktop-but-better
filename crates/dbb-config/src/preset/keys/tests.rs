@@ -170,6 +170,24 @@ fn the_part_1_keys_and_the_item_backgrounds_are_preset_keys() {
 }
 
 #[test]
+fn the_keyboard_bluetooth_and_stats_keys_are_preset_keys() {
+    let keys: Vec<String> = leaf_keys(&Settings::default())
+        .into_iter()
+        .filter(|k| {
+            ["keyboard", "bluetooth", "stats"].iter().any(|item| {
+                let top = format!("top_bar.{item}");
+                let plate = format!("top_bar.item_background.{item}");
+                *k == top || *k == plate || k.starts_with(&format!("{top}_"))
+            })
+        })
+        .collect();
+    assert_eq!(keys.len(), 14, "{keys:?}");
+    for key in keys {
+        assert!(is_preset_key(&key) && !is_local_key(&key), "{key}");
+    }
+}
+
+#[test]
 fn the_audio_items_are_in_presets_and_what_is_local_to_a_pc_is_not() {
     for key in [
         "top_bar.volume_apps",

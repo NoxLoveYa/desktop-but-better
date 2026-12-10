@@ -5,7 +5,7 @@
 //! strings such as `@{windows?ms-resource://Windows.UI.SettingsAppThreshold/SearchResources/<id>/Description}`. [`resolve`]
 //! turns one into text in the user's display language. Blocking; call it on a worker.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::{
     core::HSTRING,
@@ -112,19 +112,51 @@ fn vet(indirect: &str, windir: &str) -> Option<String> {
     (!has_dir || under_windir).then(|| format!("@{file},{id}"))
 }
 
+/// [`vet`] for a string that any process can write (a session's display name): only `@{...}` package references and a
+/// file under `<windir>\System32` (`@%SystemRoot%\System32\x.dll,-1`, case-insensitive, after the expansion) pass. A bare
+/// name such as `@foo.dll,-1` would load whatever the system search finds first, and the rest of `windir` holds folders
+/// users can write to (`Temp`, `Tasks`).
+fn vet_untrusted(indirect: &str, windir: &str) -> Option<String> {
+    let safe = vet(indirect, windir)?;
+    if safe.starts_with("@{") {
+        return Some(safe);
+    }
+    let system32 = format!(
+        "{}\\system32\\",
+        windir.trim_end_matches('\\').to_ascii_lowercase()
+    );
+    let norm = safe.replace('/', "\\").to_ascii_lowercase();
+    norm.strip_prefix('@')?
+        .starts_with(&system32)
+        .then_some(safe)
+}
+
 /// The text of an indirect resource string in the user's display language: `SHLoadIndirectString` first, then the same
 /// reference against the Settings app's own `.pri` file. `None` when neither gives a non-empty text, or when the string
 /// is refused ([`vet`]: a resource file outside `%WINDIR%`).
 ///
-/// The input must come from the system index (the Settings `AllSystemSettings_*.xml` files), never from the user or the
-/// network: `SHLoadIndirectString` loads the module a string names. One string holds one reference; a multi-reference
-/// string (`@@a,-1@b,-2`) is split by the caller and each part resolved on its own.
+/// The input must come from the system index (the Settings `AllSystemSettings_*.xml` files), never from the user, an
+/// app or the network: `SHLoadIndirectString` loads the module a string names. A string an app wrote (a session's name)
+/// goes to [`resolve_untrusted`]. One string holds one reference; a multi-reference string (`@@a,-1@b,-2`) is split by
+/// the caller and each part resolved on its own.
 pub fn resolve(indirect: &str) -> Option<String> {
     let windir = windows_dir()?;
     let safe = vet(indirect, windir.to_str()?)?;
-    load(&safe).or_else(|| {
+    resolve_vetted(&safe, &windir)
+}
+
+/// [`resolve`] for a string any process can write, such as the display name of an audio session: `None` unless it is a
+/// package reference or a file under `System32` ([`vet_untrusted`]), so no module an app chose is ever loaded.
+pub fn resolve_untrusted(indirect: &str) -> Option<String> {
+    let windir = windows_dir()?;
+    let safe = vet_untrusted(indirect, windir.to_str()?)?;
+    resolve_vetted(&safe, &windir)
+}
+
+fn resolve_vetted(safe: &str, windir: &Path) -> Option<String> {
+    load(safe).or_else(|| {
         let pri = windir.join(SETTINGS_PRI);
-        load(&pri_form(&safe, pri.to_str()?)?)
+        load(&pri_form(safe, pri.to_str()?)?)
     })
 }
 

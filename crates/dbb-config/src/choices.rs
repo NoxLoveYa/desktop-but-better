@@ -106,6 +106,26 @@ choice_enum! {
 }
 
 choice_enum! {
+    /// `top_bar.keyboard_label`: how the keyboard layout item names the current layout.
+    KeyboardLabel {
+        /// The short code (`FR`, `EN-US`, `FR2`; default).
+        Code => "code",
+        /// The layout's own name.
+        Name => "name",
+    } default Code
+}
+
+choice_enum! {
+    /// `top_bar.stats_style`: how the stats item shows its values.
+    StatsStyle {
+        /// Numbers (default).
+        Text => "text",
+        /// Small graphs of the last 20 seconds.
+        Graph => "graph",
+    } default Text
+}
+
+choice_enum! {
     /// `monitors`: which monitors get a top bar.
     Monitors {
         All => "all",

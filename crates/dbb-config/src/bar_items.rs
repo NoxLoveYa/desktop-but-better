@@ -48,6 +48,10 @@ pub struct ItemBackground {
     pub bell: bool,
     /// The media item.
     pub media: bool,
+    pub keyboard: bool,
+    pub bluetooth: bool,
+    /// The system stats item.
+    pub stats: bool,
     /// The microphone item.
     pub microphone: bool,
 }
@@ -65,6 +69,9 @@ impl ItemBackground {
             || self.battery
             || self.bell
             || self.media
+            || self.keyboard
+            || self.bluetooth
+            || self.stats
             || self.microphone
     }
 }

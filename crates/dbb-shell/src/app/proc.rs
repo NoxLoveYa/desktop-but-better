@@ -22,7 +22,7 @@ use super::launch::LAUNCHER_ENV_CHANGED;
 use super::{
     arm_relayout, extras, post_clock, post_wallpaper_changed, setting_is, switch, wake_app,
     with_app, Quit, END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST,
-    SPI_SETSTICKYKEYS, SPI_SETWORKAREA, TASKBAR_CREATED,
+    SPI_SETSTICKYKEYS, SPI_SETTHREADLOCALINPUTSETTINGS, SPI_SETWORKAREA, TASKBAR_CREATED,
 };
 
 pub(super) unsafe extern "system" fn app_proc(
@@ -87,9 +87,15 @@ fn os_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             } else if wp.0 == SPI_SETSTICKYKEYS {
                 // The launcher's Win key gate: Sticky Keys on keeps Windows' Start (sent message: a post).
                 msgs::post_sticky_keys();
+            } else if wp.0 == SPI_SETTHREADLOCALINPUTSETTINGS {
+                // Per-window or global input methods changed: the keyboard state reads the mode again (a request to
+                // the worker's queue, nothing here).
+                crate::keyboard::input_settings_changed();
             } else if setting_is(lp, "intl") {
-                // The user's date and time formats changed: the clock text is made again.
+                // The user's date and time formats changed: the clock text is made again. The system of measurement may
+                // have too: the stats item asks it again.
                 post_clock();
+                crate::stats::locale_changed();
             } else if setting_is(lp, "Environment") {
                 // PATH may have changed: the launcher drops the program names of `>` (a post: sent message).
                 msgs::post(
@@ -155,6 +161,12 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
         msgs::WM_APP_MEDIA => with_app(tag, |a| a.on_media()),
         // A display worker has news, or the confirmation of a display mode answered (`dbb_win::display`'s workers).
         msgs::WM_APP_DISPLAY => with_app(tag, |a| a.on_display()),
+        // The keyboard layout or the list of input methods changed (`dbb_win::keyboard`'s worker, or `HSHELL_LANGUAGE`).
+        msgs::WM_APP_KEYBOARD => with_app(tag, |a| a.on_keyboard()),
+        // The Bluetooth radio or a paired device changed (`dbb_win::bluetooth`'s worker).
+        msgs::WM_APP_BLUETOOTH => with_app(tag, |a| a.on_bluetooth()),
+        // The stats item's text changed, the popover is open, or an input of the sampling gate changed.
+        msgs::WM_APP_STATS => with_app(tag, |a| a.on_stats()),
         // The Alt+Tab hook's commands, and its thread's life (`wParam` = generation, `lParam` = which).
         crate::switcher::WM_APP_SWITCH => {
             let (w, l) = (wp.0, lp.0);
@@ -189,7 +201,7 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
     Some(result)
 }
 
-/// Power broadcasts and session changes.
+/// Power broadcasts (the energy saver, the battery, sleep and wake, the displays going dark) and session changes.
 fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
     let result = match msg {
         // Energy saver changed: the glass reads the system again (`Env::read`), and so does the battery item. The battery
@@ -205,6 +217,9 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
                 // SAFETY: as above.
                 } else if unsafe { refraction_triggers::battery_setting_of(lp.0) } {
                     with_app(tag, |a| a.on_battery());
+                // SAFETY: as above.
+                } else if let Some(on) = unsafe { refraction_triggers::displays_on_of(lp.0) } {
+                    with_app(tag, move |a| a.on_displays(on));
                 }
             } else if wp.0 == refraction_triggers::PBT_APMPOWERSTATUSCHANGE {
                 with_app(tag, |a| a.on_battery());
@@ -212,6 +227,8 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
                 // The GPU warm-up's deadlines do not count the time asleep; the battery may have drained or been plugged.
                 with_app(tag, move |a| {
                     a.on_power_change(resumed);
+                    // The stats stop while the PC sleeps; the Bluetooth watchers may have stopped meanwhile.
+                    a.on_status_power(resumed);
                     if resumed {
                         a.on_battery();
                         // A long stall: Windows may have removed the Alt+Tab hook.
@@ -235,6 +252,8 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
                 if switch::session_effect(change).locked == Some(false) {
                     a.dock_ui.on_unlock();
                 }
+                // A locked or disconnected session reads no stats.
+                a.on_status_session(change);
             });
             if refraction_triggers::is_retry_event(wp.0) {
                 msgs::post_retry_refraction();

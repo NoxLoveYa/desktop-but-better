@@ -405,6 +405,9 @@ pub(super) fn item_background(root: &Obj, warnings: &mut Vec<String>) -> ItemBac
         battery: r.flag("battery", d.battery),
         bell: r.flag("bell", d.bell),
         media: r.flag("media", d.media),
+        keyboard: r.flag("keyboard", d.keyboard),
+        bluetooth: r.flag("bluetooth", d.bluetooth),
+        stats: r.flag("stats", d.stats),
         microphone: r.flag("microphone", d.microphone),
     }
 }

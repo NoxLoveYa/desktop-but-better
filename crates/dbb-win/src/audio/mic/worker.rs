@@ -34,6 +34,23 @@ fn coalesce(queue: &Receiver<Job>, mut volume: f32, next: &mut Option<Job>) -> (
     (volume, jobs)
 }
 
+/// The `Changed` jobs queued right behind a `Changed` job, taken in: one read after the job covers them all (an app's AGC
+/// sends bursts). Returns how many it took. The first job of another kind stays in `next`.
+pub(super) fn drain_changed(queue: &Receiver<Job>, next: &mut Option<Job>) -> u32 {
+    let mut taken = 0;
+    loop {
+        match queue.try_recv() {
+            Ok(Job::Changed) => taken += 1,
+            Ok(other) => {
+                *next = Some(other);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    taken
+}
+
 /// The worker's ends of the service: its queue, its generation and the UI's `notify`.
 struct Link {
     queue: Receiver<Job>,
@@ -153,8 +170,12 @@ impl Run<'_> {
                 core.default_changed(id.as_deref());
                 core.rescan(true);
             }
-            // Read and published after every job: the level, the mute, the sessions, the switch status.
-            Job::Changed | Job::Expire => {}
+            // Read and published after every job: the level, the mute, the sessions, the switch status. The `Changed`
+            // jobs behind this one need no read of their own.
+            Job::Changed => {
+                drain_changed(&self.link.queue, &mut self.queued);
+            }
+            Job::Expire => {}
             Job::SetVolume(_) | Job::Rebuild | Job::Stop => {}
         }
     }

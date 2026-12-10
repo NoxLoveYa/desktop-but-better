@@ -11,6 +11,7 @@ use super::{
 mod audio;
 mod battery;
 mod display;
+mod peripherals;
 
 use battery::{battery, Mark};
 use display::brightness;
@@ -491,7 +492,8 @@ impl Glyph {
             | Self::EyeSlash
             | Self::Ignore
             | Self::Restore => audio::ops(self),
-            other => unreachable!("{other:?} has no module"),
+            // The Bluetooth rune and the device kinds: `peripherals::ops` names them all.
+            _ => peripherals::ops(self),
         }
     }
 }

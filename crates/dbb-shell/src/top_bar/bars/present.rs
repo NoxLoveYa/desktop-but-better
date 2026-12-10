@@ -116,6 +116,9 @@ fn compose_frame(
         display: status.display,
         microphone: status.microphone,
         network: status.network,
+        bluetooth: status.bluetooth,
+        keyboard: status.keyboard.clone(),
+        stats: status.stats.clone(),
         battery: status.battery.clone(),
         tray: status.tray.as_ref().map(|t| TrayRow {
             expanded: st.tray_shown,
@@ -127,8 +130,13 @@ fn compose_frame(
         (k.window_w, k.strip_h, k.dpi) == (inputs.window_w, inputs.strip_h, inputs.dpi)
     });
     if st.key.as_ref() != Some(&inputs) {
+        let had_stats = st.frame.as_ref().is_some_and(|f| f.stats.is_some());
         st.frame = Some(compose::compose(&inputs, &Gdi));
         st.key = Some(inputs);
+        // The stats item came onto this bar or left it (a width, a monitor, a setting): the sampling gate reads again.
+        if had_stats != st.frame.as_ref().is_some_and(|f| f.stats.is_some()) {
+            crate::msgs::post_stats();
+        }
     }
     still
 }
