@@ -5,7 +5,7 @@ use super::super::model::{Detail, Probe, Timing};
 use super::super::worker::{run, Backend, Bind};
 use super::*;
 
-const FAST: Timing = Timing {
+pub(super) const FAST: Timing = Timing {
     connect: Duration::from_millis(30),
     failed: Duration::from_millis(30),
     rebind_gap: Duration::from_millis(30),
@@ -13,23 +13,23 @@ const FAST: Timing = Timing {
 
 /// The loop's system: scripted answers, and the jobs it sends itself at each call of `radio` and of `watch` (so that
 /// every script entry is a batch of its own).
-struct Fake {
+pub(super) struct Fake {
     /// `None`: the test holds the only sender, and the loop ends when the queue is empty and the sender dropped.
     jobs: Option<Sender<Job>>,
     on_radio: VecDeque<Vec<Job>>,
     on_watch: VecDeque<Vec<Job>>,
     radios: VecDeque<RadioState>,
-    binds: VecDeque<Bind>,
+    pub(super) binds: VecDeque<Bind>,
     switch_ok: bool,
     set_ok: bool,
     audio: bool,
     /// What the system answers to the permission request.
-    access: Access,
-    log: Vec<String>,
+    pub(super) access: Access,
+    pub(super) log: Vec<String>,
 }
 
 impl Fake {
-    fn new(on_radio: Vec<Vec<Job>>) -> (Self, Receiver<Job>) {
+    pub(super) fn new(on_radio: Vec<Vec<Job>>) -> (Self, Receiver<Job>) {
         let (jobs, queue) = channel();
         let fake = Self {
             jobs: Some(jobs),
@@ -52,7 +52,7 @@ impl Fake {
         }
     }
 
-    fn count(&self, what: &str) -> usize {
+    pub(super) fn count(&self, what: &str) -> usize {
         self.log.iter().filter(|l| *l == what).count()
     }
 }
@@ -105,7 +105,7 @@ impl Backend for Fake {
 
 /// Runs the loop on a fake as generation `generation` (`None`: the current one) until it stops; returns the fake and
 /// the states that the loop announced (the shared state as read at each `notify`).
-fn run_fake(
+pub(super) fn run_fake(
     mut fake: Fake,
     queue: &Receiver<Job>,
     timing: Timing,
@@ -120,7 +120,7 @@ fn run_fake(
 }
 
 /// Resets the globals the loop writes (the tests run one at a time).
-fn fresh() {
+pub(super) fn fresh() {
     stop();
 }
 
@@ -162,59 +162,6 @@ fn a_burst_of_jobs_is_one_read() {
         "one bind (the first job's, and the burst's), one read for all"
     );
     assert_eq!(announced.len(), 1);
-}
-
-#[test]
-fn the_permission_is_asked_for_only_when_the_popover_opens() {
-    let _one = lock(&ONE_AT_A_TIME);
-    fresh();
-    let script = vec![vec![Job::Refresh], vec![Job::PopoverOpen], vec![Job::Stop]];
-    let (mut fake, queue) = Fake::new(script);
-    fake.binds.push_back(Bind::Ready(Access::Unknown));
-    let (fake, announced) = run_fake(fake, &queue, FAST, None);
-    let at = |what: &str| fake.log.iter().position(|l| l == what).unwrap();
-    assert_eq!(fake.count("access"), 1);
-    assert!(at("bind") < at("access"), "not at the bind");
-    assert_eq!(announced.last().map(|s| s.access), Some(Access::Allowed));
-    assert_eq!(announced[0].access, Access::Unknown, "until it is asked");
-}
-
-#[test]
-fn a_bar_with_no_popover_never_asks_for_the_permission() {
-    let _one = lock(&ONE_AT_A_TIME);
-    fresh();
-    let (mut fake, queue) = Fake::new(vec![vec![Job::Refresh], vec![Job::Stop]]);
-    fake.binds.push_back(Bind::Ready(Access::Unknown));
-    let (fake, _) = run_fake(fake, &queue, FAST, None);
-    assert_eq!(fake.count("access"), 0);
-}
-
-#[test]
-fn an_unknown_answer_is_not_asked_again_until_the_popover_opens_anew() {
-    let _one = lock(&ONE_AT_A_TIME);
-    fresh();
-    let script = vec![
-        vec![Job::PopoverOpen],
-        vec![Job::Refresh],
-        vec![Job::Refresh],
-        vec![Job::PopoverClosed],
-        vec![Job::PopoverOpen],
-        vec![Job::Stop],
-    ];
-    let (mut fake, queue) = Fake::new(script);
-    fake.binds.push_back(Bind::Ready(Access::Unknown));
-    fake.access = Access::Unknown;
-    let (fake, _) = run_fake(fake, &queue, FAST, None);
-    assert_eq!(fake.count("access"), 2, "once per open");
-}
-
-#[test]
-fn a_known_permission_is_not_asked_for_again() {
-    let _one = lock(&ONE_AT_A_TIME);
-    fresh();
-    let (fake, queue) = Fake::new(vec![vec![Job::PopoverOpen], vec![Job::Stop]]);
-    let (fake, _) = run_fake(fake, &queue, FAST, None);
-    assert_eq!(fake.count("access"), 0, "the bind already brought it");
 }
 
 #[test]
