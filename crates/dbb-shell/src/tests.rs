@@ -139,6 +139,34 @@ fn standalone_takes_the_development_options() {
 }
 
 #[test]
+fn the_keyboard_bluetooth_and_stats_popovers_can_be_opened_and_pinned_from_the_command_line() {
+    for (name, kind) in [
+        ("keyboard", app::DevPopover::Keyboard),
+        ("bluetooth", app::DevPopover::Bluetooth),
+        ("stats", app::DevPopover::Stats),
+    ] {
+        let dev = DevOpts {
+            pin_popovers: vec![kind],
+            ..DevOpts::default()
+        };
+        assert_eq!(
+            args(&["--guard", "3", "--pin-popover", name]),
+            Ok(Command::Run(Mode::Guard(3), dev)),
+            "--pin-popover {name}"
+        );
+        let dev = DevOpts {
+            open_popover: Some(kind),
+            ..DevOpts::default()
+        };
+        assert_eq!(
+            args(&["--standalone", "--open-popover", name]),
+            Ok(Command::Run(Mode::Standalone, dev)),
+            "--open-popover {name}"
+        );
+    }
+}
+
+#[test]
 fn pin_popover_is_repeatable_and_works_standalone_and_under_the_guard() {
     use app::DevPopover::{Battery, Calendar, Volume};
     let dev = DevOpts {

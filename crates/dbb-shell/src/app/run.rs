@@ -75,6 +75,7 @@ impl App {
         crate::network::stop();
         crate::battery::stop();
         crate::display::stop();
+        self.stop_status_workers();
         crate::media::stop();
         // The host's window goes and the apps are told (bounded wait), then the guard: it has nothing left to undo. A host that
         // did not end in time leaves the guard at 1, so the guard tells the apps when this process is gone.
@@ -242,6 +243,9 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
         a.sync_network();
         a.sync_battery();
         a.sync_display();
+        a.sync_keyboard();
+        a.sync_bluetooth();
+        a.sync_stats();
         a.sync_tray();
         a.sync_media();
         a.sync_switcher();
@@ -373,6 +377,7 @@ fn new_app(
         popup_dock: None,
         relayout: RelayoutBackoff::default(),
         switch: super::switch::SwitchState::new(),
+        status: Default::default(),
     }
 }
 

@@ -3,19 +3,20 @@
 use dbb_glass::{Alpha, Fill, RectF};
 use dbb_win::glyph::{self, Glyph};
 
+use super::paint_status::{paint_bluetooth, paint_stats};
 use super::paint_tray::{paint_tray_glyphs, tray_icon_quads, TrayPaint};
 use super::plates::plate_quad;
 use super::{
     GlyphPx, IMAGE_BATTERY, IMAGE_BELL, IMAGE_DISPLAY, IMAGE_LOGO, IMAGE_NETWORK, IMAGE_VOLUME,
-    ITEMS, QUAD_BATTERY, QUAD_BATTERY_SHADOW, QUAD_BELL, QUAD_BELL_SHADOW, QUAD_DISPLAY,
-    QUAD_DISPLAY_PLATE, QUAD_DISPLAY_SHADOW, QUAD_LOGO, QUAD_LOGO_SHADOW, QUAD_MORE_PLATE,
-    QUAD_NETWORK, QUAD_NETWORK_SHADOW, QUAD_TRAY_PLATE, QUAD_VOLUME, QUAD_VOLUME_SHADOW,
-    TEXT_BATTERY, TEXT_CLOCK, TEXT_MEDIA_ARTIST, TEXT_MEDIA_TITLE, TEXT_NAME, TEXT_SHADOW,
-    TEXT_TITLE, Z_CONTENT,
+    ITEMS, QUAD_BATTERY, QUAD_BATTERY_SHADOW, QUAD_BELL, QUAD_BELL_SHADOW, QUAD_BLUETOOTH_PLATE,
+    QUAD_DISPLAY, QUAD_DISPLAY_PLATE, QUAD_DISPLAY_SHADOW, QUAD_KEYBOARD_PLATE, QUAD_LOGO,
+    QUAD_LOGO_SHADOW, QUAD_MORE_PLATE, QUAD_NETWORK, QUAD_NETWORK_SHADOW, QUAD_STATS_PLATE,
+    QUAD_TRAY_PLATE, QUAD_VOLUME, QUAD_VOLUME_SHADOW, TEXT_BATTERY, TEXT_CLOCK, TEXT_KEYBOARD,
+    TEXT_MEDIA_ARTIST, TEXT_MEDIA_TITLE, TEXT_NAME, TEXT_SHADOW, TEXT_TITLE, Z_CONTENT,
 };
 use crate::bar::Rect;
 use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
-use crate::top_bar::compose::{Area, Frame, Item};
+use crate::top_bar::compose::{Area, Frame, Item, Label};
 use crate::top_bar::input;
 use crate::top_bar::style::{self, Ink};
 use crate::top_bar::tray_motion::Drawn;
@@ -52,7 +53,7 @@ impl GlyphBox {
 
 /// A glyph of the bar at rest: [`glyph_quads_at`] in its box. `None` for `rect`: the glyph is gone.
 #[allow(clippy::too_many_arguments)]
-fn glyph_quads(
+pub(super) fn glyph_quads(
     glass: &mut GlassWindow,
     which: Glyph,
     rect: Option<Rect>,
@@ -147,46 +148,59 @@ pub(super) fn paint(
     };
     let moving = tray.motion.as_ref().map(|m| m.drawn);
     paint_labels(glass, frame, &colours);
+    paint_stats(glass, frame, &colours);
     paint_plates(glass, frame, pointer, ink_of);
     paint_glyphs(glass, frame, glyphs, &colours, moving);
     tray_icon_quads(glass, frame, tray, colours(Item::TrayIcon(0)).0);
 }
 
-/// The texts: name, title, clock, battery percentage, and the media item's title and artist.
+/// The texts: name, title, clock, keyboard layout, battery percentage, and the media item's title and artist.
 fn paint_labels(glass: &mut GlassWindow, frame: &Frame, colours: &Colours<'_>) {
     let labels = [
         (TEXT_NAME, &frame.name, Item::AppName),
         (TEXT_TITLE, &frame.title, Item::AppName),
         (TEXT_CLOCK, &frame.clock, Item::Clock),
+        (TEXT_KEYBOARD, &frame.keyboard_text, Item::Keyboard),
         (TEXT_BATTERY, &frame.battery_text, Item::Battery),
         (TEXT_MEDIA_TITLE, &frame.media_title, Item::MediaInfo),
         (TEXT_MEDIA_ARTIST, &frame.media_artist, Item::MediaInfo),
     ];
     for (slot, label, item) in labels {
-        let Some(l) = label else {
-            glass.clear_text(slot);
-            continue;
-        };
-        let (colour, shadow) = colours(item);
-        // No shadow in high contrast: the style without one is cheaper and sharper.
-        let shadowed = shadow[3] > 0.0;
-        let spec = TextSpec {
-            text: &l.text,
-            style: if shadowed {
-                l.style.with_shadow(TEXT_SHADOW)
-            } else {
-                l.style
-            },
-            origin: l.origin,
-            colour,
-            z: Z_CONTENT,
-            opacity: l.opacity,
-            shadow_colour: shadow,
-        };
-        if let Err(e) = glass.set_text(slot, &spec) {
-            log::debug!("top bar text {slot} ({:?}): {e}", l.text);
-            glass.clear_text(slot);
-        }
+        paint_label(glass, slot, label.as_ref(), item, colours);
+    }
+}
+
+/// One text slot: `label` in the colours of `item`'s ink, or the slot cleared.
+pub(super) fn paint_label(
+    glass: &mut GlassWindow,
+    slot: usize,
+    label: Option<&Label>,
+    item: Item,
+    colours: &Colours<'_>,
+) {
+    let Some(l) = label else {
+        glass.clear_text(slot);
+        return;
+    };
+    let (colour, shadow) = colours(item);
+    // No shadow in high contrast: the style without one is cheaper and sharper.
+    let shadowed = shadow[3] > 0.0;
+    let spec = TextSpec {
+        text: &l.text,
+        style: if shadowed {
+            l.style.with_shadow(TEXT_SHADOW)
+        } else {
+            l.style
+        },
+        origin: l.origin,
+        colour,
+        z: Z_CONTENT,
+        opacity: l.opacity,
+        shadow_colour: shadow,
+    };
+    if let Err(e) = glass.set_text(slot, &spec) {
+        log::debug!("top bar text {slot} ({:?}): {e}", l.text);
+        glass.clear_text(slot);
     }
 }
 
@@ -210,13 +224,20 @@ fn paint_plates(
     }
     // The plates of the tray icons and of the "more" item: they come and go with the row.
     let plate_of = |item: Item| frame.areas.iter().find(|a: &&Area| a.item == item);
-    let display = Item::Display;
-    match plate_of(display) {
-        Some(a) if pointer.hover == Some(display) || pressed == Some(display) => glass.set_quad(
-            QUAD_DISPLAY_PLATE,
-            plate_quad(a.rect, pressed == Some(display), ink_of(display)),
-        ),
-        _ => glass.clear_quad(QUAD_DISPLAY_PLATE),
+    // The items whose plates are not among the first eight slots.
+    for (item, slot) in [
+        (Item::Display, QUAD_DISPLAY_PLATE),
+        (Item::Keyboard, QUAD_KEYBOARD_PLATE),
+        (Item::Bluetooth, QUAD_BLUETOOTH_PLATE),
+        (Item::Stats, QUAD_STATS_PLATE),
+    ] {
+        match plate_of(item) {
+            Some(a) if pointer.hover == Some(item) || pressed == Some(item) => glass.set_quad(
+                slot,
+                plate_quad(a.rect, pressed == Some(item), ink_of(item)),
+            ),
+            _ => glass.clear_quad(slot),
+        }
     }
     let more = Item::TrayMore;
     match plate_of(more) {
@@ -334,6 +355,7 @@ fn paint_status_glyphs(
         colour,
         glyph_shadow,
     );
+    paint_bluetooth(glass, frame, glyphs, colours);
     // The battery has a drawing per level, charging state and alert: another one is rasterised again at the same size.
     let (colour, glyph_shadow) = glyph_colours(colours, Item::Battery);
     let battery = frame.battery.map(|(_, g)| g);

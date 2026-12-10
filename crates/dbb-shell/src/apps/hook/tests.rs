@@ -37,10 +37,28 @@ fn shell_hook_codes_map_to_actions() {
     assert_eq!(shell(HSHELL_RUDEAPPACTIVATED), Action::Activated(5));
     assert_eq!(shell(HSHELL_FLASH), Action::Flash(5));
     assert_eq!(shell(HSHELL_MONITORCHANGED), Action::Monitor(5));
-    // GETMINRECT, TASKMAN, LANGUAGE, SYSMENU, APPCOMMAND ...
-    for code in [5, 7, 8, 9, 12, 0x8010] {
+    // The keyboard language: the "window" is the layout handle.
+    assert_eq!(shell(HSHELL_LANGUAGE), Action::Language(5));
+    // GETMINRECT, TASKMAN, SYSMENU, APPCOMMAND ...
+    for code in [5, 7, 9, 12, 0x8010] {
         assert_eq!(shell(code), Action::Ignore, "{code}");
     }
+}
+
+#[test]
+fn a_layout_handle_is_never_taken_for_a_window_of_the_tracker() {
+    let mut s = Shared::default();
+    s.push(Raw::Shell {
+        code: HSHELL_LANGUAGE,
+        hwnd: 0x0409_0409,
+    });
+    assert!(s.known.is_empty(), "only windows are known");
+    s.push(Raw::Shell {
+        code: HSHELL_WINDOWCREATED,
+        hwnd: 7,
+    });
+    assert!(s.known.contains(&7));
+    assert_eq!(s.queue.len(), 2, "the language message is queued");
 }
 
 #[test]
@@ -72,6 +90,7 @@ fn every_action_has_its_own_step_name() {
         Action::Title(1),
         Action::Monitor(1),
         Action::Minimized(1, true),
+        Action::Language(1),
         Action::Ignore,
     ];
     let names: HashSet<&str> = all.iter().map(|a| a.step_name()).collect();

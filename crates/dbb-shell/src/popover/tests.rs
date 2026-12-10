@@ -126,6 +126,9 @@ fn a_request_hands_out_its_anchor() {
     assert_eq!(Request::Network { anchor: a }.anchor(), a);
     assert_eq!(Request::Battery { anchor: a }.anchor(), a);
     assert_eq!(Request::Display { anchor: a }.anchor(), a);
+    assert_eq!(Request::Keyboard { anchor: a }.anchor(), a);
+    assert_eq!(Request::Bluetooth { anchor: a }.anchor(), a);
+    assert_eq!(Request::Stats { anchor: a }.anchor(), a);
     assert_eq!(Request::Tray { anchor: a }.anchor(), a);
     assert_eq!(Request::Media { anchor: a }.anchor(), a);
 }
@@ -140,12 +143,27 @@ fn each_widget_has_its_own_pin_id_and_the_dev_flag_names_them() {
         Request::Network { anchor: a }.id(),
         Request::Battery { anchor: a }.id(),
         Request::Display { anchor: a }.id(),
+        Request::Keyboard { anchor: a }.id(),
+        Request::Bluetooth { anchor: a }.id(),
+        Request::Stats { anchor: a }.id(),
         Request::Tray { anchor: a }.id(),
         Request::Media { anchor: a }.id(),
     ];
     assert_eq!(
         ids,
-        ["calendar", "about", "volume", "network", "battery", "display", "tray", "media"]
+        [
+            "calendar",
+            "about",
+            "volume",
+            "network",
+            "battery",
+            "display",
+            "keyboard",
+            "bluetooth",
+            "stats",
+            "tray",
+            "media"
+        ]
     );
     for id in ids {
         assert!(
@@ -158,6 +176,40 @@ fn each_widget_has_its_own_pin_id_and_the_dev_flag_names_them() {
         Request::DisplayConfirm { anchor: a }.id(),
         crate::display::CONFIRM_ID
     );
+}
+
+#[test]
+fn the_keyboard_bluetooth_and_stats_popovers_carry_their_pin_ids_and_leave_room_for_the_pin() {
+    use pin::Pinnable;
+
+    let work = dbb_win::backdrop::Rect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    let anchor = Anchor::Point { x: 1000, y: 40 };
+    let mut keyboard = keyboard::Keyboard::new(anchor, work, 96);
+    let mut bluetooth = bluetooth::Bluetooth::new(anchor, work, 96);
+    let mut stats = stats::Stats::new(anchor, work, 96);
+    let popovers: [(&str, &mut dyn Pinnable); 3] = [
+        ("keyboard", &mut keyboard),
+        ("bluetooth", &mut bluetooth),
+        ("stats", &mut stats),
+    ];
+    for (id, popover) in popovers {
+        assert_eq!(popover.id(), id);
+        // One window; the pin button is inside the glass, in its first row.
+        let plan = popover.plan();
+        assert_eq!(plan.len(), 1, "{id}");
+        let (w, h) = (plan[0].glass.width(), plan[0].glass.height());
+        let pin = popover.pin_rect();
+        assert!(
+            pin.x >= 0 && pin.y >= 0 && pin.x + pin.w <= w && pin.y + pin.h <= h && pin.w > 0,
+            "{id}: {pin:?} in {w}x{h}"
+        );
+        assert!(plan[0].glass.left >= work.left && plan[0].glass.right <= work.right);
+    }
 }
 
 #[test]

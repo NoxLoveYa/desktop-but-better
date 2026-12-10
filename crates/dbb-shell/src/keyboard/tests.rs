@@ -1,0 +1,121 @@
+use dbb_win::keyboard::Kind;
+use windows::core::GUID;
+
+use super::*;
+
+const FR: Hkl = 0x040C_040C;
+const US: Hkl = 0x0409_0409;
+const JP: Hkl = 0x0411_0411;
+
+fn entry(hkl: Hkl, code: &str, name: &str) -> Entry {
+    Entry {
+        kind: Kind::Layout,
+        langid: (hkl & 0xFFFF) as u16,
+        hkl,
+        clsid: GUID::zeroed(),
+        profile: GUID::zeroed(),
+        code: code.into(),
+        language: String::new(),
+        name: name.into(),
+    }
+}
+
+fn state(entries: Vec<Entry>) -> State {
+    State {
+        entries,
+        tsf: true,
+        per_window: false,
+    }
+}
+
+fn two() -> State {
+    state(vec![
+        entry(FR, "FR", "French"),
+        entry(US, "EN", "United States-International with a long name"),
+    ])
+}
+
+// --- the foreground window the layout is read from ---------------------------------------------------------------
+
+#[test]
+fn a_foreground_window_of_another_program_is_the_one_the_layout_is_read_from() {
+    assert_eq!(next_foreground(5, 9, false), 9);
+    assert_eq!(next_foreground(0, 9, false), 9);
+}
+
+#[test]
+fn our_own_windows_never_become_the_one_the_layout_is_read_from() {
+    // The popover the user clicked in, a bar, the launcher: the app the user came from stays.
+    assert_eq!(next_foreground(5, 9, true), 5);
+    assert_eq!(next_foreground(0, 9, true), 0);
+}
+
+#[test]
+fn no_foreground_window_keeps_the_last_one() {
+    assert_eq!(next_foreground(5, 0, false), 5);
+    assert_eq!(next_foreground(5, 0, true), 5);
+}
+
+// --- the text ----------------------------------------------------------------------------------------------------
+
+#[test]
+fn one_input_method_or_none_hides_the_item() {
+    assert_eq!(
+        item_for(&state(vec![]), Some(FR), KeyboardLabel::Code),
+        None
+    );
+    let one = state(vec![entry(FR, "FR", "French")]);
+    assert_eq!(item_for(&one, Some(FR), KeyboardLabel::Code), None);
+    assert_eq!(item_for(&one, Some(FR), KeyboardLabel::Name), None);
+}
+
+#[test]
+fn two_input_methods_show_the_code_of_the_current_one() {
+    assert_eq!(
+        item_for(&two(), Some(US), KeyboardLabel::Code).as_deref(),
+        Some("EN")
+    );
+    assert_eq!(
+        item_for(&two(), Some(FR), KeyboardLabel::Code).as_deref(),
+        Some("FR")
+    );
+}
+
+#[test]
+fn a_layout_that_is_not_in_the_list_shows_its_language() {
+    // The Japanese layout an app loaded: no entry, the language id's own code.
+    let text = item_for(&two(), Some(JP), KeyboardLabel::Code).unwrap();
+    assert_eq!(text.to_uppercase(), text);
+    assert!(!text.is_empty());
+}
+
+#[test]
+fn a_layout_that_could_not_be_read_shows_the_first_entry() {
+    assert_eq!(
+        item_for(&two(), None, KeyboardLabel::Code).as_deref(),
+        Some("FR")
+    );
+}
+
+#[test]
+fn the_name_label_shows_the_layout_name_cut_at_eighteen_characters() {
+    assert_eq!(
+        item_for(&two(), Some(FR), KeyboardLabel::Name).as_deref(),
+        Some("French")
+    );
+    let long = item_for(&two(), Some(US), KeyboardLabel::Name).unwrap();
+    assert_eq!(long.chars().count(), NAME_CHARS);
+    assert_eq!(long, "United States-Int…");
+    // Exactly eighteen stays whole.
+    assert_eq!(cut("123456789012345678"), "123456789012345678");
+    assert_eq!(cut("1234567890123456789"), "12345678901234567…");
+}
+
+#[test]
+fn a_nameless_entry_shows_its_code_under_the_name_label() {
+    let s = state(vec![entry(FR, "FR", ""), entry(US, "EN", "English")]);
+    assert_eq!(
+        item_for(&s, Some(FR), KeyboardLabel::Name).as_deref(),
+        Some("FR")
+    );
+}

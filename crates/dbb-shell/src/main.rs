@@ -14,12 +14,14 @@ mod apps;
 mod backdrop_timer;
 mod bar;
 mod battery;
+mod bluetooth;
 mod clock;
 mod display;
 mod dock;
 mod fullscreen;
 mod glass_window;
 mod guard;
+mod keyboard;
 mod launcher;
 mod logger;
 mod media;
@@ -35,6 +37,7 @@ mod reentry;
 mod refraction_triggers;
 mod settings_watch;
 mod sha256;
+mod stats;
 mod switcher;
 mod top_bar;
 mod trace;
@@ -86,8 +89,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
     // `--simulate-removal <n>` (the glass device is removed once after n seconds: the recovery's live check),
     // `--sim-cursor <monitor>@<seconds>[,...]` (the dock's follow mode reads this script instead of the cursor),
     // `--show-label <index>` (every dock shows the name label of its item `index` without a hover),
-    // `--open-popover calendar|about|volume|network|battery|tray|media|display` (that popover opens under the first top bar
-    // once the bars are up). `--pin-popover calendar|about|volume|network|battery|tray|media|display`, repeatable, in
+    // `--open-popover calendar|about|volume|network|battery|tray|media|display|keyboard|bluetooth|stats` (that popover opens under the first top bar
+    // once the bars are up). `--pin-popover calendar|about|volume|network|battery|tray|media|display|keyboard|bluetooth|stats`, repeatable, in
     // `--guard` runs too: that popover
     // opens pinned and stays on screen (debugging).
     let mut dev = DevOpts::default();
@@ -107,7 +110,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
         if pin {
             let kind = app::DevPopover::parse(&value)
-                .ok_or_else(|| format!("--pin-popover: {value:?} is not calendar, about, volume, network, battery, tray, media or display"))?;
+                .ok_or_else(|| format!("--pin-popover: {value:?} is not calendar, about, volume, network, battery, tray, media, display, keyboard, bluetooth or stats"))?;
             if !dev.pin_popovers.contains(&kind) {
                 dev.pin_popovers.push(kind);
             }
@@ -122,7 +125,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
         } else if arg == "--open-popover" {
             dev.open_popover = Some(
                 app::DevPopover::parse(&value)
-                    .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network, battery, tray, media or display"))?,
+                    .ok_or_else(|| format!("--open-popover: {value:?} is not calendar, about, volume, network, battery, tray, media, display, keyboard, bluetooth or stats"))?,
             );
         } else if arg == "--simulate-removal" {
             dev.simulate_removal = Some(value.parse::<u32>().ok().filter(|s| *s > 0).ok_or_else(

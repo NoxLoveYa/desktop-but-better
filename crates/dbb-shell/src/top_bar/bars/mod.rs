@@ -16,18 +16,20 @@
 //! click does), `tray_state` (the tray row's state, the chevron's toggle and write), `tray_anim` (the row's motion: the
 //! animator and the frames of the top bars' clock), `media_state` (the media item: what it draws, its cover and icon),
 //! `present` (laying a bar out and placing it), `paint` (the content of a bar's window), `paint_tray` (the tray row's part
-//! of it), `paint_media` (the media item's), `volume_slider` (the media item's volume slider: its watcher, drag and wheel), `plates` (plates, ink and the strip's line), `platform` (timers, Start), `slots` (the numbers of the window's text,
+//! of it), `paint_media` (the media item's), `paint_status` (the keyboard, Bluetooth and stats items'), `status_items` (what those three show), `volume_slider` (the media item's volume slider: its watcher, drag and wheel), `plates` (plates, ink and the strip's line), `platform` (timers, Start), `slots` (the numbers of the window's text,
 //! image and quad slots). This file holds the types they share.
 
 mod media_state;
 mod paint;
 mod paint_media;
+mod paint_status;
 mod paint_tray;
 mod plates;
 mod platform;
 mod pointer;
 mod present;
 mod slots;
+mod status_items;
 mod top_bars;
 mod tray_anim;
 mod tray_rects;
@@ -49,7 +51,7 @@ use media_state::MediaDraw;
 use slots::*;
 use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
 
-use super::compose::{Frame, Inputs, Item, Measure};
+use super::compose::{Frame, Inputs, Item, Measure, StatsInputs};
 use super::input::{self, Button};
 use super::style::Ink;
 use super::tray_motion::live;
@@ -191,7 +193,10 @@ enum Action {
     /// The brightness sun: the display popover (a left click only; no wheel).
     DisplayPopover,
     NetworkPopover,
+    BluetoothPopover,
     BatteryPopover,
+    KeyboardPopover,
+    StatsPopover,
     /// The tray popover with every icon (the "more" item, and a right click on the chevron).
     TrayPopover,
     /// The chevron: the tray icons are shown or hidden.
@@ -206,7 +211,8 @@ enum Action {
 
 /// The click table (`shell-design.md` 6.4): the Windows glyph left Start, right the dbb menu; app name the app menu;
 /// clock our calendar popover (W12); bell the notification centre; the speaker the volume popover, the brightness sun the
-/// display popover (a left click only), the network glyph the network popover, the battery the battery popover; the tray chevron shows or hides the tray icons (left) or opens
+/// display popover (a left click only), the network glyph the network popover, the Bluetooth rune, the battery, the keyboard
+/// language and the stats their own popovers (a left click only, no wheel); the tray chevron shows or hides the tray icons (left) or opens
 /// the tray popover (right), and so does the "more" item (M3). A click on a tray icon is the app's, not in this table. The
 /// media item's cover and text open its popover (either button); its three buttons send a command (left button only).
 fn action(button: Button, item: Item) -> Option<Action> {
@@ -218,7 +224,10 @@ fn action(button: Button, item: Item) -> Option<Action> {
         (Button::Left, Item::Volume) => Some(Action::VolumePopover),
         (Button::Left, Item::Display) => Some(Action::DisplayPopover),
         (Button::Left, Item::Network) => Some(Action::NetworkPopover),
+        (Button::Left, Item::Bluetooth) => Some(Action::BluetoothPopover),
         (Button::Left, Item::Battery) => Some(Action::BatteryPopover),
+        (Button::Left, Item::Keyboard) => Some(Action::KeyboardPopover),
+        (Button::Left, Item::Stats) => Some(Action::StatsPopover),
         (Button::Left, Item::Tray) => Some(Action::TrayToggle),
         (Button::Right, Item::Tray) | (Button::Left, Item::TrayMore) => Some(Action::TrayPopover),
         (Button::Left, Item::Logo) => Some(Action::Start),
@@ -254,6 +263,9 @@ struct GlyphPx {
     network: u32,
     /// The glyph the network image holds (its size is `network`): another one is rasterised again.
     network_glyph: Option<Glyph>,
+    bluetooth: u32,
+    /// The glyph the Bluetooth image holds (its size is `bluetooth`): another one is rasterised again.
+    bluetooth_glyph: Option<Glyph>,
     battery: u32,
     /// The glyph the battery image holds (its size is `battery`): another one is rasterised again.
     battery_glyph: Option<Glyph>,
@@ -317,6 +329,12 @@ struct Status {
     display: bool,
     /// The glyph the network item shows; `None`: no item (the setting is off, or the network service does not answer).
     network: Option<Glyph>,
+    /// The glyph the Bluetooth item shows; `None`: no item (the setting is off, or the PC has no Bluetooth).
+    bluetooth: Option<Glyph>,
+    /// The keyboard item's text; `None`: no item (the setting is off, or one input method).
+    keyboard: Option<String>,
+    /// The stats item's segments; `None`: no item (the setting is off, every value is off, or the worker failed).
+    stats: Option<StatsInputs>,
     /// The battery glyph and percentage; `None`: no item (the setting is off, or the machine has no battery).
     battery: Option<crate::battery::Item>,
     /// The tray row (`top_bar.tray` is on and a tray icon is visible); `None`: no chevron.

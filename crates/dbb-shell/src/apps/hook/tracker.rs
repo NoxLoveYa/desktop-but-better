@@ -302,6 +302,11 @@ impl Tracker {
                     .apply(Event::Minimized { hwnd: h, minimized }, now)
             }
             Action::Title(_) | Action::Monitor(_) | Action::Minimized(..) => Delta::default(),
+            // Not a window event: the keyboard item reads the layout of the app in front again (no model change).
+            Action::Language(_) => {
+                crate::keyboard::language_changed();
+                Delta::default()
+            }
         }
     }
 

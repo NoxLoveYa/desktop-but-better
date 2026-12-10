@@ -374,6 +374,9 @@ fn frame_of(n: u32) -> (Frame, Option<crate::top_bar::tray_motion::Layout>) {
             volume: None,
             display: false,
             network: None,
+            bluetooth: None,
+            keyboard: None,
+            stats: None,
             battery: None,
             tray: Some(TrayRow {
                 expanded: true,

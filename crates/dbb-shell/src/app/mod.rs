@@ -23,6 +23,7 @@ mod popovers;
 mod proc;
 mod run;
 mod shell;
+mod status;
 mod summon;
 mod switch;
 
@@ -122,6 +123,9 @@ pub enum DevPopover {
     Tray,
     Media,
     Display,
+    Keyboard,
+    Bluetooth,
+    Stats,
 }
 
 impl DevPopover {
@@ -135,6 +139,9 @@ impl DevPopover {
             "tray" => Some(Self::Tray),
             "media" => Some(Self::Media),
             "display" => Some(Self::Display),
+            "keyboard" => Some(Self::Keyboard),
+            "bluetooth" => Some(Self::Bluetooth),
+            "stats" => Some(Self::Stats),
             _ => None,
         }
     }
@@ -218,6 +225,8 @@ struct App {
     watching: bool,
     /// `quit` ran: the UI is ending, so a launcher message still in the queue opens nothing (`launch`).
     quitting: bool,
+    /// What the keyboard layout, Bluetooth and stats items know that is not in a setting (`status`).
+    status: status::StatusState,
 }
 
 /// The device of the monitor that holds the screen point (`x`, `y`) (an anchor's point), if any does.

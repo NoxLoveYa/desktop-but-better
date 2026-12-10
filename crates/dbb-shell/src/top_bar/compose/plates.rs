@@ -15,7 +15,10 @@ pub fn has_plate(b: &ItemBackground, item: Item) -> bool {
         Item::Volume => b.volume,
         Item::Display => b.display,
         Item::Network => b.network,
+        Item::Bluetooth => b.bluetooth,
         Item::Battery => b.battery,
+        Item::Keyboard => b.keyboard,
+        Item::Stats => b.stats,
         Item::Tray => b.tray,
         // The inline icons and the "more" item get the hover plate only, no glass plate.
         Item::TrayIcon(_) | Item::TrayMore => false,
