@@ -151,6 +151,8 @@ pub struct TopBar {
     /// The slider for the playing app's own volume after the media item's buttons. Used only while `media` is on; it is
     /// shown while the bar has room and the app has an audio session.
     pub media_volume: bool,
+    /// The display status item (brightness, HDR and display mode in a popover) in the right group, left of the speaker.
+    pub display: bool,
     /// The volume status item (speaker icon, wheel, popover) in the right group.
     pub volume: bool,
     /// The network status item (Wi-Fi bars, Ethernet, no connection; popover with the Wi-Fi list) in the right group.
@@ -214,6 +216,8 @@ pub struct ItemBackground {
     pub clock: bool,
     /// The tray chevron.
     pub tray: bool,
+    /// The display icon.
+    pub display: bool,
     pub volume: bool,
     pub network: bool,
     /// The battery glyph and its percentage.
@@ -230,6 +234,7 @@ impl ItemBackground {
             || self.app
             || self.clock
             || self.tray
+            || self.display
             || self.volume
             || self.network
             || self.battery
@@ -394,6 +399,7 @@ impl Default for TopBar {
             media_artist: true,
             media_cover: true,
             media_volume: true,
+            display: true,
             volume: true,
             network: true,
             battery: true,
