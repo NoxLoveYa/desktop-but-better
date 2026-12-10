@@ -153,3 +153,15 @@ choice_enum! {
         Recent => "recent",
     } default List
 }
+
+choice_enum! {
+    /// `launcher.web_engine`: the engine the launcher's `?` opens in the browser (`docs/launcher-extras.md` 3.4).
+    WebEngine {
+        /// No account, no personalised tracking (default).
+        DuckDuckGo => "duckduckgo",
+        Google => "google",
+        Bing => "bing",
+        Brave => "brave",
+        Startpage => "startpage",
+    } default DuckDuckGo
+}

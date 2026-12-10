@@ -304,7 +304,7 @@ fn is_topmost(h: Hwnd) -> bool {
 }
 
 /// `GetTickCount` of the last input of the session (keyboard or mouse); `None` when the system does not say.
-pub(super) fn last_input_tick() -> Option<u32> {
+pub(crate) fn last_input_tick() -> Option<u32> {
     let mut info = LASTINPUTINFO {
         cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,

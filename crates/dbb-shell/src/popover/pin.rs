@@ -243,8 +243,16 @@ impl<C: Pinnable> Content for Pin<C> {
         self.inner.gives_foreground()
     }
 
+    fn expects_system_change(&mut self, dpi: Option<u32>) -> bool {
+        self.inner.expects_system_change(dpi)
+    }
+
     fn opened(&mut self) -> TimerRequest {
         self.inner.opened()
+    }
+
+    fn visibility(&mut self, shown: bool) -> TimerRequest {
+        self.inner.visibility(shown)
     }
 
     fn closed(&mut self, reason: CloseReason) {

@@ -49,7 +49,7 @@ fn calc_row() -> Row {
 fn rows(entries: &[Entry], query: &str, calc: Option<Row>, files: &[Doc]) -> Vec<Row> {
     let mut out = Vec::new();
     rank(entries, &fold(query), &Usage::default(), 0, true, &mut out);
-    sections(&out, entries, calc, files)
+    sections(&out, entries, calc, Windows::default(), files)
 }
 
 fn titles(rows: &[Row]) -> Vec<(Section, &str)> {
@@ -180,7 +180,7 @@ fn row_content_per_kind() {
 
 #[test]
 fn file_rows() {
-    let r = sections(&[], &[], None, &[doc(3)]);
+    let r = sections(&[], &[], None, Windows::default(), &[doc(3)]);
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].section, Section::Files);
     assert_eq!(r[0].kind, Kind::File);
@@ -192,9 +192,93 @@ fn file_rows() {
 
 #[test]
 fn nothing_gives_nothing() {
-    assert!(sections(&[], &[], None, &[]).is_empty());
+    assert!(sections(&[], &[], None, Windows::default(), &[]).is_empty());
     let f = Folded::default();
     let mut out = vec![(0, 0)];
     rank(&[], &f, &Usage::default(), 0, false, &mut out);
-    assert!(sections(&out, &[], None, &[]).is_empty());
+    assert!(sections(&out, &[], None, Windows::default(), &[]).is_empty());
+}
+
+fn win(hwnd: i64, title: &str, app: &str, key: Option<&str>) -> WinItem {
+    WinItem {
+        hwnd,
+        title: title.to_owned(),
+        app: app.to_owned(),
+        app_key: key.map(str::to_owned),
+        icon: Some(Target::Path(format!("C:\\{app}.exe"))),
+        place: "Monitor 2".to_owned(),
+        minimized: true,
+        elevated: false,
+    }
+}
+
+fn rows_with_windows(entries: &[Entry], items: &[WinItem], query: &str, files: &[Doc]) -> Vec<Row> {
+    let mut out = Vec::new();
+    rank(entries, &fold(query), &Usage::default(), 0, true, &mut out);
+    let ranked = crate::windows::rank_windows(items, &fold(query));
+    let win = Windows {
+        items,
+        ranked: &ranked,
+    };
+    sections(&out, entries, None, win, files)
+}
+
+#[test]
+fn a_running_app_gives_its_latest_window_as_the_top_hit_and_stays_in_apps() {
+    let e = vec![entry(Kind::App, "Discord", "app:discord")];
+    let w = [
+        win(11, "#general - Discord", "Discord", Some("app:discord")),
+        win(12, "#random - Discord", "Discord", Some("app:discord")),
+    ];
+    let r = rows_with_windows(&e, &w, "discord", &[]);
+    assert_eq!(
+        titles(&r),
+        [
+            (Section::TopHit, "#general - Discord"),
+            (Section::Apps, "Discord"),
+            (Section::Windows, "#random - Discord"),
+        ]
+    );
+    assert_eq!(r[0].key, "win:11");
+    assert_eq!(r[0].kind, Kind::Window);
+    assert_eq!(r[0].detail, "Discord \u{b7} Monitor 2 \u{b7} Minimised");
+    assert_eq!(r[0].icon, Some(Target::Path("C:\\Discord.exe".into())));
+    // Not running: the app is the top hit.
+    let r = rows_with_windows(&e, &[], "discord", &[]);
+    assert_eq!(titles(&r), [(Section::TopHit, "Discord")]);
+}
+
+#[test]
+fn a_title_match_alone_is_a_top_hit_and_windows_sit_between_apps_and_places() {
+    let mut e = vec![
+        entry(Kind::App, "Generalist", "app:gen"),
+        entry(Kind::App, "Generalissimo", "app:gen2"),
+        entry(Kind::Setting, "General settings", "set:gen"),
+    ];
+    e.push(entry(Kind::Place, "General place", "place:gen"));
+    let w: Vec<WinItem> = (0..6)
+        .map(|i| win(i, &format!("general {i}"), "Notepad", None))
+        .collect();
+    let r = rows_with_windows(&e, &w, "general", &[doc(1)]);
+    let sections: Vec<Section> = r.iter().map(|x| x.section).collect();
+    let at = |s| sections.iter().position(|x| *x == s).unwrap();
+    assert!(at(Section::Apps) < at(Section::Windows));
+    assert!(at(Section::Windows) < at(Section::Places));
+    assert!(at(Section::Places) < at(Section::Settings));
+    assert!(at(Section::Settings) < at(Section::Files));
+    let shown = r.iter().filter(|x| x.kind == Kind::Window).count();
+    assert!(shown <= crate::windows::MAX_WINDOWS + 1, "{shown}");
+}
+
+#[test]
+fn the_windows_section_holds_four_and_never_repeats_the_top_hit_window() {
+    let w: Vec<WinItem> = (0..9)
+        .map(|i| win(i, &format!("report {i}"), "Word", None))
+        .collect();
+    let r = rows_with_windows(&[], &w, "report", &[]);
+    let wins: Vec<&Row> = r.iter().filter(|x| x.kind == Kind::Window).collect();
+    assert_eq!(wins.len(), 1 + crate::windows::MAX_WINDOWS);
+    assert_eq!(wins[0].section, Section::TopHit);
+    let keys: std::collections::HashSet<&str> = wins.iter().map(|x| x.key.as_str()).collect();
+    assert_eq!(keys.len(), wins.len());
 }

@@ -108,6 +108,9 @@ windows = { version = "=0.62.2", features = [
     "Win32_NetworkManagement_NetManagement",
     # dbb-win search_index (the 2 s command timeout: DBPROP and ICommandProperties::SetProperties are gated by it).
     "Win32_Storage_IndexServer",
+    # dbb-win display (docs/display-item.md): the CCD API and the Monitor Configuration API (DDC/CI), WMI brightness,
+    # Windows.Graphics.Display (AdvancedColorInfoChanged) and its per-monitor interop.
+    "Win32_Devices_Display", "Win32_System_Wmi", "Graphics_Display", "Win32_System_WinRT_Display",
 ] }
 
 # Release profile of the phase 1 guard (docs/taskbar-hide-restore.md 8.2). Applies to every member's release build;

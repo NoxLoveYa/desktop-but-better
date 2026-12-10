@@ -11,6 +11,8 @@
 //! * [`media`]: the top bar's media item (the system's media sessions: what plays, cover, controls; event driven).
 //! * [`network`]: the top bar's network item (connectivity, wired or Wi-Fi, signal, visible Wi-Fi networks; event driven).
 //! * [`power`]: the top bar's battery item (battery level, charging, time left, energy saver, effective power mode).
+//! * [`display`]: the top bar's display item (display mode, HDR, brightness over DDC/CI and WMI; event driven, nothing
+//!   runs while the popover is closed).
 //! * [`tray`]: the notification area as a host sees it, pure: the `Shell_NotifyIcon` payload parser, the icon table, the
 //!   callback encoding (the window itself is `dbb-shell`'s).
 //! * [`dpi`]: per-monitor DPI awareness v2, so every rectangle is in physical pixels.
@@ -61,6 +63,7 @@ mod compositor_wait;
 pub mod control_panel;
 pub mod cursor_monitor;
 pub mod desktop_layer;
+pub mod display;
 pub mod dpi;
 pub mod frame_clock;
 pub mod glyph;
@@ -77,8 +80,12 @@ pub mod nls;
 /// The system places (Recycle Bin, This PC, the user's folders) for the Start launcher.
 pub mod places;
 pub mod power;
+/// The running programs of this session, and ending one, for the launcher's `kill`.
+pub mod process;
 /// The Recent folder for the Start launcher.
 pub mod recent;
+/// Reads for the launcher's Run command (environment, existence, program names).
+pub mod run;
 /// The Windows Search index worker for the Start launcher.
 pub mod search_index;
 /// Power, account and pending updates for the Start launcher.

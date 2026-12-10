@@ -396,6 +396,7 @@ impl TopBars {
             | Action::AppMenu
             | Action::Calendar
             | Action::VolumePopover
+            | Action::DisplayPopover
             | Action::NetworkPopover
             | Action::BatteryPopover
             | Action::TrayPopover => {
@@ -424,6 +425,7 @@ impl TopBars {
                     (Action::DbbMenu, _) => menus::open_dbb_menu(anchor, owner),
                     (Action::Calendar, _) => menus::open_calendar(anchor),
                     (Action::VolumePopover, _) => menus::open_volume(anchor),
+                    (Action::DisplayPopover, _) => menus::open_display(anchor),
                     (Action::NetworkPopover, _) => menus::open_network(anchor),
                     (Action::BatteryPopover, _) => menus::open_battery(anchor),
                     (Action::TrayPopover, _) => menus::open_tray(anchor),

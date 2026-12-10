@@ -32,6 +32,7 @@ fn defaults_match_the_table() {
         s.top_bar.enabled
             && s.top_bar.window_title
             && s.top_bar.notification_icon
+            && s.top_bar.display
             && s.top_bar.volume
             && s.top_bar.network
             && s.top_bar.battery
@@ -85,6 +86,7 @@ fn busy_top_bar() -> TopBar {
         media_artist: false,
         media_cover: false,
         media_volume: false,
+        display: false,
         volume: false,
         volume_apps: false,
         volume_switch: false,
@@ -108,6 +110,7 @@ fn busy_top_bar() -> TopBar {
             app: true,
             clock: false,
             tray: true,
+            display: true,
             volume: true,
             network: false,
             battery: true,

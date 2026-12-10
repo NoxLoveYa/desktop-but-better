@@ -6,6 +6,7 @@
 //! worker after the panel closed, a usage record, a pin write, a file query. `WindowsStart` is handed back to the app.
 //! The calls that leave the process go through [`Runner`], so the tests run nothing for real.
 
+mod extras;
 mod real;
 #[cfg(test)]
 mod tests;
@@ -13,19 +14,21 @@ mod tests;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dbb_launcher::intent::{Intent, Power, Target};
+use dbb_launcher::intent::{Intent, Power, ProcRef, Target};
 use dbb_win::session::{PowerAction, PowerError};
 
 pub(super) use real::RealRunner;
 
 use super::catalog::fold_text;
+use super::commands::run::RunError;
+use super::commands::{Ended, State};
 use super::history::History;
 use super::path::{is_file_path, kind_of};
 use super::pins::Pins;
 use super::power::{action_of, PowerState};
 use super::sources::{FileIndex, Mailbox, Msg};
 use super::AppRequest;
-use crate::apps::launch::Target as LaunchTarget;
+use crate::apps::launch::{Line, Target as LaunchTarget};
 
 /// A file query longer than this is not run (the builder's queries are a few hundred bytes).
 const MAX_SQL_BYTES: usize = 4096;
@@ -36,6 +39,12 @@ const SETTINGS_SCHEME: &str = "ms-settings:";
 
 /// The finished power call's hand-over: a worker calls it with `perform`'s answer.
 pub(super) type PowerDone = Box<dyn FnOnce(Result<(), PowerError>) + Send>;
+
+/// The finished run's hand-over: the launch thread calls it with what `ShellExecuteExW` said.
+pub(super) type RunDone = Box<dyn FnOnce(Result<(), RunError>) + Send>;
+
+/// The finished end's hand-over: a worker calls it with the processes Windows refused and the listing read after.
+pub(super) type EndDone = Box<dyn FnOnce(Ended) + Send>;
 
 /// The calls that leave the process.
 pub(super) trait Runner {
@@ -51,6 +60,20 @@ pub(super) trait Runner {
     fn copy(&self, text: String);
     /// Runs `action` on a worker and calls `done` with the answer.
     fn power(&self, action: PowerAction, done: PowerDone);
+    /// Runs a typed line (§3.2.1): on the launch thread the environment is expanded, the line split as Win+R does it
+    /// and started in the profile folder, as administrator with `admin`. The foreground is allowed first. `done` gets
+    /// the answer.
+    fn run_line(&self, line: String, admin: bool, done: RunDone);
+    /// Starts one prepared line on the launch thread (a search URL, the hidden `taskkill`); the foreground is allowed
+    /// first. `what` names it in the log, which never holds the line.
+    fn execute(&self, line: Line, what: &'static str);
+    /// The System32 folder (`GetSystemDirectoryW`, never the environment).
+    fn system_dir(&self) -> Option<String>;
+    /// Posts `WM_CLOSE` to a window.
+    fn close_window(&self, hwnd: i64);
+    /// Ends the processes on a worker (creation time and deny rules checked again for each), then lists again and
+    /// calls `done`.
+    fn end_processes(&self, procs: Vec<ProcRef>, done: EndDone);
 }
 
 /// What an intent may touch.
@@ -64,8 +87,12 @@ pub(super) struct Ctx<'a> {
     pub index: Option<&'a dyn FileIndex>,
     /// The newest file generation asked for.
     pub query_generation: &'a mut u64,
+    /// The commands' state: whether they are on, the kill mode's listing and windows.
+    pub cmd: &'a mut State,
     pub day: u32,
     pub now: Instant,
+    /// `GetTickCount` of this intent: the Enter a failed run is measured from.
+    pub tick: u32,
 }
 
 /// What `target` opens, or `None` for one the launcher refuses: an empty one, and a URI that is not `ms-settings:`.
@@ -166,6 +193,8 @@ pub(super) fn run(cx: &mut Ctx, intent: Intent) -> Option<AppRequest> {
                 .record(&fold_text(&query).text, &key, cx.day, cx.now);
         }
         Intent::FileQuery { generation, sql } => file_query(cx, generation, sql),
+        // The window and command intents (`launcher-extras.md` §2.4, §3).
+        other => extras::run(cx, other),
     }
     None
 }

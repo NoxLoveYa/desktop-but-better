@@ -186,11 +186,13 @@ pub enum Glyph {
     Ignore,
     /// A counter-clockwise circular arrow (stop ignoring).
     Restore,
+    /// A disc with its left half filled and its right half outlined, ringed by eight short rays (the display item).
+    Brightness,
 }
 
 impl Glyph {
     /// Every glyph, in the order of the enum.
-    pub const ALL: [Glyph; 83] = [
+    pub const ALL: [Glyph; 84] = [
         Self::Check,
         Self::ChevronRight,
         Self::ChevronDown,
@@ -274,6 +276,7 @@ impl Glyph {
         Self::EyeSlash,
         Self::Ignore,
         Self::Restore,
+        Self::Brightness,
     ];
 }
 

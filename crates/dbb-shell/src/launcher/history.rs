@@ -160,6 +160,21 @@ impl History {
         self.due = Some(now + WRITE_DELAY);
     }
 
+    /// Records a command line that started (§3.2.2): oldest first, at most 50, written with the picks. Nothing while the
+    /// history is off. The line is never logged: it may hold a secret.
+    pub(super) fn record_run(&mut self, line: &str, now: Instant) {
+        if self.on && self.usage.record_run(line) {
+            self.due = Some(now + WRITE_DELAY);
+        }
+    }
+
+    /// Drops a line from the run history ("Remove from history").
+    pub(super) fn forget_run(&mut self, line: &str, now: Instant) {
+        if self.on && self.usage.forget_run(line) {
+            self.due = Some(now + WRITE_DELAY);
+        }
+    }
+
     /// The panel closed: a pick that waits is due now.
     pub(super) fn close(&mut self, now: Instant) {
         if self.due.is_some() {

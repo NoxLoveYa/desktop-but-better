@@ -363,3 +363,19 @@ fn three_thousand_entries_rank_in_under_30_ms() {
         assert!(ms < 30, "query {q:?} took {ms} ms for {} hits", out.len());
     }
 }
+
+#[test]
+fn window_kind_ranks_below_apps_and_above_actions() {
+    assert_eq!(kind_bonus(Kind::Window), -30);
+    assert!(kind_bonus(Kind::App) > kind_bonus(Kind::Window));
+    assert!(kind_bonus(Kind::Window) > kind_bonus(Kind::Action));
+    for kind in [Kind::Command, Kind::Process, Kind::Web] {
+        assert_eq!(kind_bonus(kind), 0);
+    }
+    let e = vec![
+        entry("win", Kind::Window, "Notes", &[]),
+        entry("app", Kind::App, "Notes", &[]),
+    ];
+    let r = run(&e, "notes", &Usage::default(), false);
+    assert_eq!(r, [(1, 1030), (0, 970)]);
+}

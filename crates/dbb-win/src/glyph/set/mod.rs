@@ -10,8 +10,10 @@ use super::{
 
 mod audio;
 mod battery;
+mod display;
 
 use battery::{battery, Mark};
+use display::brightness;
 
 /// Grid units on a side.
 pub const GRID: f32 = 24.0;
@@ -440,6 +442,7 @@ impl Glyph {
             Self::NetworkOff => network_off(),
             Self::NoInternet => no_internet(),
             Self::Lock => lock(),
+            Self::Brightness => brightness(),
             Self::Battery1 => battery(1, Mark::None),
             Self::Battery2 => battery(2, Mark::None),
             Self::Battery3 => battery(3, Mark::None),

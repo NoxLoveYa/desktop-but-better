@@ -1,3 +1,5 @@
+use windows::Win32::Foundation::LPARAM;
+
 use super::*;
 
 fn monitor(left: i32, right: i32) -> MonitorDesc {
@@ -141,10 +143,16 @@ fn refused() -> AppRequest {
 
 #[test]
 fn a_refused_power_action_reopens_the_panel_only_while_the_launcher_is_on() {
-    assert_eq!(plan_request(&refused(), false, true), Reaction::Reopen);
-    assert_eq!(plan_request(&refused(), false, false), Reaction::Ignore);
     assert_eq!(
-        plan_request(&refused(), true, true),
+        plan_request(&refused(), false, true, no_input),
+        Reaction::Reopen
+    );
+    assert_eq!(
+        plan_request(&refused(), false, false, no_input),
+        Reaction::Ignore
+    );
+    assert_eq!(
+        plan_request(&refused(), true, true, no_input),
         Reaction::Ignore,
         "the UI is quitting"
     );
@@ -153,9 +161,80 @@ fn a_refused_power_action_reopens_the_panel_only_while_the_launcher_is_on() {
 #[test]
 fn windows_start_is_asked_for_unless_the_ui_is_quitting() {
     let start = AppRequest::WindowsStart;
-    assert_eq!(plan_request(&start, false, true), Reaction::WindowsStart);
-    assert_eq!(plan_request(&start, false, false), Reaction::WindowsStart);
-    assert_eq!(plan_request(&start, true, true), Reaction::Ignore);
+    assert_eq!(
+        plan_request(&start, false, true, no_input),
+        Reaction::WindowsStart
+    );
+    assert_eq!(
+        plan_request(&start, false, false, no_input),
+        Reaction::WindowsStart
+    );
+    assert_eq!(plan_request(&start, true, true, no_input), Reaction::Ignore);
+}
+
+fn no_input(_: u32) -> bool {
+    false
+}
+
+fn input(_: u32) -> bool {
+    true
+}
+
+fn run_failed(tick: u32) -> AppRequest {
+    AppRequest::RunFailed {
+        line: "nosuchthing".into(),
+        note: "Windows cannot find 'nosuchthing'.".into(),
+        tick,
+    }
+}
+
+#[test]
+fn a_failed_run_reopens_the_panel_only_when_the_user_gave_no_input_since_the_enter() {
+    assert_eq!(
+        plan_request(&run_failed(5_000), false, true, no_input),
+        Reaction::ReopenRun
+    );
+    assert_eq!(
+        plan_request(&run_failed(5_000), false, true, input),
+        Reaction::LogRun,
+        "the user went on: one log line, nothing on screen"
+    );
+}
+
+#[test]
+fn a_failed_run_shows_nothing_while_the_launcher_is_off_or_the_ui_is_quitting() {
+    for (quitting, enabled) in [(false, false), (true, true), (true, false)] {
+        assert_eq!(
+            plan_request(&run_failed(1), quitting, enabled, no_input),
+            Reaction::Ignore,
+            "quitting {quitting}, enabled {enabled}"
+        );
+    }
+}
+
+fn setting(name: &str) -> (Vec<u16>, LPARAM) {
+    let units: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let lp = LPARAM(units.as_ptr() as isize);
+    (units, lp)
+}
+
+#[test]
+fn a_setting_change_is_named_by_its_string_and_only_by_all_of_it() {
+    use super::super::setting_is;
+    let (_keep, lp) = setting("Environment");
+    assert!(setting_is(lp, "Environment"));
+    assert!(!setting_is(lp, "intl"));
+    let (_keep, lp) = setting("intl");
+    assert!(setting_is(lp, "intl"));
+    assert!(!setting_is(lp, "Environment"));
+    let (_keep, lp) = setting("intlx");
+    assert!(
+        !setting_is(lp, "intl"),
+        "a longer string is another setting"
+    );
+    let (_keep, lp) = setting("Env");
+    assert!(!setting_is(lp, "Environment"), "a shorter one too");
+    assert!(!setting_is(LPARAM(0), "Environment"), "no string");
 }
 
 #[test]

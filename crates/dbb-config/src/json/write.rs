@@ -80,6 +80,7 @@ fn top_bar_value(s: &Settings) -> Value {
         "media_artist": s.top_bar.media_artist,
         "media_cover": s.top_bar.media_cover,
         "media_volume": s.top_bar.media_volume,
+        "display": s.top_bar.display,
         "volume": s.top_bar.volume,
         "volume_apps": s.top_bar.volume_apps,
         "volume_switch": s.top_bar.volume_switch,
@@ -100,6 +101,7 @@ fn top_bar_value(s: &Settings) -> Value {
             "app": s.top_bar.item_background.app,
             "clock": s.top_bar.item_background.clock,
             "tray": s.top_bar.item_background.tray,
+            "display": s.top_bar.item_background.display,
             "volume": s.top_bar.item_background.volume,
             "network": s.top_bar.item_background.network,
             "battery": s.top_bar.item_background.battery,
@@ -156,6 +158,12 @@ fn launcher_value(s: &Settings) -> Value {
     m.insert("file_search".into(), Value::Bool(l.file_search));
     m.insert("recent_files".into(), Value::Bool(l.recent_files));
     m.insert("history".into(), Value::Bool(l.history));
+    m.insert("windows".into(), Value::Bool(l.windows));
+    m.insert("commands".into(), Value::Bool(l.commands));
+    m.insert(
+        "web_engine".into(),
+        Value::String(l.web_engine.name().into()),
+    );
     if let Some(pins) = &l.pinned {
         m.insert(
             "pinned".into(),

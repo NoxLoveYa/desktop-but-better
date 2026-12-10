@@ -15,6 +15,7 @@ fn source<'a>(usage: &'a Usage, refusal: Option<Held>) -> Source<'a> {
         usage,
         dock_keys: vec!["app:notepad".to_owned()],
         refusal,
+        run_failure: None,
         work: WORK,
         dpi: DPI,
     }
@@ -127,4 +128,65 @@ fn the_open_is_on_the_centre_of_the_monitor_given_else_the_cursor() {
         (2880, 540)
     );
     assert_eq!(point(None, || (10, 20)), (10, 20));
+}
+
+fn commands_source(usage: &Usage) -> Source<'_> {
+    let mut src = source(usage, None);
+    src.data.facts.commands = true;
+    src.data.facts.windows = true;
+    src
+}
+
+#[test]
+fn a_failed_run_reopens_with_the_line_in_the_field_the_run_row_and_the_note() {
+    let usage = Usage::default();
+    let clock = Rc::new(Cell::new(0));
+    let mut src = commands_source(&usage);
+    src.run_failure = Some((
+        "nosuchthing".to_owned(),
+        "Windows cannot find 'nosuchthing'.".to_owned(),
+    ));
+    let session = session_for(&src, &ports(&clock, None));
+    let v = session.view();
+    assert_eq!(v.query, ">nosuchthing");
+    assert_eq!(v.rows[0].section, dbb_launcher::view::Section::Run);
+    assert_eq!(
+        v.note,
+        Some(dbb_launcher::view::Note::RunFailed(
+            "Windows cannot find 'nosuchthing'.".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn no_failed_run_is_an_empty_field() {
+    let usage = Usage::default();
+    let clock = Rc::new(Cell::new(0));
+    let session = session_for(&commands_source(&usage), &ports(&clock, None));
+    assert_eq!(session.view().query, "");
+}
+
+#[test]
+fn the_windows_and_names_held_at_the_open_are_in_the_session() {
+    let usage = Usage::default();
+    let clock = Rc::new(Cell::new(0));
+    let mut src = commands_source(&usage);
+    src.data.windows = vec![dbb_launcher::catalog::WinItem {
+        hwnd: 4,
+        title: "Todo list".to_owned(),
+        app: "Notes".to_owned(),
+        app_key: None,
+        icon: None,
+        place: String::new(),
+        minimized: false,
+        elevated: false,
+    }];
+    src.data.run_words = Some(Arc::default());
+    let mut session = session_for(&src, &ports(&clock, None));
+    session.text("todo", &|c| c.to_string(), 0);
+    assert!(session.view().rows.iter().any(|r| r.key == "win:4"));
+    // The names are here: entering the run mode asks for nothing.
+    let mut again = session_for(&src, &ports(&clock, None));
+    let o = again.text(">", &|c| c.to_string(), 0);
+    assert!(o.intents.is_empty(), "{:?}", o.intents);
 }

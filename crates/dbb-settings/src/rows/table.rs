@@ -54,6 +54,13 @@ const MIC_HOTKEYS: &[(&str, &str)] = &[
     ("F13", "F13"),
     ("Ctrl+Alt+M", "Ctrl+Alt+M"),
 ];
+const WEB_ENGINES: &[ChoiceOpt] = &[
+    opt("duckduckgo", "DuckDuckGo"),
+    opt("google", "Google"),
+    opt("bing", "Bing"),
+    opt("brave", "Brave Search"),
+    opt("startpage", "Startpage"),
+];
 const ACCENT_COLORS: &[(&str, &str)] = &[("default", "dbb blue"), ("system", "Windows accent")];
 const DATE_FORMATS: &[(&str, &str)] = &[
     ("ddd d MMM", "Fri 4 Dec"),
@@ -216,6 +223,7 @@ pub const ROWS: &[Row] = &[
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.app", "App name and title", "One plate behind the app name and the window title.", Control::Toggle),
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.clock", "Clock", "A plate behind the date and time.", Control::Toggle),
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.tray", "Tray chevron", "A plate behind the chevron that opens the tray icons.", Control::Toggle),
+    row(Page::TopBar, "Backgrounds", "top_bar.item_background.display", "Display", "A plate behind the display icon.", Control::Toggle),
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.volume", "Volume", "A plate behind the speaker.", Control::Toggle),
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.network", "Network", "A plate behind the network icon.", Control::Toggle),
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.battery", "Battery", "A plate behind the battery icon and percentage.", Control::Toggle),
@@ -224,6 +232,7 @@ pub const ROWS: &[Row] = &[
     row(Page::TopBar, "Backgrounds", "top_bar.item_background.microphone", "Microphone", "A plate behind the microphone icon.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.window_title", "Window title", "Show the title of the front window after the app name.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.notification_icon", "Notification icon", "The icon right of the clock that opens the notification centre.", Control::Toggle),
+    row(Page::TopBar, "Items", "top_bar.display", "Display", "The display icon left of the speaker: a click opens brightness, HDR and the display mode.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.volume", "Volume", "The speaker icon left of the clock: the mouse wheel changes the volume, a click opens the volume popover.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.microphone", "Microphone", "A microphone icon left of the speaker while an app uses the microphone or it is muted: a left click mutes, a right click opens the popover with the input devices and the apps that listen.", Control::Toggle),
     row(Page::TopBar, "Items", "top_bar.network", "Network", "The Wi-Fi or Ethernet icon left of the clock: a click opens the connection and the Wi-Fi networks in range.", Control::Toggle),
@@ -382,5 +391,12 @@ pub const ROWS: &[Row] = &[
     ),
     row(Page::Launcher, "Search", "launcher.file_search", "Search files", "Uses the Windows Search index on this PC; nothing leaves it.", Control::Toggle),
     row(Page::Launcher, "Search", "launcher.recent_files", "Show recent files", "Also hidden when Windows does not keep recent items.", Control::Toggle),
-    row(Page::Launcher, "Search", "launcher.history", "Learn from what I open", "Kept on this PC. Switching it off deletes what was learned.", Control::Toggle),
+    row(Page::Launcher, "Search", "launcher.history", "Learn from what I open", "Kept on this PC, with the command lines you run. Switching it off deletes what was learned.", Control::Toggle),
+    row(Page::Launcher, "Search", "launcher.windows", "Search open windows", "Find a window by its title or its app, and switch to it.", Control::Toggle),
+    row(Page::Launcher, "Commands", "launcher.commands", "Commands", "Type > to run a command line, kill to end a program, ? to search the web in your browser, = to calculate. dbb itself sends nothing over the network.", Control::Toggle),
+    when(
+        "launcher.commands",
+        "true",
+        row(Page::Launcher, "Commands", "launcher.web_engine", "Web search engine", "The engine ? opens in your browser.", Control::Choice(WEB_ENGINES)),
+    ),
 ];

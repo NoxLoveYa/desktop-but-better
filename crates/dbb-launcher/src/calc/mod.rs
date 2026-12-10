@@ -32,6 +32,15 @@ pub struct Answer {
 /// the division, with the sign of the left operand. One trailing `=` is ignored (`1+1=`) and full-width digits and
 /// operators are read as ASCII.
 pub fn evaluate(query: &str, decimal: char) -> Option<Answer> {
+    answer(query, decimal, false)
+}
+
+/// The `=` mode (`launcher-extras.md` §3.5): as [`evaluate`], but a number alone is an answer too (`=2024` copies 2024).
+pub fn evaluate_forced(query: &str, decimal: char) -> Option<Answer> {
+    answer(query, decimal, true)
+}
+
+fn answer(query: &str, decimal: char, bare_number: bool) -> Option<Answer> {
     let query = query.trim();
     if query.chars().count() > MAX_CHARS {
         return None;
@@ -41,7 +50,7 @@ pub fn evaluate(query: &str, decimal: char) -> Option<Answer> {
     if !query.chars().any(|c| c.is_ascii_digit()) {
         return None;
     }
-    units::answer(query, decimal).or_else(|| expression(query, decimal))
+    units::answer(query, decimal).or_else(|| expression(query, decimal, bare_number))
 }
 
 /// Full-width forms (`１`, `＋`, `（`) to their ASCII twins, so `１+１` is `1+1`.
@@ -52,10 +61,10 @@ fn fold_full_width(c: char) -> char {
     }
 }
 
-fn expression(query: &str, decimal: char) -> Option<Answer> {
+fn expression(query: &str, decimal: char, bare_number: bool) -> Option<Answer> {
     let chars: Vec<char> = query.chars().collect();
     let toks = lex::lex(&chars, decimal)?;
-    if is_bare_number(&toks) {
+    if !bare_number && is_bare_number(&toks) {
         return None;
     }
     let value = parse::eval(&toks)?;
