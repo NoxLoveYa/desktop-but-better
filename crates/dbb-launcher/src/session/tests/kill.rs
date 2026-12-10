@@ -8,6 +8,13 @@ use crate::view::{Note, Section};
 
 const MB: u64 = 1024 * 1024;
 
+fn proc_ref(pid: u32) -> ProcRef {
+    ProcRef {
+        pid,
+        created: u64::from(pid) * 10,
+    }
+}
+
 pub(super) fn prog(name: &str, pid: u32, windows: usize, elevated: bool) -> ProcItem {
     let image = format!("{}.exe", name.to_lowercase().replace(' ', ""));
     ProcItem {
@@ -15,14 +22,23 @@ pub(super) fn prog(name: &str, pid: u32, windows: usize, elevated: bool) -> Proc
         name: name.to_owned(),
         path: Some(format!("C:\\apps\\{image}")),
         image,
-        procs: vec![ProcRef {
-            pid,
-            created: u64::from(pid) * 10,
-        }],
+        procs: vec![proc_ref(pid)],
         memory: Some(u64::from(pid) % 100 * MB),
         windows,
-        elevated,
+        admin: if elevated {
+            vec![proc_ref(pid)]
+        } else {
+            Vec::new()
+        },
     }
+}
+
+/// A program of two processes: `pid` normal and `admin_pid` elevated.
+fn mixed(name: &str, pid: u32, admin_pid: u32) -> ProcItem {
+    let mut p = prog(name, pid, 2, false);
+    p.procs.push(proc_ref(admin_pid));
+    p.admin = vec![proc_ref(admin_pid)];
+    p
 }
 
 fn entries() -> Vec<crate::catalog::Entry> {
@@ -42,10 +58,7 @@ pub(super) fn killing(arg: &str, procs: Vec<ProcItem>) -> Session {
 
 fn end(pid: u32, force: bool) -> Intent {
     Intent::EndProcesses {
-        procs: vec![ProcRef {
-            pid,
-            created: u64::from(pid) * 10,
-        }],
+        procs: vec![proc_ref(pid)],
         force,
     }
 }
@@ -224,6 +237,55 @@ fn an_elevated_program_only_gets_a_note_and_the_admin_prompt_ends_it() {
         }]
     );
     assert!(o.close, "the prompt is a launch");
+}
+
+#[test]
+fn a_program_with_normal_and_elevated_processes_ends_the_normal_ones_and_says_so() {
+    let end_normal = |force| Intent::EndProcesses {
+        procs: vec![proc_ref(700)],
+        force,
+    };
+    let mut s = killing("mixed", vec![mixed("Mixed Tool", 700, 701)]);
+    assert!(s.view().rows[0].detail.ends_with("Administrator"));
+    // The first Enter arms and asks only the normal process's windows to close: no refusal note.
+    let o = press_at(&mut s, VK_RETURN, T0);
+    assert_eq!(o.intents, vec![end_normal(false)]);
+    assert!(s.view().rows[0].armed);
+    assert_eq!(s.view().note, None);
+    // The second ends the normal one and the note says what is left.
+    let o = press_at(&mut s, VK_RETURN, T0 + 700);
+    assert_eq!(o.intents, vec![end_normal(true)]);
+    assert_eq!(s.view().note, Some(Note::EndedMixed));
+    // Ctrl+Shift+Enter: the Windows prompt names only the elevated process.
+    let o = s.key(VK_RETURN, true, true, false, T0);
+    assert_eq!(
+        o.intents,
+        vec![Intent::EndElevated {
+            procs: vec![proc_ref(701)]
+        }]
+    );
+    assert!(o.close);
+    // The menu has both ways, each with its own processes.
+    let mut s = killing("mixed", vec![mixed("Mixed Tool", 700, 701)]);
+    press(&mut s, VK_APPS);
+    let items = &s.view().menu.as_ref().unwrap().items;
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "End",
+            "End now",
+            "End the administrator processes (asks for administrator)",
+            "Open file location"
+        ]
+    );
+    assert_eq!(items[1].intent, end_normal(true));
+    assert_eq!(
+        items[2].intent,
+        Intent::EndElevated {
+            procs: vec![proc_ref(701)]
+        }
+    );
 }
 
 #[test]

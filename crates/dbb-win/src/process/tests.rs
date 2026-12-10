@@ -40,6 +40,10 @@ const SPEC_NAMES: &[&str] = &[
     "ctfmon.exe",
     "conhost.exe",
     "ApplicationFrameHost.exe",
+    "TextInputHost.exe",
+    "ShellExperienceHost.exe",
+    "StartMenuExperienceHost.exe",
+    "SearchHost.exe",
     "explorer.exe",
     "dbb.exe",
     "dbb-shell.exe",
@@ -212,4 +216,46 @@ fn end_refuses_a_wrong_creation_time_then_ends_the_child() {
     assert_eq!(status.code(), Some(1));
     // A process that is gone is gone, whatever the creation time.
     assert_eq!(end(pid, found.created), Err(EndError::Gone));
+}
+
+#[test]
+fn an_exited_process_whose_handle_lives_on_is_not_listed() {
+    let ping = format!(
+        "{}\\PING.EXE",
+        crate::run::system_dir().expect("system dir")
+    );
+    let child = Command::new(ping)
+        .args(["-n", "30", "127.0.0.1"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+        .expect("spawn ping");
+    let mut child = OwnChild(child);
+    let pid = child.0.id();
+    let (own, session) = (own_pid(), session_of(own_pid()).expect("own session"));
+    assert!(
+        info(pid, own, session, "PING.EXE".to_owned()).is_some(),
+        "a running child is listed"
+    );
+    // The `Child` keeps its handle open, so the snapshot still names the process after it exited.
+    child.0.kill().expect("kill");
+    let handle = HANDLE(child.0.as_raw_handle());
+    // SAFETY: the child handle is open (the guard owns the `Child`).
+    assert_eq!(unsafe { WaitForSingleObject(handle, 2000) }, WAIT_OBJECT_0);
+    assert!(
+        info(pid, own, session, "PING.EXE".to_owned()).is_none(),
+        "an exited process is not listed"
+    );
+    assert!(list().iter().all(|p| p.pid != pid));
+}
+
+#[test]
+fn a_session_counts_only_when_ours_is_known() {
+    assert!(same_session(Some(1), Some(1)));
+    assert!(!same_session(Some(2), Some(1)));
+    assert!(!same_session(None, Some(1)));
+    assert!(
+        !same_session(None, None),
+        "two unreadable sessions are not the same"
+    );
+    assert!(!same_session(Some(1), None));
 }

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use dbb_config::Settings;
+use dbb_launcher::intent::Intent;
 use dbb_launcher::layout::RectI;
 use dbb_launcher::session::{Refusal, Session};
 use dbb_launcher::usage::Usage;
@@ -42,8 +43,9 @@ pub(super) fn dock_keys(settings: &Settings) -> Vec<String> {
 /// The session for an open. The user's double-click time is told every time (the confirm delay of an armed row
 /// follows it). A refusal because other users are signed in builds it through `with_refusal`: the "... anyway" row is
 /// selected and **not** armed, so forcing takes two fresh actions of the user. Any other refusal (a scheduled shutdown)
-/// offers no row; the session has no place for a notice, so it is logged and nothing is shown.
-pub(super) fn session_for(src: &Source<'_>, ports: &Ports) -> Session {
+/// offers no row; the session has no place for a notice, so it is logged and nothing is shown. The intents the build
+/// made (the run mode's `Need(RunWords)` of a failed run's `>line`) come back with the session: the caller runs them.
+pub(super) fn session_for(src: &Source<'_>, ports: &Ports) -> (Session, Vec<Intent>) {
     let d = &src.data;
     let mut session = Session::new(
         Arc::clone(&d.catalog),
@@ -66,11 +68,13 @@ pub(super) fn session_for(src: &Source<'_>, ports: &Ports) -> Session {
         Some(r) => log::info!("launcher: {}", r.text),
         None => {}
     }
+    let mut intents = Vec::new();
     if let Some((line, note)) = &src.run_failure {
-        let (with, _) = session.with_run_failure(line, note.clone(), 0);
+        let (with, outcome) = session.with_run_failure(line, note.clone(), 0);
         session = with;
+        intents = outcome.intents;
     }
-    session
+    (session, intents)
 }
 
 /// The windows and the run words the launcher holds at the open. (No programs: the kill mode asks for a listing of its

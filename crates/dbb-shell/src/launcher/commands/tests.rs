@@ -72,6 +72,48 @@ fn the_run_words_are_read_once_and_reused_for_ten_minutes() {
     assert_eq!(h.take_log(), ["words 2"]);
 }
 
+/// A session of a new open, handed the names the launcher holds (as `panel::start` does).
+fn session_with_names(h: &Harness) -> dbb_launcher::session::Session {
+    let facts = dbb_launcher::catalog::Facts {
+        commands: true,
+        ..Default::default()
+    };
+    let catalog = Arc::new(dbb_launcher::catalog::Catalog::default());
+    let mut s =
+        dbb_launcher::session::Session::new(catalog, Vec::new(), Vec::new(), String::new(), facts);
+    s.set_run_words(h.launcher.run_words().expect("names are held"));
+    s
+}
+
+/// Enters `>` in a session that holds the launcher's names, at `secs`, and runs what it asks. How often it asked.
+fn enter_run_mode(h: &mut Harness, secs: u64) -> usize {
+    h.at(secs);
+    let o = session_with_names(h).text(">", &|c| c.to_string(), 0);
+    let ask = Intent::Need(Need::RunWords);
+    let asked = o.intents.iter().filter(|i| **i == ask).count();
+    for intent in o.intents {
+        h.launcher.execute(intent);
+    }
+    asked
+}
+
+#[test]
+fn a_session_that_holds_names_still_asks_and_the_cache_reads_them_again_once_they_are_old() {
+    let mut h = running();
+    need(&mut h, Need::RunWords);
+    h.launcher.mail.push(Msg::RunWords {
+        token: 1,
+        words: words(&["notepad"]),
+    });
+    h.launcher.on_data();
+    h.take_log();
+    // Session side: it asks at every entry of `>`, whatever it holds. Cache side: it reads only the old list.
+    assert_eq!(enter_run_mode(&mut h, 60), 1);
+    assert!(h.take_log().is_empty(), "younger than ten minutes: no read");
+    assert_eq!(enter_run_mode(&mut h, 601), 1);
+    assert_eq!(h.take_log(), ["words 2"], "ten minutes old: read again");
+}
+
 #[test]
 fn a_change_of_the_environment_drops_the_words_and_the_answer_on_its_way() {
     let mut h = running();
@@ -394,6 +436,38 @@ fn entering_the_kill_mode_again_drops_the_listing_the_session_dropped() {
         "no stale row can be ended while the new listing is on its way"
     );
     assert!(h.launcher.fed.procs.is_none());
+}
+
+#[test]
+fn a_failed_run_that_comes_while_the_panel_is_closing_reopens_it_at_its_close() {
+    let mut h = running();
+    let (line, note) = (
+        "nosuch".to_owned(),
+        "Windows cannot find 'nosuch'.".to_owned(),
+    );
+    // The panel that ran the line is still closing (`Closed` not run yet): no open now, and nothing is lost.
+    assert!(!h.launcher.reopen_for_run(line.clone(), note.clone(), 7));
+    assert!(
+        h.launcher.take_run_failure().is_none(),
+        "held for no panel yet"
+    );
+    assert!(h.launcher.take_requests().is_empty());
+    h.launcher.panel_closed();
+    let again = AppRequest::RunFailed {
+        line: line.clone(),
+        note: note.clone(),
+        tick: 7,
+    };
+    assert_eq!(
+        h.launcher.take_requests(),
+        [again],
+        "the tick of the Enter stays"
+    );
+    h.launcher.panel_closed();
+    assert!(h.launcher.take_requests().is_empty(), "asked once");
+    // The panel is closed: the app opens it at once, with the failure held for it.
+    assert!(h.launcher.reopen_for_run(line.clone(), note.clone(), 7));
+    assert_eq!(h.launcher.take_run_failure(), Some((line, note)));
 }
 
 #[test]

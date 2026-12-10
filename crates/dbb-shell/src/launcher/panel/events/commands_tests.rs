@@ -55,7 +55,7 @@ fn program() -> ProcItem {
         procs: vec![ProcRef { pid: 7, created: 1 }],
         memory: Some(1 << 20),
         windows: 1,
-        elevated: false,
+        admin: Vec::new(),
     }
 }
 
@@ -161,16 +161,18 @@ fn asks_for_words() -> bool {
 }
 
 #[test]
-fn the_run_mode_asks_for_the_program_names_unless_the_launcher_handed_them_over() {
+fn the_run_mode_asks_for_the_program_names_also_when_the_launcher_handed_them_over() {
     let mut f = commands();
     f.panel.on_event(Event::Char('>'));
     assert!(asks_for_words());
+    // The names the launcher handed over are its cached ones: the panel asks anyway, and the launcher's cache decides
+    // whether they are old enough to be read again.
     let mut f = commands();
     let words = Arc::new(RunWords::default());
     hand(&mut f, |d| d.run_words = Some(Arc::clone(&words)));
     link::take_work();
     f.panel.on_event(Event::Char('>'));
-    assert!(!asks_for_words(), "the names are here");
+    assert!(asks_for_words(), "asked at every entry of the mode");
 }
 
 #[test]

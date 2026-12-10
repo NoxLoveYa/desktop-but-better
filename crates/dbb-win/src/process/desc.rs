@@ -79,13 +79,12 @@ fn query(block: &[u64], sub_block: &str) -> Option<Vec<u16>> {
     if !ok.as_bool() || ptr.is_null() || len == 0 {
         return None;
     }
+    // A pointer below the block is none of ours: no slice (the subtraction must not wrap).
+    let start = (ptr as usize).checked_sub(block.as_ptr() as usize)?;
+    let room = (block.len() * 8).saturating_sub(start) / 2;
     // SAFETY: on success `ptr` points into `block` at `len` UTF-16 units (a string) or `len` bytes (the translation
     // table, 2 units per entry): reading `len` units is bounded by the larger of the two readings, so the length is
     // clamped to what remains of the block.
-    let units = unsafe {
-        let start = ptr as usize - block.as_ptr() as usize;
-        let room = (block.len() * 8).saturating_sub(start) / 2;
-        std::slice::from_raw_parts(ptr.cast::<u16>(), (len as usize).min(room))
-    };
+    let units = unsafe { std::slice::from_raw_parts(ptr.cast::<u16>(), (len as usize).min(room)) };
     Some(units.to_vec())
 }

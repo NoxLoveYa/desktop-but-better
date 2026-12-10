@@ -41,7 +41,7 @@ fn group_key(p: &RawProc) -> String {
 
 /// Groups the processes of one image path into one program each (§3.3.2), in the order of their first process. The
 /// name is the first one of a process that has a window, else the first one; memory and windows are summed (memory
-/// stays `None` when no process knows it); the group is elevated when one process is.
+/// stays `None` when no process knows it); the group keeps which of its processes are elevated.
 pub fn group(raw: &[RawProc]) -> Vec<ProcItem> {
     let mut items: Vec<ProcItem> = Vec::new();
     for p in raw {
@@ -59,7 +59,7 @@ pub fn group(raw: &[RawProc]) -> Vec<ProcItem> {
                 procs: vec![r],
                 memory: p.memory,
                 windows: p.windows,
-                elevated: p.elevated,
+                admin: if p.elevated { vec![r] } else { Vec::new() },
             });
             continue;
         };
@@ -72,7 +72,9 @@ pub fn group(raw: &[RawProc]) -> Vec<ProcItem> {
             (a, b) => a.or(b),
         };
         item.windows += p.windows;
-        item.elevated |= p.elevated;
+        if p.elevated {
+            item.admin.push(r);
+        }
     }
     items
 }
@@ -103,7 +105,7 @@ pub fn detail(item: &ProcItem, decimal: char) -> String {
     };
     let mut parts = vec![item.image.clone(), count];
     parts.extend(item.memory.map(|m| memory_text(m, decimal)));
-    if item.elevated {
+    if item.has_admin() {
         parts.push("Administrator".to_owned());
     }
     parts.join(" \u{b7} ")
@@ -147,6 +149,7 @@ fn pid_row(items: &[ProcItem], pid: u32) -> Option<(usize, ProcItem)> {
             key: format!("pid:{pid}"),
             procs: vec![one],
             memory: group.memory.filter(|_| single),
+            admin: group.admin.iter().copied().filter(|p| *p == one).collect(),
             ..group.clone()
         },
     ))

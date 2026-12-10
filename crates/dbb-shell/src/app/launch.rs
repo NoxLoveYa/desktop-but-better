@@ -298,12 +298,15 @@ impl App {
                 self.show_launcher(monitor, None, false, None);
             }
             Reaction::ReopenRun => {
-                if let AppRequest::RunFailed { line, note, .. } = request {
-                    self.launcher.hold_run_failure(line, note);
-                    let monitor = self.panel_monitor();
-                    self.show_launcher(monitor, None, false, None);
-                    // A panel that was open already took nothing: it must not show the failure at a later open.
-                    self.launcher.take_run_failure();
+                if let AppRequest::RunFailed { line, note, tick } = request {
+                    // A panel still closing is not opened again here: the launcher keeps the failure and asks again
+                    // when that panel's `Closed` runs.
+                    if self.launcher.reopen_for_run(line, note, tick) {
+                        let monitor = self.panel_monitor();
+                        self.show_launcher(monitor, None, false, None);
+                        // A panel that was open already took nothing: it must not show the failure at a later open.
+                        self.launcher.take_run_failure();
+                    }
                 }
             }
             Reaction::LogRun => {

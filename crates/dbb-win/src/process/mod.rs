@@ -89,7 +89,7 @@ pub fn end(pid: u32, created: u64) -> Result<(), EndError> {
         pid,
         own_pid: own,
         image,
-        same_session: read::session_of(pid) == read::session_of(own),
+        same_session: same_session(read::session_of(pid), read::session_of(own)),
         critical: process.critical(),
     };
     // A process whose image cannot be named is not ended: the name list could not be applied.
@@ -105,6 +105,11 @@ pub fn end(pid: u32, created: u64) -> Result<(), EndError> {
             EndError::Other(code)
         }
     })
+}
+
+/// Whether a process is in our session: both sessions must be known and equal (two unreadable sessions say nothing).
+fn same_session(process: Option<u32>, own: Option<u32>) -> bool {
+    own.is_some() && process == own
 }
 
 fn open_error(code: u32) -> EndError {
@@ -158,6 +163,10 @@ fn info(pid: u32, own: u32, session: u32, image: String) -> Option<ProcInfo> {
         return None;
     }
     let process = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+    // A process that has exited stays in the snapshot while some handle to it is open (right after an end).
+    if process.exited() {
+        return None;
+    }
     let facts = Facts {
         pid,
         own_pid: own,

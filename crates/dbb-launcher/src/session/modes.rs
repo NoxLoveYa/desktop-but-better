@@ -80,7 +80,9 @@ impl Session {
     }
 
     /// Entering a mode asks the shell for its data, once per entry: the kill mode for the running programs (the old
-    /// list goes, so no stale row can be ended), the run mode for the program names (unless they are here).
+    /// list goes, so no stale row can be ended), the run mode for the program names. The run mode asks even when the
+    /// session holds names: the shell hands over its cached list at every open, and only its cache knows the list's
+    /// age (it reads again after ten minutes, never while one is on its way).
     pub(super) fn enter_mode(&mut self) {
         let now = ModeKind::of(&self.mode());
         if now == self.mode_kind {
@@ -92,7 +94,7 @@ impl Session {
                 self.procs = None;
                 self.pending.push(Intent::Need(Need::Processes));
             }
-            ModeKind::Run if self.run_words.is_none() => {
+            ModeKind::Run => {
                 self.pending.push(Intent::Need(Need::RunWords));
             }
             _ => {}

@@ -127,12 +127,23 @@ impl Completion {
         }
     }
 
-    /// What Tab puts after the `>`: a program name gets a space so its arguments can follow.
+    /// What Tab puts after the `>`: a program name (quoted when it has whitespace) gets a space so its arguments can
+    /// follow.
     pub fn tab_text(&self) -> String {
         match self {
             Completion::History { line, .. } => line.clone(),
-            Completion::Program(name) => format!("{name} "),
+            Completion::Program(name) => format!("{} ", quote_program(name)),
         }
+    }
+}
+
+/// A program name as a typed line: in quotes when it holds whitespace, so [`split`] keeps it whole instead of running
+/// its first word with the rest as arguments.
+pub fn quote_program(name: &str) -> String {
+    if name.contains(char::is_whitespace) {
+        format!("\"{name}\"")
+    } else {
+        name.to_owned()
     }
 }
 

@@ -78,7 +78,7 @@ impl Session {
         }
     }
 
-    fn act_row(&self, row: &Row, o: &mut Outcome) {
+    fn act_row(&mut self, row: &Row, o: &mut Outcome) {
         match row.kind {
             Kind::Calc => {
                 if let Some(a) = &self.answer {
