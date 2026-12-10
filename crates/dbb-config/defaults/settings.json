@@ -14,6 +14,8 @@
     "window_title": true,
     "notification_icon": false,
     "media_volume": true,
+    "microphone": true,
+    "microphone_show": "active",
     "scale": 0.78,
     "background": true,
     "tray": true,

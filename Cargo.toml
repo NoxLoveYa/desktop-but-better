@@ -15,6 +15,7 @@ members = [
     "spikes/tray-host",
     "spikes/start-pos",
     "spikes/tab-probe",
+    "spikes/audio-probe",
     "crates/dbb-taskbar",
     "crates/dbb",
     "crates/dbb-shell",

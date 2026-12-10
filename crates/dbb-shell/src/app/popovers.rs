@@ -168,10 +168,12 @@ impl App {
             DevPopover::Volume => (strip.right - 232, strip.right - 200),
             DevPopover::Battery => (strip.right - 264, strip.right - 232),
             DevPopover::Tray => (strip.right - 296, strip.right - 264),
-            // The display item is left of the speaker; the tray row and the media item are left of it.
-            DevPopover::Display => (strip.right - 328, strip.right - 296),
+            // The microphone is left of the speaker, the display item left of the microphone; the tray row and the media
+            // item are left of them.
+            DevPopover::Microphone => (strip.right - 328, strip.right - 296),
+            DevPopover::Display => (strip.right - 360, strip.right - 328),
             // The media item is the innermost of the right group, left of the tray row.
-            DevPopover::Media => (strip.right - 452, strip.right - 336),
+            DevPopover::Media => (strip.right - 484, strip.right - 368),
         };
         let item = Rect {
             left,
@@ -188,6 +190,7 @@ impl App {
                 DevPopover::Calendar => crate::popover::Request::Calendar { anchor: centred },
                 DevPopover::About => crate::popover::Request::About { anchor: below },
                 DevPopover::Volume => crate::popover::Request::Volume { anchor: centred },
+                DevPopover::Microphone => crate::popover::Request::Microphone { anchor: centred },
                 DevPopover::Network => crate::popover::Request::Network { anchor: centred },
                 DevPopover::Battery => crate::popover::Request::Battery { anchor: centred },
                 DevPopover::Tray => crate::popover::Request::Tray { anchor: centred },
@@ -206,7 +209,10 @@ impl App {
     }
 
     /// `top_bar.volume` decides whether the audio worker runs: nothing listens to Core Audio while the item is off.
+    /// `top_bar.volume_switch` (the kill switch of the device switch) is handed over first: the worker reads it when it
+    /// starts, and a running one is told when it changes.
     pub(super) fn sync_audio(&mut self) {
+        dbb_win::audio::set_switch_enabled(self.settings.top_bar.volume_switch);
         if self.settings.top_bar.volume {
             crate::volume::start();
         } else {
@@ -214,6 +220,41 @@ impl App {
         }
         self.top.on_audio(&mut self.top_bars, &self.settings);
         // An open volume popover closes when the item went off (it sees the device is gone).
+        crate::popup::content_changed();
+    }
+
+    /// The microphone worker reported a change (the mute, an app that starts or stops capturing, a device, the level while
+    /// the popover is open): the item on the bars and an open microphone popover follow.
+    pub(super) fn on_mic(&mut self) {
+        msgs::take_mic();
+        self.top.on_mic(&mut self.top_bars, &self.settings);
+        crate::popup::content_changed();
+    }
+
+    /// The mute hotkey: the same toggle as a left click on the item.
+    pub(super) fn on_mic_hotkey(&mut self) {
+        crate::microphone::toggle_muted();
+        self.on_mic();
+    }
+
+    /// `top_bar.microphone` decides whether the microphone worker runs and the mute hotkey is registered: nothing listens
+    /// to capture devices and no key is held while the item is off. The ignore list, the show mode and the hotkey text are
+    /// read here too (a running worker takes the new list at once). An open microphone popover is told (it closes when
+    /// there is no state left).
+    pub(super) fn sync_microphone(&mut self) {
+        let top = &self.settings.top_bar;
+        let hotkey = if top.microphone {
+            top.microphone_hotkey.as_str()
+        } else {
+            ""
+        };
+        crate::microphone::sync_hotkey(msgs::app_hwnd(), hotkey);
+        if top.microphone {
+            crate::microphone::start(&self.settings);
+        } else {
+            crate::microphone::stop();
+        }
+        self.top.on_mic(&mut self.top_bars, &self.settings);
         crate::popup::content_changed();
     }
 

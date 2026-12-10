@@ -82,6 +82,14 @@ fn top_bar_value(s: &Settings) -> Value {
         "media_volume": s.top_bar.media_volume,
         "display": s.top_bar.display,
         "volume": s.top_bar.volume,
+        "volume_apps": s.top_bar.volume_apps,
+        "volume_switch": s.top_bar.volume_switch,
+        "volume_hidden": s.top_bar.volume_hidden,
+        "microphone": s.top_bar.microphone,
+        "microphone_show": s.top_bar.microphone_show.name(),
+        "microphone_hotkey": s.top_bar.microphone_hotkey,
+        "microphone_hidden": s.top_bar.microphone_hidden,
+        "microphone_ignore": s.top_bar.microphone_ignore,
         "network": s.top_bar.network,
         "battery": s.top_bar.battery,
         "tray": s.top_bar.tray,
@@ -99,6 +107,7 @@ fn top_bar_value(s: &Settings) -> Value {
             "battery": s.top_bar.item_background.battery,
             "bell": s.top_bar.item_background.bell,
             "media": s.top_bar.item_background.media,
+            "microphone": s.top_bar.item_background.microphone,
         },
     })
 }
