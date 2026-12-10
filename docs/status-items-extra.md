@@ -193,7 +193,10 @@ Read on the keyboard thread (§4.8) at start, when the list may have changed, an
 - **Source:** `CoCreateInstance(CLSID_TF_InputProcessorProfiles)` → `ITfInputProcessorProfileMgr::EnumProfiles(0)` →
   `IEnumTfInputProcessorProfiles::Next` → `TF_INPUTPROCESSORPROFILE` (`dwProfileType`, `langid`, `clsid`, `guidProfile`,
   `hkl`, `dwFlags`). Keep the entries with `TF_IPP_FLAG_ENABLED` and without
-  `TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR`. Two kinds:
+  `TF_IPP_FLAG_SUBSTITUTEDBYINPUTPROCESSOR`, **and** with `langid != 0` and (for a TIP) `catid ==
+  GUID_TFCAT_TIP_KEYBOARD` (S1, 2026-12-10: "Touch Input Correction" is enabled with `langid 0` and a null catid; without
+  this filter a one-layout PC lists two entries and the item never hides). Name only the kept entries (naming all 30
+  profiles costs about 7 ms). Two kinds:
   - `TF_PROFILETYPE_KEYBOARDLAYOUT`: a plain layout, `hkl` set.
   - `TF_PROFILETYPE_INPUTPROCESSOR`: a TIP (an IME, the emoji or handwriting panels are not in this enumeration [U]).
 - **Fallback** when TSF fails: `GetKeyboardLayoutList` (HKLs only, no TIPs).
@@ -321,8 +324,13 @@ Width 260 at scale 1.0. Row height, insets, fonts, hover and keys as in the netw
   ```text
   (System.Devices.Aep.ProtocolId:="{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" OR
    System.Devices.Aep.ProtocolId:="{bb7bb05e-5972-42b5-94fc-76eaa7084d49}") AND
-  System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True
+  System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True AND
+  System.Devices.Aep.Bluetooth.IssueInquiry:=System.StructuredQueryType.Boolean#False
   ```
+
+  **The `IssueInquiry:=False` clause is required** (S2, 2026-12-10): without it the query starts a Bluetooth inquiry
+  scan (a one-shot `FindAllAsync` took 30 s); with it, 16 ms. Windows' own `GetDeviceSelectorFromPairingState`
+  selectors carry the same clause. A scan is what makes headset audio stutter, so this is the D6 guard.
 
   (the first id is classic Bluetooth, the second Bluetooth LE: the protocol ids that
   `BluetoothDevice::GetDeviceSelectorFromPairingState(true)` and `BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)`
