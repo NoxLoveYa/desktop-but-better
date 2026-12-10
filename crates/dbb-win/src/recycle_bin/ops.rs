@@ -4,7 +4,10 @@
 //! **Safety rule: a drop on the bin never deletes for good without a Windows prompt.** [`op_flags`] always carries
 //! `FOFX_RECYCLEONDELETE`, and `FOF_NOCONFIRMATION` only together with `FOF_WANTNUKEWARNING`.
 
-use std::path::PathBuf;
+use std::{
+    os::windows::ffi::OsStrExt,
+    path::{Component, Path, PathBuf},
+};
 
 use windows::{
     core::PCWSTR,
@@ -55,9 +58,18 @@ pub fn recycle_confirmation_off() -> bool {
     no_confirm_recycle(bits)
 }
 
+/// True when `path` lies inside a bin folder (`C:\$Recycle.Bin\...`): such an item is already in the bin, and deleting it
+/// again would delete it for good.
+pub fn is_in_bin(path: &Path) -> bool {
+    path.components().any(|c| {
+        matches!(c, Component::Normal(name) if name.to_string_lossy().eq_ignore_ascii_case("$Recycle.Bin"))
+    })
+}
+
 /// Moves `paths` to the bin with one `IFileOperation` (the user's recycle-confirmation setting decides the prompt). A
-/// path that does not resolve is skipped (logged without its path); `Err` when nothing could be queued or the operation
-/// fails. `owner` owns Windows' dialogs. Needs an initialised apartment on the calling thread.
+/// path that is already in a bin ([`is_in_bin`]) or does not resolve is skipped (logged without its path); `Err` when
+/// nothing could be queued or the operation fails. `owner` owns Windows' dialogs. Needs an initialised apartment on the
+/// calling thread.
 pub fn recycle(owner: Option<HWND>, paths: &[PathBuf]) -> Result<RecycleOutcome, String> {
     if paths.is_empty() {
         return Ok(RecycleOutcome::Done);
@@ -74,12 +86,11 @@ pub fn recycle(owner: Option<HWND>, paths: &[PathBuf]) -> Result<RecycleOutcome,
     }
     let mut queued = 0usize;
     for path in paths {
-        let wide: Vec<u16> = path
-            .as_os_str()
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        if is_in_bin(path) {
+            log::info!("recycle bin: an item already in the bin is skipped");
+            continue;
+        }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is NUL-terminated and outlives the call.
         let item: windows::core::Result<IShellItem> =
             unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None::<&IBindCtx>) };

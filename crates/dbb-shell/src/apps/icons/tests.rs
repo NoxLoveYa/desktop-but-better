@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::render::thumb_flags;
+use super::render::{icon_fallback_allowed, thumb_flags};
 use super::worker::{settle, Deferred, Settled};
 use super::*;
 
@@ -327,6 +327,12 @@ fn a_placeholder_thumbnail_asks_the_cache_only() {
     use windows::Win32::UI::Shell::{SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY};
     assert_eq!(thumb_flags(false), SIIGBF_THUMBNAILONLY);
     assert_eq!(thumb_flags(true), SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY);
+}
+
+#[test]
+fn a_placeholder_never_falls_back_to_an_icon_read_from_inside_the_file() {
+    assert!(icon_fallback_allowed(false));
+    assert!(!icon_fallback_allowed(true));
 }
 
 #[test]

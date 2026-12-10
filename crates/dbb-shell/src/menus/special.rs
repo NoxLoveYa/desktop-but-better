@@ -91,13 +91,18 @@ fn is_extra(cmd: Cmd) -> bool {
 /// nothing); `None` for any other row.
 pub(super) fn resolve(cmd: Cmd, ctx: &Ctx, settings: &Settings) -> Option<Outcome> {
     let outcome = match (cmd, ctx) {
-        (Cmd::StackOpen, Ctx::Stack(i)) => settings
-            .dock
-            .stacks
-            .get(*i)
-            .map_or(Outcome::None, |s| Outcome::OpenStack(s.clone())),
-        (Cmd::StackSort(k), Ctx::Stack(i)) => Outcome::Edit(Edit::StackSort(*i, SORTS[k].0)),
-        (Cmd::StackRemove, Ctx::Stack(i)) => Outcome::Edit(Edit::RemoveStack(*i)),
+        // A stack that left the list while the menu was open does nothing.
+        (Cmd::StackOpen, Ctx::Stack(target)) => {
+            stack_in(settings, target).map_or(Outcome::None, |s| Outcome::OpenStack(s.clone()))
+        }
+        (Cmd::StackSort(k), Ctx::Stack(target)) => stack_in(settings, target)
+            .map_or(Outcome::None, |s| {
+                Outcome::Edit(Edit::StackSort(s.clone(), SORTS[k].0))
+            }),
+        (Cmd::StackRemove, Ctx::Stack(target)) => stack_in(settings, target)
+            .map_or(Outcome::None, |s| {
+                Outcome::Edit(Edit::RemoveStack(s.clone()))
+            }),
         (Cmd::BinOpen, Ctx::Bin) => Outcome::OpenBin,
         (Cmd::BinEmpty, Ctx::Bin) => Outcome::EmptyBin,
         (Cmd::RecycleBin, Ctx::DockEmpty) => {
@@ -168,6 +173,24 @@ fn known_paths() -> Vec<(KnownFolder, String)> {
     .into_iter()
     .filter_map(|k| Some((k, known_path(k)?.to_string_lossy().into_owned())))
     .collect()
+}
+
+/// True when two entries of `dock.stacks` stand for the same folder: the same known folder (it wins over a path), or, with
+/// no known folder on either, the same path.
+pub(super) fn same_stack(a: &Stack, b: &Stack) -> bool {
+    match (a.known, b.known) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) => match (&a.path, &b.path) {
+            (Some(x), Some(y)) => same_folder(x, y),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The entry of `settings.dock.stacks` that stands for `target` now, if it is still there.
+fn stack_in<'a>(settings: &'a Settings, target: &Stack) -> Option<&'a Stack> {
+    settings.dock.stacks.iter().find(|s| same_stack(s, target))
 }
 
 fn same_folder(a: &str, b: &str) -> bool {

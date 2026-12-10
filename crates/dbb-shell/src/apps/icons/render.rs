@@ -41,15 +41,25 @@ pub(super) fn thumb_flags(placeholder: bool) -> SIIGBF {
     }
 }
 
+/// Whether a failed thumbnail may fall back to the file's own icon. Not for a cloud placeholder: the icon of an `.exe`,
+/// `.ico` or `.lnk` is read from inside the file, which would download it. The cell draws the type icon then.
+pub(super) fn icon_fallback_allowed(placeholder: bool) -> bool {
+    !placeholder
+}
+
 /// The thumbnail of the file `path` at `px`, else (no handler, or a placeholder whose thumbnail is not cached) its
-/// icon. `None` when the shell has neither.
+/// icon, except for a placeholder ([`icon_fallback_allowed`]). `None` when the shell has neither.
 pub(super) fn render_thumb(path: &str, px: u32, placeholder: bool) -> Option<IconImage> {
     let first = render_one(path, px, thumb_flags(placeholder));
     match first {
         Ok(i) => Some(i),
         Err(e) => {
             log::debug!("thumbnail {path} at {px} px: {e}");
-            render(&[path.to_string()], px)
+            if icon_fallback_allowed(placeholder) {
+                render(&[path.to_string()], px)
+            } else {
+                None
+            }
         }
     }
 }

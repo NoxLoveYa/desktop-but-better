@@ -194,18 +194,25 @@ impl App {
 
     fn run_corner(&self, fired: &Fired) {
         let screens = screens_of(&self.monitors, &self.fullscreen_devices());
-        let Some(screen) = screens.get(fired.monitor) else {
-            return;
-        };
-        actions::run(
-            fired,
-            &actions::Context {
-                monitor: screen.rect,
-                launcher_enabled: self.settings.launcher.enabled,
-                fullscreen: screen.fullscreen,
-            },
-        );
+        if let Some(ctx) = corner_context(&screens, fired.monitor, self.settings.launcher.enabled) {
+            actions::run(fired, &ctx);
+        }
     }
+}
+
+/// What a corner's action needs: the corner's monitor, and whether a fullscreen app runs on **any** monitor. A synthetic
+/// Win key (decision D3) goes to the foreground window wherever it is, so a game on another monitor must stop it too.
+fn corner_context(
+    screens: &[Screen],
+    monitor: usize,
+    launcher_enabled: bool,
+) -> Option<actions::Context> {
+    let screen = screens.get(monitor)?;
+    Some(actions::Context {
+        monitor: screen.rect,
+        launcher_enabled,
+        fullscreen: screens.iter().any(|s| s.fullscreen),
+    })
 }
 
 #[cfg(test)]

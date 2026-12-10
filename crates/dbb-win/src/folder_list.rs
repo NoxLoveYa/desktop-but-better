@@ -1,12 +1,14 @@
 //! The newest items of a folder (`docs/dock-extras.md` 4.4).
 //!
-//! [`newest`] reads a folder with one `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)` pass and keeps the
-//! best `n` entries in a bounded heap, so a Downloads folder of 5,000 files costs one directory read and no file is
-//! opened. The ranking and the exclusions are pure ([`Picker`], [`pick_newest`]); only `newest` touches the OS.
+//! [`newest_counted`] reads a folder with one `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)` pass and
+//! keeps the best `n` entries in a bounded heap, so a Downloads folder of 5,000 files costs one directory read and no
+//! file is opened. The ranking and the exclusions are pure ([`Picker`]); only `newest_counted` touches the OS.
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::ffi::OsString;
 use std::fmt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -101,6 +103,7 @@ impl std::error::Error for ListError {}
 
 /// The best `n` entries of `dir` by `sort`, best first. One directory read; `cancel` is looked at every few hundred
 /// entries and ends the read with [`ListError::Cancelled`].
+#[cfg(test)]
 pub fn newest(
     dir: &Path,
     n: usize,
@@ -110,7 +113,7 @@ pub fn newest(
     newest_counted(dir, n, sort, cancel).map(|(entries, _)| entries)
 }
 
-/// [`newest`] and how many items the folder holds in all, under the same exclusions (what "N more" counts from).
+/// The best `n` entries of `dir` by `sort`, best first, and how many items the folder holds in all, under the same exclusions (what "N more" counts from).
 pub fn newest_counted(
     dir: &Path,
     n: usize,
@@ -118,12 +121,7 @@ pub fn newest_counted(
     cancel: &AtomicBool,
 ) -> Result<(Vec<Entry>, usize), ListError> {
     let mut picker = Picker::new(n, sort);
-    let mut pattern: Vec<u16> = dir
-        .join("*")
-        .as_os_str()
-        .to_string_lossy()
-        .encode_utf16()
-        .collect();
+    let mut pattern: Vec<u16> = dir.join("*").as_os_str().encode_wide().collect();
     pattern.push(0);
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: `pattern` is NUL-terminated and outlives the call; `data` is a `WIN32_FIND_DATAW`, the type
@@ -202,13 +200,15 @@ fn entry_of(dir: &Path, data: &WIN32_FIND_DATAW) -> Option<Entry> {
         .iter()
         .position(|&c| c == 0)
         .unwrap_or(data.cFileName.len());
-    let name = String::from_utf16_lossy(&data.cFileName[..len]);
+    let wide = &data.cFileName[..len];
+    // The label may lose an unpaired surrogate; the path keeps the exact wide name, so a delete hits the right file.
+    let name = String::from_utf16_lossy(wide);
     if name == "." || name == ".." {
         return None;
     }
     let attrs = data.dwFileAttributes;
     Some(Entry {
-        path: dir.join(&name),
+        path: dir.join(OsString::from_wide(wide)),
         name,
         created: file_time(
             data.ftCreationTime.dwHighDateTime,
@@ -343,6 +343,7 @@ impl Picker {
 }
 
 /// The best `n` of `entries` by `sort`, best first, without the excluded ones (see [`is_excluded`]).
+#[cfg(test)]
 pub fn pick_newest(entries: impl IntoIterator<Item = Entry>, n: usize, sort: Sort) -> Vec<Entry> {
     let mut picker = Picker::new(n, sort);
     for entry in entries {

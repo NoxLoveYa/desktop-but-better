@@ -314,7 +314,12 @@ fn a_jump_row_means_nothing_out_of_range_or_in_another_menu() {
     let ctx = dock_ctx(list(), None);
     assert_eq!(pick(Cmd::Jump(5).id(), &ctx), Outcome::None);
     assert_eq!(pick(Cmd::Jump(MAX_JUMP_ROWS - 1).id(), &ctx), Outcome::None);
-    for other in [Ctx::DockEmpty, Ctx::Dbb, Ctx::Bin, Ctx::Stack(0)] {
+    for other in [
+        Ctx::DockEmpty,
+        Ctx::Dbb,
+        Ctx::Bin,
+        Ctx::Stack(dbb_config::Stack::of_known(dbb_config::KnownFolder::Music)),
+    ] {
         assert_eq!(pick(Cmd::Jump(1).id(), &other), Outcome::None);
         assert_eq!(pick(Cmd::JumpRemove(1).id(), &other), Outcome::None);
     }

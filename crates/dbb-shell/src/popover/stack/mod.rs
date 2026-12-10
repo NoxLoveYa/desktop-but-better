@@ -12,7 +12,7 @@
 //!
 //! The popover is **asked for** like the window list: the dock calls [`submit`] with what it knows (the folder, its
 //! name, the last listing or none) and the app opens the content, [`Stack::new`], from the request. It lists nothing and
-//! watches nothing: the dock's `dbb-stack` worker lists the folder (`dbb_win::folder_list::newest`) and hands every
+//! watches nothing: the dock's `dbb-stack` worker lists the folder (`dbb_win::folder_list::newest_counted`) and hands every
 //! result to [`update`]; the app holds the `DirWatch` of the folder while [`is_open`] and asks the worker again after a
 //! change burst. The open popover swaps the new list in on [`Content::external_changed`], keeping the lit item by its path.
 //!
@@ -406,6 +406,8 @@ impl Content for Stack {
         }
     }
 
+    /// Asked for so that the middle button is told apart from the right one and ignored (`input.rs`): by default it
+    /// would arrive as a non-primary press and open the item menu.
     fn wants_middle(&self) -> bool {
         true
     }

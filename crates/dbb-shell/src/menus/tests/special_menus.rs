@@ -50,23 +50,27 @@ fn the_stack_menu_picks() {
         Stack::of_known(KnownFolder::Music),
     ];
     let m = stack_menu("Music", StackSort::Added);
-    let ctx = Ctx::Stack(1);
+    let music = Stack::of_known(KnownFolder::Music);
+    let ctx = Ctx::Stack(music.clone());
     assert_eq!(
         pick(id_of(&m, "Open Music"), &ctx, &s),
-        Outcome::OpenStack(Stack::of_known(KnownFolder::Music))
+        Outcome::OpenStack(music.clone())
     );
     let sort = sub(&m, "Sort by");
     assert_eq!(
         pick(id_of(sort, "Name"), &ctx, &s),
-        Outcome::Edit(Edit::StackSort(1, StackSort::Name))
+        Outcome::Edit(Edit::StackSort(music.clone(), StackSort::Name))
     );
     assert_eq!(
         pick(id_of(&m, "Remove from dock"), &ctx, &s),
-        Outcome::Edit(Edit::RemoveStack(1))
+        Outcome::Edit(Edit::RemoveStack(music))
     );
-    // The list changed after the menu opened: a stack that is gone opens nothing.
+    // The list changed after the menu opened: a stack that is gone does nothing.
     s.dock.stacks.truncate(1);
-    assert_eq!(pick(id_of(&m, "Open Music"), &ctx, &s), Outcome::None);
+    for row in ["Open Music", "Remove from dock"] {
+        assert_eq!(pick(id_of(&m, row), &ctx, &s), Outcome::None, "{row}");
+    }
+    assert_eq!(pick(id_of(sort, "Name"), &ctx, &s), Outcome::None);
     // Only the stack menu has these rows.
     for other in [Ctx::DockEmpty, Ctx::Bin, Ctx::Dbb] {
         assert_eq!(pick(id_of(&m, "Open Music"), &other, &s), Outcome::None);
@@ -75,24 +79,53 @@ fn the_stack_menu_picks() {
 }
 
 #[test]
-fn stack_edits_change_only_dock_stacks_and_ignore_a_stale_index() {
-    let mut s = Settings::default();
-    s.dock.stacks = vec![
+fn stack_edits_change_only_dock_stacks_and_ignore_a_stack_that_is_gone() {
+    let (downloads, music) = (
         Stack::of_known(KnownFolder::Downloads),
         Stack::of_known(KnownFolder::Music),
-    ];
+    );
+    let mut s = Settings::default();
+    s.dock.stacks = vec![downloads.clone(), music.clone()];
     let before = s.clone();
-    apply_edit(&Edit::StackSort(1, StackSort::Name), &mut s);
+    apply_edit(&Edit::StackSort(music.clone(), StackSort::Name), &mut s);
     assert_eq!(s.dock.stacks[1].sort, StackSort::Name);
     assert_eq!(s.dock.stacks[0], before.dock.stacks[0]);
     assert_eq!(dbb_config::changed_keys(&before, &s), ["dock.stacks"]);
-    apply_edit(&Edit::RemoveStack(0), &mut s);
+    apply_edit(&Edit::RemoveStack(downloads.clone()), &mut s);
     assert_eq!(s.dock.stacks.len(), 1);
     assert_eq!(s.dock.stacks[0].known, Some(KnownFolder::Music));
+    // The menu of Downloads is still open, and the stacks moved under it: nothing else is touched.
     let after = s.clone();
-    apply_edit(&Edit::RemoveStack(5), &mut s);
-    apply_edit(&Edit::StackSort(5, StackSort::Added), &mut s);
+    apply_edit(&Edit::RemoveStack(downloads), &mut s);
+    apply_edit(
+        &Edit::StackSort(Stack::of_known(KnownFolder::Videos), StackSort::Added),
+        &mut s,
+    );
     assert_eq!(s, after);
+}
+
+#[test]
+fn a_stack_is_named_by_its_folder_not_by_its_place_in_the_list() {
+    let path = |p: &str| Stack {
+        known: None,
+        path: Some(p.into()),
+        sort: StackSort::default(),
+        name: None,
+    };
+    let mut s = Settings::default();
+    s.dock.stacks = vec![
+        Stack::of_known(KnownFolder::Downloads),
+        path(r"D:\Work\Specs"),
+        Stack::of_known(KnownFolder::Music),
+    ];
+    // The Specs menu was opened at index 1; the first stack is removed meanwhile, so Specs is at 0 and Music at 1.
+    apply_edit(
+        &Edit::RemoveStack(Stack::of_known(KnownFolder::Downloads)),
+        &mut s,
+    );
+    // A removal made from the menu of Specs reaches Specs (the same path in another spelling), not Music at index 1.
+    apply_edit(&Edit::RemoveStack(path(r"d:/work/specs/")), &mut s);
+    assert_eq!(s.dock.stacks, [Stack::of_known(KnownFolder::Music)]);
 }
 
 #[test]
@@ -117,7 +150,11 @@ fn the_bin_menu_picks() {
         pick(id_of(&m, "Empty Recycle Bin"), &Ctx::Bin, &s),
         Outcome::EmptyBin
     );
-    for other in [Ctx::DockEmpty, Ctx::Stack(0), Ctx::Dbb] {
+    for other in [
+        Ctx::DockEmpty,
+        Ctx::Stack(Stack::of_known(KnownFolder::Music)),
+        Ctx::Dbb,
+    ] {
         assert_eq!(pick(Cmd::BinEmpty.id(), &other, &s), Outcome::None);
         assert_eq!(pick(Cmd::BinOpen.id(), &other, &s), Outcome::None);
     }
@@ -206,7 +243,7 @@ fn build_gives_the_stack_and_bin_menus_with_their_context() {
         true,
     )
     .expect("builds");
-    assert_eq!(stack.ctx, Ctx::Stack(0));
+    assert_eq!(stack.ctx, Ctx::Stack(s.dock.stacks[0].clone()));
     assert_eq!(stack.model, stack_menu("Downloads", s.dock.stacks[0].sort));
     // A stack that is not in the settings any more has no menu.
     assert!(build(
@@ -274,7 +311,12 @@ fn the_item_menu_opens_copies_and_recycles_the_item_it_was_made_for() {
         Outcome::ItemTrash(path.clone())
     );
     // Only the item menu has these rows.
-    for other in [Ctx::Bin, Ctx::Stack(0), Ctx::DockEmpty, Ctx::Dbb] {
+    for other in [
+        Ctx::Bin,
+        Ctx::Stack(Stack::of_known(KnownFolder::Music)),
+        Ctx::DockEmpty,
+        Ctx::Dbb,
+    ] {
         assert_eq!(pick(Cmd::ItemCopy.id(), &other, &s), Outcome::None);
         assert_eq!(pick(Cmd::ItemTrash.id(), &other, &s), Outcome::None);
     }

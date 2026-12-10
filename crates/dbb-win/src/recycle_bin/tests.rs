@@ -184,3 +184,19 @@ fn default_icons_resolve_on_this_pc() {
     assert!(!icons.empty.path.is_empty() && !icons.full.path.is_empty());
     assert!(!icons.empty.path.contains('%') && !icons.full.path.contains('%'));
 }
+
+#[test]
+fn paths_inside_a_bin_folder_are_recognised() {
+    use std::path::Path;
+
+    assert!(is_in_bin(Path::new(
+        r"C:\$Recycle.Bin\S-1-5-21-1\$R1A2B.txt"
+    )));
+    assert!(is_in_bin(Path::new(r"D:\$RECYCLE.BIN\S-1-5-21-1")));
+    assert!(is_in_bin(Path::new(
+        r"\\?\C:\$Recycle.Bin\S-1-5-21-1\$I1A2B.txt"
+    )));
+    assert!(!is_in_bin(Path::new(r"C:\Users\me\Downloads\a.txt")));
+    assert!(!is_in_bin(Path::new(r"C:\Users\me\$Recycle.Bin.txt")));
+    assert!(!is_in_bin(Path::new(r"C:\Users\me\x$Recycle.Bin\a.txt")));
+}

@@ -147,7 +147,9 @@ impl Stack {
                 }
             }
             Event::Key(vk) => self.key(vk),
-            // The middle button is not asked for, the stack does not scroll, and no text, Alt or frame comes.
+            // The middle button is asked for (`wants_middle`) only to be ignored: left to the default it would arrive as a
+            // non-primary `MouseDown` and open the item menu like a right click. The stack does not scroll, and no text,
+            // Alt or frame comes.
             Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
             | Event::Wheel { .. }

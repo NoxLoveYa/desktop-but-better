@@ -54,10 +54,10 @@ pub struct Worker {
 }
 
 /// A COM apartment (STA) for the life of the guard.
-struct Sta(bool);
+pub(super) struct Sta(bool);
 
 impl Sta {
-    fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         // SAFETY: a plain call, balanced by `CoUninitialize` in `drop` only when it succeeded.
         Self(
             unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
@@ -123,13 +123,7 @@ fn run(job: Job, push: &impl Fn(Event)) {
     match job {
         Job::Query => push(Event::State(query())),
         Job::Recycle { owner, paths } => {
-            match recycle_bin::recycle(Some(HWND(owner as *mut _)), &paths) {
-                Ok(RecycleOutcome::Done) => {}
-                Ok(RecycleOutcome::Aborted) => {
-                    log::info!("recycle bin: {} item(s): cancelled or skipped", paths.len())
-                }
-                Err(e) => log::warn!("recycle bin: {} item(s): {e}", paths.len()),
-            }
+            recycle_paths(owner, &paths);
             push(Event::State(query()));
         }
         Job::Empty { owner } => {
@@ -138,6 +132,18 @@ fn run(job: Job, push: &impl Fn(Event)) {
             }
             push(Event::State(query()));
         }
+    }
+}
+
+/// Moves `paths` to the bin with Windows' own dialogs (owned by `owner`) and logs how it ended, counts only. Runs on an
+/// STA thread: the bin's worker and the [`super::Recycler`] share it.
+pub(super) fn recycle_paths(owner: isize, paths: &[PathBuf]) {
+    match recycle_bin::recycle(Some(HWND(owner as *mut _)), paths) {
+        Ok(RecycleOutcome::Done) => {}
+        Ok(RecycleOutcome::Aborted) => {
+            log::info!("recycle bin: {} item(s): cancelled or skipped", paths.len())
+        }
+        Err(e) => log::warn!("recycle bin: {} item(s): {e}", paths.len()),
     }
 }
 

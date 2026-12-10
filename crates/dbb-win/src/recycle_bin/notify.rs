@@ -75,11 +75,6 @@ pub fn register(hwnd: HWND, msg: u32) -> Result<Registration, String> {
     }
 }
 
-/// Ends a registration (the same as dropping it).
-pub fn deregister(registration: Registration) {
-    drop(registration);
-}
-
 /// Reads the event id (`SHCNE_*`) of a notification message: `wParam` and `lParam` of the message `register` named.
 /// `None` when the handle does not open. Always unlocks what it locked.
 pub fn notification_event(wparam: WPARAM, lparam: LPARAM) -> Option<u32> {

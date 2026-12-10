@@ -18,7 +18,9 @@ use windows::{
     },
 };
 
-use super::{data, effect_for, DropEffect, DropEvent, DropZones, Notify, SharedZones, ZoneKind};
+use super::{
+    data, drop_kind, effect_for, DropEffect, DropEvent, DropZones, Notify, SharedZones, ZoneKind,
+};
 
 /// A registered drop target; dropping it revokes the registration. Not `Send`: revoke on the thread that registered.
 pub struct DropReg {
@@ -133,12 +135,13 @@ impl IDropTarget_Impl for Target_Impl {
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
+        let allowed = allowed_of(pdweffect);
         let paths = pdataobj.as_ref().map(data::paths_of).unwrap_or_default();
-        let (kind, wanted) = match self.zones.try_borrow() {
-            Ok(zones) => effect_for(&zones, (pt.x, pt.y), !paths.is_empty()),
-            Err(_) => (None, DropEffect::None),
+        let kind = match self.zones.try_borrow() {
+            Ok(zones) => drop_kind(&zones, (pt.x, pt.y), !paths.is_empty(), allowed),
+            Err(_) => None,
         };
-        if let (Some(kind), DropEffect::Move) = (kind, wanted) {
+        if let Some(kind) = kind {
             (self.notify)(DropEvent::Drop { kind, paths });
         }
         // The source never deletes anything itself: the deletion is ours and goes to the bin.

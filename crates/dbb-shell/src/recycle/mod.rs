@@ -3,6 +3,7 @@
 //! ```text
 //! machine.rs   Machine   when to ask for a query, what the settle timer does (pure)
 //! worker.rs    Worker    the `dbb-recycle` STA thread: query, delete to the bin, empty
+//! recycler.rs  Recycler  the `dbb-recycle-ops` STA thread: delete to the bin only, started on demand (bin icon off)
 //! mod.rs       State     the UI-thread holder: the shell's change registration, the timer, the worker, the two icons
 //! ```
 //!
@@ -19,6 +20,7 @@
 //! cache's freeze (one key by identity, the first state kept) cannot happen.
 
 mod machine;
+mod recycler;
 mod worker;
 
 use std::path::PathBuf;
@@ -28,6 +30,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 
 use crate::msgs::dock_extras::{TIMER_BIN_SETTLE, WM_APP_BIN, WM_APP_BIN_NOTIFY};
 use machine::{Machine, Out, Timer, SETTLE_MS};
+pub use recycler::Recycler;
 use worker::{Event, Job, Worker};
 
 /// The icon location of the bin in one state.
@@ -145,14 +148,14 @@ impl State {
         self.send(Job::Empty { owner: self.app });
     }
 
-    /// Items in the bins right now, for the bin's menu ("Empty Recycle Bin" is off at 0): one query on this thread, at the
-    /// user's right click (the last known count when it fails). The icon follows through the worker's query, and a short
-    /// while after the menu closes the state is read once more (`on_popup_closed`): "Empty" runs on its own thread, and
-    /// the shell's notification is not guaranteed to say it ended.
-    pub fn items_now(&mut self) -> i64 {
+    /// The bin's menu is opening: the last known item count for it ("Empty Recycle Bin" is off at 0). It never queries on
+    /// this thread (the walk of every bin can take long); the worker's query, asked here, brings the icon up to date. A
+    /// short while after the menu closes the state is read once more (`on_popup_closed`): "Empty" runs on its own
+    /// thread, and the shell's notification is not guaranteed to say it ended.
+    pub fn menu_opened(&mut self) -> i64 {
         self.ask();
         self.menu_asked = true;
-        recycle_bin::query().map_or_else(|_| self.machine.items(), |s| s.items)
+        self.machine.items()
     }
 
     /// A popup closed: when it was the bin's menu, the state is read again after the settle time.

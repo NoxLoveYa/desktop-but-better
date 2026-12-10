@@ -112,7 +112,9 @@ pub fn drag_paths(owner: HWND, paths: &[PathBuf]) -> Result<DropEffect, String>;
   (`CF_HDROP`, else `SHCreateShellItemArrayFromDataObject` and every item has `SFGAO_FILESYSTEM`); `DragOver` looks the
   point up in `DropZones` and answers `DROPEFFECT_MOVE` over `Bin` with files, `DROPEFFECT_NONE` elsewhere; it posts
   `Over` only when the zone under the point changed. `Drop` copies the paths out (`DragQueryFileW` or the item array,
-  `SIGDN_FILESYSPATH`), posts them, and answers `*pdwEffect = DROPEFFECT_NONE`, so the source never deletes anything
+  `SIGDN_FILESYSPATH`) and posts them **only when the source allows a move** (`drop_kind`: a copy-only or link-only
+  source gets no drop, because it keeps its files and we would recycle them); paths inside a `$Recycle.Bin` folder are
+  refused by the delete (`is_in_bin`). It then answers `*pdwEffect = DROPEFFECT_NONE`, so the source never deletes anything
   itself: the deletion is ours and goes to the bin [U: Explorer as the source treats `DROPEFFECT_NONE` after a drop as
   "nothing to clean up"]. Virtual items (a browser's download shelf, `CFSTR_FILEDESCRIPTOR` without paths) are refused.
 - **Drag source**: the data object comes from the shell (`SHCreateDataObject` over the parent folder's ID list and the
@@ -131,6 +133,7 @@ pub fn drag_paths(owner: HWND, paths: &[PathBuf]) -> Result<DropEffect, String>;
 | `dbb-stack` (folder listing) | none (file APIs only) | first stack popover | on its channel | with the app |
 | stack thumbnails | STA, an `IconCache` of the popover's own (`apps::icons::IconCache::new`) | popover open | — | dropped with the popover (the cache's worker ends) |
 | `dbb-recycle` (bin state, delete, empty) | STA | dock start with `dock.recycle_bin` | on its channel | with the app or when the setting goes off |
+| `dbb-recycle-ops` (delete only, bin off) | STA | first delete with `dock.recycle_bin` off | on its channel | with the app |
 | hot corner actions | the existing actions executor (`actions::exec`, STA, `COINIT_DISABLE_OLE1DDE`) | per action | — | — |
 
 A parked thread costs no CPU; its stack is reserved, not committed.
@@ -410,7 +413,8 @@ restarts it, the taskbar stays restorable). That is why it is behind Shift and n
 - The dock item needs no watch (folder icon).
 - While the popover is open: `FindFirstChangeNotificationW(dir, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME |
   FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE)` [V], its handle in the UI's wait set; a signal arms
-  `TIMER_STACK_SETTLE` (200 ms, restarted by later signals; a download writes many times) and calls
+  `TIMER_STACK_SETTLE` (200 ms, restarted by later signals; a download writes many times, but never later than 1 s
+  after the first change not yet listed, `dock/stack/settle.rs`) and calls
   `FindNextChangeNotification`; the timer sends one re-list to `dbb-stack`. Closed at popover close.
   `ReadDirectoryChangesW` is not needed: we re-list anyway, and the plain notification needs no buffer or overlapped I/O.
 
@@ -475,9 +479,9 @@ full) stays. Here the two states are **two keys** read once each:
 |---|---|
 | Left click | `ShellExecuteExW("shell:RecycleBinFolder")` on the actions executor |
 | Drop files (§2.2) | `dbb-recycle`: `IFileOperation` (`CLSID_FileOperation`), `SetOperationFlags(flags)`, `DeleteItems(items from the paths)`, `PerformOperations` [V]. Then a query |
-| Right click | Glass menu: "Open", "Empty Recycle Bin" (disabled at 0 items) |
+| Right click | Glass menu: "Open", "Empty Recycle Bin" (disabled at 0 items; the count is the last one the worker read, never a query on the UI thread, and a query follows) |
 | "Empty Recycle Bin" | `dbb-recycle`: `SHEmptyRecycleBinW(app_hwnd, null, 0)` [V]: flags 0 = Windows' own confirmation, progress and sound. Then a query |
-| Delete in a stack popover, "Move to Recycle Bin" | Same as a drop |
+| Delete in a stack popover, "Move to Recycle Bin" | Same as a drop. With `dock.recycle_bin` off there is no `dbb-recycle`: `dbb-recycle-ops` (STA, started on the first request, delete only, no state and no message) does it |
 
 Delete flags (pure `op_flags(no_confirm: bool)`): always `FOFX_RECYCLEONDELETE | FOF_ALLOWUNDO | FOFX_ADDUNDORECORD |
 FOF_WANTNUKEWARNING`; plus `FOF_NOCONFIRMATION` only when the user turned off the recycle confirmation
@@ -580,7 +584,6 @@ Vec<(usize, Corner, POINT)>`.
 | `lock` | Lock | `dbb_win::session` (`LockWorkStation`) [V], as the launcher's power row | |
 | `screensaver` | Start the screensaver | `PostMessageW(app_hwnd, WM_SYSCOMMAND, SC_SCREENSAVE, 0)`; the app procedure passes it to `DefWindowProcW` [V: `SC_SCREENSAVE` "executes the screen saver application"] | No screensaver configured (`SPI_GETSCREENSAVEACTIVE` false, or no `SCRNSAVE.EXE` under `HKCU\Control Panel\Desktop`): nothing, one `info` log; the settings window greys the choice with a note |
 | `action_center` | Notification centre | `top_bar::system::open_notification_centre` (`ms-actioncenter:`) without its Win+N fallback unless D3 | |
-| `switcher` | Our window switcher, mouse mode | `switcher::open_by_mouse(monitor)` (§6.6) | Needs `switcher.enabled`? No: the overlay can open without the hook (§6.6) |
 
 ### 6.6 Switcher in mouse mode
 
@@ -615,10 +618,10 @@ action). No hook, no timer, no message while the cursor is elsewhere. Per visit:
 |---|---|---|---|---|---|
 | `dock.jump_lists` | true | true | bool | yes | Dock > Menus ("Recent files and tasks in icon menus") |
 | `dock.jump_list_items` | 8 | 8 | 0..20 rows per section | yes | Dock > Menus ("Items per section") |
-| `dock.stacks` | `[{"known":"downloads"}]` | same | array, §4.2 | **no** (paths) | Dock > Stacks: the list with Remove, "Add Downloads" when missing; other folders from the empty-dock menu |
+| `dock.stacks` | `[{"known":"downloads"}]` | same | array, §4.2 | **no** (paths) | Dock > Stacks: the list with Remove, "Add Downloads" when missing; other folders from the empty-dock menu. **Not built yet:** the list UI with Remove and "Add Downloads" is missing from the settings window; stacks are managed from the dock menus (stack menu "Remove from dock", empty-dock menu "Add folder to dock…") |
 | `dock.stack_items` | 20 | 20 | 4..60 | yes | Dock > Stacks ("Items shown") |
 | `dock.recycle_bin` | true | true | bool | yes | Dock > Icons ("Recycle Bin") ; empty-dock menu "Recycle Bin" (checked) |
-| `hot_corners.top_left`, `.top_right`, `.bottom_left`, `.bottom_right` | `"none"` | `"none"` | none \| launcher \| task_view \| show_desktop \| lock \| screensaver \| action_center \| switcher | **no** (input bindings, like `switcher.*`) | General > Hot corners (one choice per corner) |
+| `hot_corners.top_left`, `.top_right`, `.bottom_left`, `.bottom_right` | `"none"` | `"none"` | none \| launcher \| task_view \| show_desktop \| lock \| screensaver \| action_center | **no** (input bindings, like `switcher.*`) | General > Hot corners (one choice per corner) |
 | `hot_corners.delay_ms` | 300 | 300 | 0..1500, step 50 | no | General > Hot corners ("Delay") |
 
 - A per-stack `sort` lives in its `dock.stacks` entry (written by the stack menu's "Sort by").
@@ -692,7 +695,7 @@ parse; `msgs` uniqueness test.
 | **ST2** stack popover | `crates/dbb-shell/src/popover/stack/{mod.rs, layout.rs, paint.rs, input.rs}` + tests | the `Content` (§4.3): grid, header, footer, states, keyboard, hover, drag threshold, item menu request | layout: columns and rows for n = 0, 1, 5, 6, 20, 60 at 100 % and 150 %; hit test; keyboard moves and wraps; threshold → `DragOut(i)`; footer pick → `OpenFolder`; "N more" text | M, 650 |
 | **IC1** icon kinds | `crates/dbb-shell/src/apps/icons/{mod.rs, worker.rs, render.rs}` + tests | `IconKey::thumb(path, px, modified)`, `IconKey::resource(path, index, px)`, worker jobs with the §4.4 flags and `SHDefExtractIconW` | key equality (write time part of the thumb key); flag choice for placeholder attributes; `"path,-55"` parse | S, 250 |
 | **OL1** OLE | `crates/dbb-win/src/ole/{mod.rs, drop_target.rs, drag.rs, data.rs}` + tests | §2.2 | `effect_for(zones, point, has_files)`; `paths_of` over a data object made by `SHCreateDataObject` for a temp file (in-process, no window) | M, 450 |
-| **BN1** bin calls | `crates/dbb-win/src/recycle_bin/{mod.rs, notify.rs, ops.rs, icon.rs}` + tests | `query`, `register`/`deregister`, `notification_event` (lock/unlock), `recycle(paths)`, `empty(owner)`, `op_flags`, `default_icons()` | `op_flags` safety (never `NOCONFIRMATION` without `WANTNUKEWARNING`, always `RECYCLEONDELETE`); `DefaultIcon` value parse; `query()` returns `Ok` (read-only call) | M, 400 |
+| **BN1** bin calls | `crates/dbb-win/src/recycle_bin/{mod.rs, notify.rs, ops.rs, icon.rs}` + tests | `query`, `register`, `notification_event` (lock/unlock), `recycle(paths)`, `empty(owner)`, `op_flags`, `default_icons()` | `op_flags` safety (never `NOCONFIRMATION` without `WANTNUKEWARNING`, always `RECYCLEONDELETE`); `DefaultIcon` value parse; `query()` returns `Ok` (read-only call) | M, 400 |
 | **HC1** corners core | `crates/dbb-shell/src/corners/{mod.rs, geometry.rs, machine.rs, window.rs}` + tests | §6.1 to §6.4; `Corners` state (windows per corner, apply settings, monitors, fullscreen, raise) | geometry: side by side equal and unequal heights, offset vertically, stacked, three monitors in an L, a single monitor; machine: fire once per visit, rearm on leave, button blocks, press disarms, fullscreen and locked block, delay 0 | M, 550 |
 | **HC2** corner actions | `crates/dbb-shell/src/corners/actions.rs`, `crates/dbb-shell/src/actions/desktop.rs` + tests | §6.5: `plan(action, facts) -> Vec<StepKind>` (pure) and the calls (Task View, ToggleDesktop, screensaver check and post) | plan per action with launcher on/off and D3 on/off; screensaver configured check over fake registry values | S, 300 |
 | **SW1** switcher mouse mode (D8) | `crates/dbb-shell/src/switcher/{mod.rs, session.rs, overlay.rs}` + tests | §6.6 | sticky session: no Alt release end; click, Enter, Esc, outside click end it; first selection as §3.5 of `window-switching.md` | M, 400 |
@@ -728,7 +731,7 @@ Jump lists:
 Stacks:
 6. Click Downloads: grid, newest first, thumbnails for images and videos; "Open in Explorer".
 7. Download a file with the popover open: it appears within a second, at the top.
-8. Drag an image from the stack into a chat app or Explorer: copied; onto the dock bin: recycled.
+8. Drag an image from the stack into a chat app: copied. Drag it to a folder on the same drive in Explorer: the file is moved (the drag allows copy, move and link; Explorer picks a move on one drive, Ctrl copies). Onto the dock bin: recycled.
 9. Right-click an item: our menu; Shift + right-click: Windows' menu.
 
 Recycle Bin:

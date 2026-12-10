@@ -14,11 +14,12 @@
 //! popover on its next turn; the answer swaps in through [`stack::update`](crate::popover::stack::update), or, when it came
 //! before the popover, becomes the snapshot. While the popover is open the folder's change notification is held
 //! ([`Stacks::wait_handle`] is in the app's wait set); a signal arms `TIMER_STACK_SETTLE` (200 ms, restarted by later
-//! signals: a download writes many times) and the timer asks for one new listing. Closed, nothing runs: no watch, no timer,
-//! the worker parked.
+//! signals: a download writes many times, but at most 1 s after the first one, `settle.rs`) and the timer asks for one
+//! new listing. Closed, nothing runs: no watch, no timer, the worker parked.
 
 mod known;
 mod session;
+mod settle;
 mod worker;
 
 use std::collections::HashMap;
@@ -27,6 +28,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use std::time::Instant;
 
 use dbb_config::{Stack, StackSort};
 use dbb_win::{dir_watch::DirWatch, folder_list::Sort};
@@ -39,10 +41,8 @@ use crate::popover::stack::{self, Contents, Listing, Snapshot};
 pub use known::folder_of;
 pub use session::Observed;
 use session::{Delivery, Session};
+use settle::Settle;
 use worker::{Request, Worker};
-
-/// Quiet time after the last change of the folder before one new listing.
-pub const SETTLE_MS: u32 = 200;
 
 /// Folders whose last listing is kept (names only), so the popover opens with something at once.
 const KEPT_LISTS: usize = 16;
@@ -79,6 +79,8 @@ pub struct Stacks {
     /// The listing in flight; raised to end it early.
     cancel: Option<Arc<AtomicBool>>,
     ticket: u64,
+    /// The first unanswered change of the folder, so a long download still refreshes.
+    settle: Settle,
 }
 
 impl Stacks {
@@ -214,12 +216,14 @@ impl Stacks {
             self.watch = None;
             return;
         }
-        msgs::set_timer(TIMER_STACK_SETTLE, SETTLE_MS);
+        let wait = self.settle.changed(Instant::now());
+        msgs::set_timer(TIMER_STACK_SETTLE, wait);
     }
 
     /// `TIMER_STACK_SETTLE`: one new listing of the open stack.
     pub fn on_timer(&mut self) {
         msgs::kill_timer(TIMER_STACK_SETTLE);
+        self.settle.clear();
         if self.watch.is_some() {
             self.list();
         }
@@ -229,6 +233,7 @@ impl Stacks {
     fn end(&mut self) {
         self.session = None;
         self.sort = None;
+        self.settle.clear();
         if self.watch.take().is_some() {
             msgs::kill_timer(TIMER_STACK_SETTLE);
         }

@@ -130,6 +130,21 @@ pub fn effect_for(
     (kind, effect)
 }
 
+/// The zone a drop at `point` goes to, or `None` when it is refused: only a drop that is a move over a zone that wants
+/// one (the files go to the bin) and that the source allows as a move counts. A copy-only source would keep its files
+/// and we would recycle them, so it gets no drop.
+pub fn drop_kind(
+    zones: &DropZones,
+    point: (i32, i32),
+    has_paths: bool,
+    allowed: u32,
+) -> Option<ZoneKind> {
+    match effect_for(zones, point, has_paths) {
+        (Some(kind), wanted) if wanted.fit(allowed) == DropEffect::Move => Some(kind),
+        _ => None,
+    }
+}
+
 /// What the drop target reports. The app turns each into one posted message (the payload goes in a thread-local queue).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropEvent {

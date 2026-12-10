@@ -35,15 +35,16 @@ pub enum Ctx {
     DockEmpty,
     App(AppCtx),
     Dock(AppCtx),
-    /// The menu of stack `dock.stacks[i]`.
-    Stack(usize),
+    /// The menu of a stack, named by the entry it was opened for (not by its index: the list may change while the menu is
+    /// open, and a pick must never reach another stack).
+    Stack(Stack),
     Bin,
     /// The menu of one item of a stack's popover: its path.
     StackItem(PathBuf),
 }
 
 /// A change of `settings.json` a row asks for.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Appearance(f32),
     Scheme(Scheme),
@@ -52,10 +53,10 @@ pub enum Edit {
     DockSpace(DockSpace),
     StartButton(bool),
     RecycleBin(bool),
-    /// `dock.stacks[i].sort`.
-    StackSort(usize, StackSort),
-    /// Takes `dock.stacks[i]` out of the list.
-    RemoveStack(usize),
+    /// The `sort` of the `dock.stacks` entry that has this target (nothing when it is gone).
+    StackSort(Stack, StackSort),
+    /// Takes the `dock.stacks` entry that has this target out of the list (nothing when it is gone).
+    RemoveStack(Stack),
 }
 
 /// What a picked row does.
@@ -207,23 +208,29 @@ fn app_steps(cmd: AppCmd, a: &AppCtx, pins: &[Pin]) -> Vec<Step> {
 
 /// `edit` applied to `settings`.
 pub fn apply_edit(edit: &Edit, settings: &mut Settings) {
-    match *edit {
-        Edit::Appearance(v) => settings.glass.appearance = v,
-        Edit::Scheme(s) => settings.glass.scheme = s,
-        Edit::HoverEffect(h) => settings.dock.hover_effect = h,
-        Edit::GlassMode(m) => settings.glass.mode = m,
-        Edit::DockSpace(s) => settings.dock.space = s,
-        Edit::StartButton(on) => settings.dock.start_button = on,
-        Edit::RecycleBin(on) => settings.dock.recycle_bin = on,
-        Edit::StackSort(i, sort) => {
-            if let Some(stack) = settings.dock.stacks.get_mut(i) {
-                stack.sort = sort;
+    match edit {
+        Edit::Appearance(v) => settings.glass.appearance = *v,
+        Edit::Scheme(s) => settings.glass.scheme = *s,
+        Edit::HoverEffect(h) => settings.dock.hover_effect = *h,
+        Edit::GlassMode(m) => settings.glass.mode = *m,
+        Edit::DockSpace(s) => settings.dock.space = *s,
+        Edit::StartButton(on) => settings.dock.start_button = *on,
+        Edit::RecycleBin(on) => settings.dock.recycle_bin = *on,
+        Edit::StackSort(target, sort) => {
+            if let Some(stack) = settings
+                .dock
+                .stacks
+                .iter_mut()
+                .find(|s| special::same_stack(s, target))
+            {
+                stack.sort = *sort;
             }
         }
-        Edit::RemoveStack(i) => {
-            if i < settings.dock.stacks.len() {
-                settings.dock.stacks.remove(i);
-            }
+        Edit::RemoveStack(target) => {
+            settings
+                .dock
+                .stacks
+                .retain(|s| !special::same_stack(s, target));
         }
     }
 }

@@ -39,6 +39,8 @@ pub(super) struct Extras {
     pub(super) stacks: Stacks,
     /// The Recycle Bin's state; `Some` while `dock.recycle_bin` is on.
     pub(super) bin: Option<recycle::State>,
+    /// The delete thread for the actions that work with the bin off; started on the first one, kept to the end.
+    pub(super) recycler: Option<recycle::Recycler>,
     /// OLE is up on this thread (`DockUi::set_ole`): the docks may register their drop targets.
     pub(super) drop_enabled: bool,
 }
@@ -128,10 +130,19 @@ impl DockUi {
     }
 
     /// Moves `paths` to the Recycle Bin (a drop on the bin, a stack's "Move to Recycle Bin" or Delete): Windows' own
-    /// dialogs. Nothing happens when `dock.recycle_bin` is off.
+    /// dialogs. With `dock.recycle_bin` on, the bin's worker does it and the icon follows; with it off, a [`recycle::Recycler`]
+    /// started on the first request does it, so the actions work without the bin's icon.
     pub fn bin_recycle(&mut self, paths: Vec<PathBuf>) {
-        if let Some(bin) = &self.shared.extras.bin {
+        let extras = &mut self.shared.extras;
+        if let Some(bin) = &extras.bin {
             bin.recycle(paths);
+            return;
+        }
+        if extras.recycler.is_none() {
+            extras.recycler = recycle::Recycler::start();
+        }
+        if let Some(recycler) = &extras.recycler {
+            recycler.recycle(self.app_hwnd, paths);
         }
     }
 

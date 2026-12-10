@@ -259,3 +259,22 @@ fn the_total_counts_every_listed_kind_of_entry_and_none_of_the_excluded() {
     none.push(entry("x", 1, 1, 0));
     assert_eq!((none.total(), none.finish().len()), (1, 0));
 }
+
+#[test]
+fn a_name_with_an_unpaired_surrogate_keeps_its_exact_wide_path() {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let wide_name: Vec<u16> = vec![0x61, 0xD800, 0x62];
+    let mut data = WIN32_FIND_DATAW::default();
+    data.cFileName[..wide_name.len()].copy_from_slice(&wide_name);
+    let got = entry_of(Path::new(r"C:\dir"), &data).expect("an entry");
+    let wide_path: Vec<u16> = got.path.as_os_str().encode_wide().collect();
+    let expected: Vec<u16> = Path::new(r"C:\dir")
+        .join(std::ffi::OsString::from_wide(&wide_name))
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    assert_eq!(wide_path, expected, "the path round-trips unchanged");
+    assert!(wide_path.ends_with(&wide_name));
+    assert_eq!(got.name, "a\u{FFFD}b", "only the label is lossy");
+}

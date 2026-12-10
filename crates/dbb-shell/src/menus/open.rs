@@ -189,7 +189,7 @@ pub fn build(
             let stack = settings.dock.stacks.get(index)?;
             Some(Opened {
                 model: stack_menu(&name, stack.sort),
-                ctx: Ctx::Stack(index),
+                ctx: Ctx::Stack(stack.clone()),
                 anchor,
             })
         }

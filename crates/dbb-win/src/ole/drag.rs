@@ -27,6 +27,7 @@ use super::DropEffect;
 /// the app borrowed (our own drop target's callbacks run inside it).
 pub fn drag_paths(owner: HWND, paths: &[PathBuf]) -> Result<DropEffect, String> {
     let data = data_object_for(paths)?;
+    // Move stays allowed: a drag to a folder on the same drive moves the file (hand check 8); the target picks.
     let allowed = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0 | DROPEFFECT_LINK.0);
     // SAFETY: `owner` is a window of this thread; `None` for the source selects the shell's default drop source.
     let effect = unsafe { SHDoDragDrop(Some(owner), &data, None, allowed) }

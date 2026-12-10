@@ -2,7 +2,7 @@
 //! icon locations of its two states.
 //!
 //! * [`query`] reads the item count and size of all drives' bins (read-only; it walks every bin, so call it on a worker).
-//! * [`notify`]: [`register`] / [`deregister`] and [`notification_event`] for the shell's change notifications.
+//! * [`notify`]: [`register`] and [`notification_event`] for the shell's change notifications.
 //! * [`ops`]: [`recycle`] (`IFileOperation`), [`empty`] (`SHEmptyRecycleBinW`) and the pure [`op_flags`].
 //! * [`icon`]: [`default_icons`], the `empty` and `full` icon locations.
 //!
@@ -22,8 +22,8 @@ use windows::{
 };
 
 pub use icon::{default_icons, parse_location, BinIcons, IconLocation};
-pub use notify::{deregister, notification_event, register, Registration};
-pub use ops::{empty, op_flags, recycle, recycle_confirmation_off, RecycleOutcome};
+pub use notify::{notification_event, register, Registration};
+pub use ops::{empty, is_in_bin, op_flags, recycle, recycle_confirmation_off, RecycleOutcome};
 
 /// What the bins of all drives hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

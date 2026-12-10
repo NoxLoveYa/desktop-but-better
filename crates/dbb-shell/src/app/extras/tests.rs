@@ -38,3 +38,38 @@ fn ole_that_never_started_is_not_ended() {
     // `end_ole(false)` does nothing (it must not call `OleUninitialize` for an `OleInitialize` that failed).
     end_ole(false);
 }
+
+#[test]
+fn a_game_on_another_monitor_stops_the_synthetic_key_of_a_corner() {
+    use crate::corners::actions::{plan, Facts, StepKind};
+    use dbb_config::CornerAction;
+
+    let monitors = [monitor("A", 0, 1920), monitor("B", 1920, 3840)];
+    let screens = screens_of(&monitors, &["A".to_string()]);
+    let ctx = corner_context(&screens, 1, true).expect("monitor B exists");
+    assert_eq!(ctx.monitor, monitors[1].rect, "the corner's own monitor");
+    assert!(ctx.fullscreen, "the game on A counts");
+    let facts = Facts {
+        launcher_enabled: ctx.launcher_enabled,
+        fullscreen: ctx.fullscreen,
+        allow_synthetic: true,
+        screensaver_configured: false,
+    };
+    assert_eq!(
+        plan(CornerAction::TaskView, &facts),
+        [StepKind::TaskView],
+        "no Win+Tab fallback"
+    );
+    assert_eq!(
+        plan(CornerAction::ActionCenter, &facts),
+        [StepKind::ActionCenter]
+    );
+}
+
+#[test]
+fn no_fullscreen_anywhere_keeps_the_fallback_and_an_unknown_monitor_has_no_context() {
+    let monitors = [monitor("A", 0, 1920), monitor("B", 1920, 3840)];
+    let screens = screens_of(&monitors, &[]);
+    assert!(!corner_context(&screens, 0, true).unwrap().fullscreen);
+    assert!(corner_context(&screens, 2, true).is_none());
+}

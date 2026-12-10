@@ -5,7 +5,7 @@
 //! (`FindNextChangeNotification`) and re-lists the folder. `ReadDirectoryChangesW` is not needed: the caller lists the
 //! folder again anyway, and the plain notification needs no buffer or overlapped I/O. Dropping the watch closes the handle.
 
-use std::path::Path;
+use std::{os::windows::ffi::OsStrExt, path::Path};
 
 use windows::{
     core::PCWSTR,
@@ -28,12 +28,7 @@ pub struct DirWatch(HANDLE);
 impl DirWatch {
     /// Starts watching `dir`; the error text is for the log (a missing folder, access denied).
     pub fn open(dir: &Path) -> Result<Self, String> {
-        let wide: Vec<u16> = dir
-            .as_os_str()
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is NUL-terminated and outlives the call.
         let handle = unsafe {
             FindFirstChangeNotificationW(

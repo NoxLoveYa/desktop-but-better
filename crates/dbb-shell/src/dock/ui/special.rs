@@ -99,9 +99,13 @@ impl View {
                 name: item.name.clone(),
                 anchor,
             },
-            // The "Empty" row needs a current count: read now (one query, at the user's click), and the icon follows.
+            // The "Empty" row needs the count: the last known one (no query on the UI thread); a query follows.
             Special::Bin => Request::Bin {
-                items: sh.extras.bin.as_mut().map_or(0, recycle::State::items_now),
+                items: sh
+                    .extras
+                    .bin
+                    .as_mut()
+                    .map_or(0, recycle::State::menu_opened),
                 anchor,
             },
             Special::None | Special::Start => return false,

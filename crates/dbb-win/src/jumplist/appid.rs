@@ -2,7 +2,7 @@
 //!
 //! The jump list files of an AppID are named by a CRC-64 of the AppID (undocumented [U]); the implicit AppID of an
 //! unpackaged exe is its path with the longest matching known folder replaced by the folder's GUID (also [U]). Both are
-//! pure; only [`known_folders`], [`directory`] and [`stamp`] ask the system.
+//! pure; only [`known_folders`] and [`stamp`] ask the system.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -190,6 +190,7 @@ pub fn file(app_id: &str, part: Part) -> Option<PathBuf> {
 }
 
 /// The folder of a part's files (`AutomaticDestinations` or `CustomDestinations`).
+#[cfg(test)]
 pub fn directory(part: Part) -> Option<PathBuf> {
     Some(recent_dir()?.join(part.folder_and_ext().0))
 }

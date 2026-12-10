@@ -48,7 +48,7 @@ impl StepKind {
 pub(crate) struct Facts {
     /// `launcher.enabled`.
     pub launcher_enabled: bool,
-    /// A fullscreen app runs on the corner's monitor: no synthetic key.
+    /// A fullscreen app runs on some monitor: no synthetic key.
     pub fullscreen: bool,
     /// Decision D3: the synthetic key fallback is allowed.
     pub allow_synthetic: bool,
@@ -87,7 +87,8 @@ pub(crate) struct Context {
     pub monitor: Rect,
     /// `launcher.enabled` now.
     pub launcher_enabled: bool,
-    /// `Screen::fullscreen` of that monitor.
+    /// A fullscreen app runs on **any** monitor (`Screen::fullscreen` of one of them): no synthetic key, the key goes to
+    /// the foreground window wherever it is.
     pub fullscreen: bool,
 }
 

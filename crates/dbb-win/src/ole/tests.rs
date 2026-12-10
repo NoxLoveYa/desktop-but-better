@@ -5,7 +5,7 @@ use std::{
 
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 
-use super::{drag, effect_for, has_files, paths_of, DropEffect, DropZones, ZoneKind};
+use super::{drag, drop_kind, effect_for, has_files, paths_of, DropEffect, DropZones, ZoneKind};
 use dbb_glass::Rect;
 
 fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
@@ -109,6 +109,39 @@ fn fit_follows_what_the_source_allows() {
     assert_eq!(DropEffect::Move.fit(4), DropEffect::None);
     assert_eq!(DropEffect::None.fit(7), DropEffect::None);
     assert_eq!(DropEffect::Link.fit(1), DropEffect::None);
+}
+
+const COPY: u32 = 1;
+const MOVE: u32 = 2;
+const LINK: u32 = 4;
+
+#[test]
+fn drop_on_the_bin_needs_a_move_the_source_allows() {
+    let z = zones();
+    assert_eq!(
+        drop_kind(&z, (110, 60), true, COPY | MOVE | LINK),
+        Some(ZoneKind::Bin)
+    );
+    assert_eq!(drop_kind(&z, (110, 60), true, MOVE), Some(ZoneKind::Bin));
+}
+
+#[test]
+fn copy_only_source_gets_no_drop() {
+    assert_eq!(drop_kind(&zones(), (110, 60), true, COPY), None);
+}
+
+#[test]
+fn link_only_or_nothing_allowed_gets_no_drop() {
+    assert_eq!(drop_kind(&zones(), (110, 60), true, LINK), None);
+    assert_eq!(drop_kind(&zones(), (110, 60), true, 0), None);
+}
+
+#[test]
+fn drop_outside_a_zone_or_on_reveal_or_without_paths_is_refused() {
+    let z = zones();
+    assert_eq!(drop_kind(&z, (500, 500), true, MOVE), None);
+    assert_eq!(drop_kind(&z, (500, 2), true, MOVE), None);
+    assert_eq!(drop_kind(&z, (110, 60), false, MOVE), None);
 }
 
 #[test]
