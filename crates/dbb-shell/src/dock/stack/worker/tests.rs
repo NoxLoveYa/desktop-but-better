@@ -63,3 +63,32 @@ fn a_cancelled_listing_answers_nothing() {
     req.cancel.store(true, Ordering::Relaxed);
     assert_eq!(list(&req), None);
 }
+
+#[test]
+fn the_thread_ends_after_the_idle_time_and_hands_a_later_request_back() {
+    let t = Temp::new("idle");
+    t.file("a.txt");
+    let (told, heard) = std::sync::mpsc::channel();
+    let worker = Worker::spawn(
+        move || {
+            let _ = told.send(());
+        },
+        Duration::from_millis(40),
+    )
+    .expect("the thread starts");
+    assert!(worker.send(request(t.0.clone(), 20)).is_ok());
+    assert_eq!(heard.recv_timeout(Duration::from_secs(5)), Ok(()));
+    assert_eq!(worker.take().len(), 1);
+    for _ in 0..500 {
+        if !worker.is_running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!worker.is_running(), "ended by itself");
+    let back = worker.send(request(t.0.clone(), 5)).unwrap_err();
+    assert_eq!(
+        back.items, 5,
+        "the request comes back to be sent to a new thread"
+    );
+}

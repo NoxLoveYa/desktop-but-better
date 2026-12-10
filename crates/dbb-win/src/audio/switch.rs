@@ -12,6 +12,8 @@ pub(super) const TIMEOUT: Duration = Duration::from_millis(1500);
 pub(super) const HR_TIMEOUT: i32 = 0x8007_05B4_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_NOT_FOUND)`: the device is not in the fresh enumeration (gone since the click).
 pub(super) const HR_GONE: i32 = 0x8007_0490_u32 as i32;
+/// `E_NOINTERFACE`: Windows has no `IPolicyConfig` (found out at the first switch).
+pub(super) const HR_NO_POLICY: i32 = 0x8000_4002_u32 as i32;
 /// Failures in one run after which switching is given up.
 const MAX_FAILURES: u32 = 2;
 

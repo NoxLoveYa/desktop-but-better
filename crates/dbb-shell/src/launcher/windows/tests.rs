@@ -227,3 +227,49 @@ fn the_launcher_builds_the_list_only_while_windows_are_on() {
     assert!(h.launcher.window_items(&entries, &[], &mut env).is_empty());
     assert!(!h.launcher.facts().windows);
 }
+
+#[test]
+fn a_burst_of_model_changes_is_one_feed_one_gap_after_the_first() {
+    let mut h = Harness::new(&enabled());
+    let t0 = Instant::now();
+    assert_eq!(h.launcher.feed_deadline(), None);
+    h.launcher.feed_later(t0);
+    h.launcher.feed_later(t0 + FEED_GAP / 2);
+    h.launcher
+        .feed_later(t0 + FEED_GAP - Duration::from_millis(1));
+    assert_eq!(
+        h.launcher.feed_deadline(),
+        Some(t0 + FEED_GAP),
+        "the later changes wait for the first one's turn"
+    );
+    assert!(!h
+        .launcher
+        .take_feed_due(t0 + FEED_GAP - Duration::from_millis(1)));
+    assert!(h.launcher.take_feed_due(t0 + FEED_GAP));
+    assert!(!h.launcher.take_feed_due(t0 + FEED_GAP * 2), "once");
+    assert_eq!(h.launcher.feed_deadline(), None);
+    h.launcher.feed_later(t0 + FEED_GAP * 3);
+    assert_eq!(
+        h.launcher.feed_deadline(),
+        Some(t0 + FEED_GAP * 4),
+        "the next burst"
+    );
+}
+
+#[test]
+fn the_launcher_deadline_is_the_feed_when_nothing_else_waits_and_a_feed_now_serves_it() {
+    let mut h = Harness::new(&enabled());
+    let t0 = Instant::now();
+    assert_eq!(h.launcher.deadline(), None);
+    h.launcher.feed_later(t0);
+    assert_eq!(h.launcher.deadline(), Some(t0 + FEED_GAP));
+    h.launcher.feed(&[], &[], &mut FakeWinEnv::default());
+    assert_eq!(h.launcher.deadline(), None, "fed by hand: nothing waits");
+    h.launcher.feed_later(t0);
+    h.launcher.panel_closed();
+    assert_eq!(
+        h.launcher.deadline(),
+        None,
+        "a closed panel drops the waiting feed"
+    );
+}

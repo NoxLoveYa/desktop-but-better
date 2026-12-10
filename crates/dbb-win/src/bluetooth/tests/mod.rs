@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 mod state;
 mod worker;
+mod worker_access;
 
 /// The service is one per process: the tests that start or stop it run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

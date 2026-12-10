@@ -18,14 +18,15 @@ use windows::{
 };
 
 use super::sessions::{device_by_id, Sessions};
-use crate::audio::device::{describe, device_id, DeviceFlow};
+use crate::audio::device::{belongs, describe, device_id, flow_of, DeviceFlow};
+use crate::audio::lazy::Lazy;
 use crate::audio::mic::events::{DeviceEvents, LevelEvents};
 use crate::audio::mic::users::{mute_targets, muted_of, toggle_of, users_of};
 use crate::audio::mic::{Job, MicState, EVENT_CONTEXT};
 use crate::audio::policy::PolicyConfig;
 use crate::audio::roles::roles_to_set;
 use crate::audio::service::is_service_error;
-use crate::audio::switch::{Tracker, HR_GONE};
+use crate::audio::switch::{Tracker, HR_GONE, HR_NO_POLICY};
 use crate::audio::Device;
 
 /// A capture endpoint whose mute a click reaches, with our level callback registered on it.
@@ -61,15 +62,15 @@ pub(super) struct Core {
     comms: Option<String>,
     /// The mute targets, console first (`mute_targets`).
     targets: Vec<Target>,
-    /// `IPolicyConfig`, when the kill switch is on and Windows has it.
-    policy: Option<PolicyConfig>,
+    /// `IPolicyConfig`: made at the first switch, not at the start (the kill switch is on).
+    policy: Lazy<PolicyConfig>,
     tracker: Tracker,
     /// A call failed with an error that says the audio service is gone ([`Core::take_service_error`]).
     service_error: bool,
 }
 
 impl Core {
-    /// `switching`: probe `IPolicyConfig` (the kill switch is on).
+    /// `switching`: the kill switch is on (`IPolicyConfig` is made at the first switch).
     pub(super) fn new(jobs: Sender<Job>, switching: bool) -> Result<Self> {
         // SAFETY: plain COM calls on this MTA thread; the client is unregistered by `Drop`.
         let enumerator: IMMDeviceEnumerator =
@@ -86,18 +87,16 @@ impl Core {
             console: None,
             comms: None,
             targets: Vec::new(),
-            policy: switching.then(PolicyConfig::probe).flatten(),
+            policy: Lazy::new(switching),
             tracker: Tracker::new(true),
             service_error: false,
         })
     }
 
-    /// The kill switch changed: probe `IPolicyConfig` (and forget earlier failures) or let it go.
+    /// The kill switch changed: `IPolicyConfig` is let go, or looked for again at the next switch (forgetting earlier
+    /// failures).
     pub(super) fn set_switching(&mut self, on: bool) {
-        if !on {
-            self.policy = None;
-        } else if self.policy.is_none() {
-            self.policy = PolicyConfig::probe();
+        if self.policy.set(on) {
             self.tracker = Tracker::new(true);
         }
     }
@@ -116,6 +115,12 @@ impl Core {
         unsafe { self.enumerator.GetDefaultAudioEndpoint(eCapture, role) }
             .ok()
             .and_then(|d| device_id(&d))
+    }
+
+    /// The endpoint `id` of a device notification is a capture one (or one this worker listed and that is gone now).
+    pub(super) fn is_capture(&self, id: &str) -> bool {
+        let known = self.devices.iter().any(|d| d.id == id);
+        belongs(flow_of(&self.enumerator, id), known, DeviceFlow::Capture)
     }
 
     /// The active capture endpoints with their descriptions.
@@ -140,10 +145,9 @@ impl Core {
         }
     }
 
-    /// Scans again. `devices`: follow the capture endpoints and the defaults first. Every session's events are put on
-    /// again either way (a session came, went, or the endpoints changed).
+    /// Scans again. `devices`: follow the capture endpoints and the defaults first. The sessions are compared with the
+    /// ones watched either way (a session came, went, or the endpoints changed): only the difference is touched.
     pub(super) fn rescan(&mut self, devices: bool) {
-        self.sessions.unwatch();
         if devices {
             let found = self.endpoints();
             let ids: Vec<_> = found
@@ -154,7 +158,7 @@ impl Core {
             self.devices = found.into_iter().map(|(_, c)| c).collect();
             self.bind_targets();
         }
-        self.sessions.watch();
+        self.sessions.sync();
     }
 
     fn open_target(&self, id: &str) -> Option<Target> {
@@ -259,7 +263,7 @@ impl Core {
             volume,
             devices,
             users: users_of(&sessions, ignore),
-            can_switch: self.policy.is_some() && self.tracker.can_switch(),
+            can_switch: self.policy.offered() && self.tracker.can_switch(),
             switch: self.tracker.status().clone(),
         }
     }
@@ -305,7 +309,7 @@ impl Core {
     /// when switching is off or the device already is the console default. A pending switch ends in
     /// [`Core::default_changed`] or [`Core::expire`].
     pub(super) fn switch(&mut self, id: &str) {
-        if self.policy.is_none() || !self.tracker.can_switch() {
+        if !self.policy.offered() || !self.tracker.can_switch() {
             return;
         }
         if !self.endpoints().iter().any(|(_, d)| d.id == id) {
@@ -321,10 +325,13 @@ impl Core {
             self.default_id(eCommunications).as_deref(),
         );
         let steps = roles.steps(|r| self.default_id(r));
-        match self.policy.as_ref().map(|p| p.set_default(id, &steps)) {
-            None => {}
-            Some(Ok(())) => self.tracker.begin(id, Instant::now()),
-            Some(Err(e)) => {
+        let Some(policy) = self.policy.get(PolicyConfig::probe) else {
+            self.fail(id, HR_NO_POLICY);
+            return;
+        };
+        match policy.set_default(id, &steps) {
+            Ok(()) => self.tracker.begin(id, Instant::now()),
+            Err(e) => {
                 log::warn!("audio mic: switching the input failed: {e}");
                 self.note(&e);
                 self.fail(id, e.code().0);

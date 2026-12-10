@@ -208,3 +208,24 @@ fn a_name_that_does_not_split_stays_whole() {
         ("Cable".into(), None)
     );
 }
+
+#[test]
+fn a_device_event_belongs_to_the_side_of_its_endpoint() {
+    assert!(belongs(Some(Capture), false, Capture));
+    assert!(
+        !belongs(Some(Render), true, Capture),
+        "a render event is not the capture worker's"
+    );
+    assert!(!belongs(Some(Capture), true, Render));
+    assert!(belongs(Some(Render), false, Render));
+}
+
+#[test]
+fn a_gone_endpoint_belongs_to_the_worker_that_listed_it() {
+    assert!(belongs(None, true, Capture));
+    assert!(
+        !belongs(None, false, Capture),
+        "never listed: some other flow's device"
+    );
+    assert!(belongs(None, true, Render));
+}

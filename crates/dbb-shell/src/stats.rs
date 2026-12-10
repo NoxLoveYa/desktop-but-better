@@ -72,7 +72,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// woken so the item and the popover show it without waiting for the next tick.
 pub fn locale_changed() {
     format::forget_locale();
-    crate::msgs::post_stats();
+    wake_for_locale(dbb_win::stats::running(), crate::msgs::post_stats);
+}
+
+/// Wakes the app for a regional change only while the service runs: with the item off there is nothing to redraw, and
+/// `WM_APP_STATS` would only make the app read a gate that is off.
+fn wake_for_locale(running: bool, post: impl FnOnce()) {
+    if running {
+        post();
+    }
 }
 
 /// Starts the stats service with its timer off ([`apply`] arms it). Harmless when it runs already.

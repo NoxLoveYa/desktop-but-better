@@ -135,7 +135,13 @@ impl App {
     /// The foreground changed (`on_foreground`) or the layout may have: the layout of the front app of another program is
     /// read again. A read and one comparison while the item is on, nothing while it is off.
     pub(super) fn keyboard_foreground(&mut self) {
+        // With one layout (or none) the item is hidden: no foreground lookup either. The list becoming longer comes as
+        // `Change::List` and reads the foreground then.
         if !self.settings.top_bar.keyboard {
+            return;
+        }
+        if !dbb_win::keyboard::shown() {
+            self.read_keyboard();
             return;
         }
         self.status.keyboard_fg = crate::keyboard::last_foreground(self.status.keyboard_fg);
@@ -143,21 +149,19 @@ impl App {
     }
 
     /// The text the bars show: the code (or the name) of the layout of the front app, `None` while the item is off or there is
-    /// nothing to switch to.
+    /// nothing to switch to. While the item is not shown this is a length check under a lock and a comparison with `None`:
+    /// no copy of the list, no layout read.
     fn read_keyboard(&mut self) {
         let top = &self.settings.top_bar;
         let mut text = None;
-        if top.keyboard {
+        if top.keyboard && dbb_win::keyboard::shown() {
             let state = dbb_win::keyboard::state();
-            if state.shown() {
-                let read = (self.status.keyboard_fg != 0)
-                    .then(|| dbb_win::keyboard::current(HWND(self.status.keyboard_fg as *mut _)))
-                    .flatten();
-                // A read that failed keeps the last layout (the window is gone).
-                self.status.keyboard_hkl = read.or(self.status.keyboard_hkl);
-                text =
-                    crate::keyboard::item_for(&state, self.status.keyboard_hkl, top.keyboard_label);
-            }
+            let read = (self.status.keyboard_fg != 0)
+                .then(|| dbb_win::keyboard::current(HWND(self.status.keyboard_fg as *mut _)))
+                .flatten();
+            // A read that failed keeps the last layout (the window is gone).
+            self.status.keyboard_hkl = read.or(self.status.keyboard_hkl);
+            text = crate::keyboard::item_for(&state, self.status.keyboard_hkl, top.keyboard_label);
         }
         self.top
             .on_keyboard(&mut self.top_bars, &self.settings, text);

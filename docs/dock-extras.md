@@ -464,14 +464,14 @@ full) stays. Here the two states are **two keys** read once each:
   ms with many items [U]).
 - Wake-ups: `SHChangeNotifyRegister(app_hwnd, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery,
   SHCNE_CREATE | SHCNE_DELETE | SHCNE_MKDIR | SHCNE_RMDIR | SHCNE_UPDATEDIR | SHCNE_UPDATEITEM | SHCNE_RENAMEITEM |
-  SHCNE_RENAMEFOLDER | SHCNE_UPDATEIMAGE, WM_APP_BIN_NOTIFY, 1, &[SHChangeNotifyEntry { pidl: the bin's ID list
+  SHCNE_RENAMEFOLDER, WM_APP_BIN_NOTIFY, 1, &[SHChangeNotifyEntry { pidl: the bin's ID list
   (SHGetKnownFolderIDList(FOLDERID_RecycleBinFolder)), fRecursive: TRUE }])` [V for the call]. The handler takes the
   event with `SHChangeNotification_Lock` / `_Unlock` [V] and only arms `TIMER_BIN_SETTLE` (300 ms); the timer asks for one
   query. Whatever the event, the query is the truth. [U: which events a delete from Explorer, from another app's
-  `IFileOperation`, and an empty from Explorer each deliver for this registration; whether `SHCNE_UPDATEIMAGE` reaches a
-  registration filtered on the bin.]
-- Extra triggers (cheap, cover what notifications miss): the bin's right-click (the "Empty" row needs a current count),
-  the end of our own delete or empty, session unlock (`WM_WTSSESSION_CHANGE`, already handled).
+  `IFileOperation`, and an empty from Explorer each deliver for this registration.] `SHCNE_UPDATEIMAGE` is not
+  registered (the shell sends it for any icon update anywhere; full to empty arrives as create and delete events in the
+  bin), and an event id outside the registered set starts nothing.
+- Extra trigger: the end of our own delete or empty. The bin's right-click and the session unlock ask for no query.
 - Start: one query when the dock starts with the bin on. `dock.recycle_bin` off: `SHChangeNotifyDeregister`, worker
   ends.
 
@@ -481,7 +481,7 @@ full) stays. Here the two states are **two keys** read once each:
 |---|---|
 | Left click | `ShellExecuteExW("shell:RecycleBinFolder")` on the actions executor |
 | Drop files (§2.2) | `dbb-recycle`: `IFileOperation` (`CLSID_FileOperation`), `SetOperationFlags(flags)`, `DeleteItems(items from the paths)`, `PerformOperations` [V]. Then a query |
-| Right click | Glass menu: "Open", "Empty Recycle Bin" (disabled at 0 items; the count is the last one the worker read, never a query on the UI thread, and a query follows) |
+| Right click | Glass menu: "Open", "Empty Recycle Bin" (disabled at 0 items; the count is the last one the worker read, never a query on opening the menu) |
 | "Empty Recycle Bin" | `dbb-recycle`: `SHEmptyRecycleBinW(app_hwnd, null, 0)` [V]: flags 0 = Windows' own confirmation, progress and sound. Then a query |
 | Delete in a stack popover, "Move to Recycle Bin" | Same as a drop. With `dock.recycle_bin` off there is no `dbb-recycle`: `dbb-recycle-ops` (STA, started on the first request, delete only, no state and no message) does it |
 

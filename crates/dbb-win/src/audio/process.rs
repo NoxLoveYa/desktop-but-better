@@ -143,6 +143,25 @@ fn parents() -> HashMap<u32, u32> {
     map
 }
 
+/// The creation time of `pid` (FILETIME as a number); `None` when the process cannot be opened or has gone. With the pid
+/// it names one process for good (a pid is reused, a creation time is not).
+pub(super) fn created_of(pid: u32) -> Option<u64> {
+    // SAFETY: the handle is closed before returning; the structures are the call's out parameters.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut created, mut exit, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        let times = GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user);
+        let _ = CloseHandle(handle);
+        times.ok()?;
+        Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+}
+
 /// The facts of `pid` (`parent` from the snapshot); `None` when the process cannot be opened or has gone.
 fn facts_of(pid: u32, parent: u32) -> Option<Facts> {
     // SAFETY: the handle is closed before returning; the structures are the calls' out parameters.

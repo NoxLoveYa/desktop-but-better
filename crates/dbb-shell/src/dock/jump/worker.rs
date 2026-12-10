@@ -4,11 +4,13 @@
 //! jump list file, answer from the [`Cache`] when the write times of its two files are unchanged, else read the pinned
 //! items, the custom file and the documented lists, and cut them into sections. [`Worker`] is the thread around it: it
 //! parks on its channel (no timer, no watch), and every answer goes to a small mailbox before `notify(ticket)` tells
-//! the UI (`WM_APP_JUMP`). An answer nobody waits for any more only fills the cache.
+//! the UI (`WM_APP_JUMP`). An answer nobody waits for any more only fills the cache. After [`IDLE`] without a job the
+//! thread ends, the cache with it; the next request starts it again (`dock::menus::jump`).
 
 use std::{
     collections::{HashSet, VecDeque},
-    sync::{mpsc, Arc, Mutex},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use dbb_win::jumplist::{
@@ -25,6 +27,7 @@ use super::{
     sections::{self, Options, Sources},
     JumpList, Known,
 };
+use crate::idle_inbox::{self, Outbox, IDLE};
 
 /// How many entries of a documented list are read: the largest `dock.jump_list_items` and room for pinned repeats.
 const READ_DOCUMENTS: u32 = 40;
@@ -244,9 +247,10 @@ enum Job {
     },
 }
 
-/// The `dbb-jump` thread.
+/// The `dbb-jump` thread. It ends after [`IDLE`] without a job, with its cache (the next right click reads the files
+/// again); [`Worker::is_running`] says so and the owner starts another one.
 pub struct Worker {
-    jobs: mpsc::Sender<Job>,
+    jobs: Outbox<Job>,
     mailbox: Arc<Mutex<Mailbox>>,
 }
 
@@ -275,7 +279,16 @@ impl Worker {
     /// Starts the thread. `notify(ticket)` runs on it after the answer is in the mailbox (post `WM_APP_JUMP` with the
     /// ticket in `wParam`). `None` when the thread cannot start (the menu then has no jump list).
     pub fn start(notify: impl Fn(u64) + Send + 'static, pick: PickNewWindow) -> Option<Self> {
-        let (jobs, inbox) = mpsc::channel::<Job>();
+        Self::spawn(notify, pick, IDLE)
+    }
+
+    /// [`Worker::start`] with the idle time `idle` (the tests use a short one).
+    fn spawn(
+        notify: impl Fn(u64) + Send + 'static,
+        pick: PickNewWindow,
+        idle: Duration,
+    ) -> Option<Self> {
+        let (jobs, inbox) = idle_inbox::channel::<Job>();
         let mailbox = Arc::new(Mutex::new(Mailbox::default()));
         let out = mailbox.clone();
         let spawned = std::thread::Builder::new()
@@ -283,8 +296,8 @@ impl Worker {
             .spawn(move || {
                 let _sta = Sta::enter();
                 let mut engine = Engine::new(System, pick);
-                // Parked on the channel between jobs; ends when the `Worker` is dropped.
-                while let Ok(job) = inbox.recv() {
+                // Parked on the channel between jobs; ends when the `Worker` is dropped or after the idle time.
+                while let Some(job) = inbox.next(idle) {
                     match job {
                         Job::Request(req) => {
                             let answer = engine.answer(&req);
@@ -307,17 +320,25 @@ impl Worker {
         Some(Self { jobs, mailbox })
     }
 
-    /// Asks for a jump list (at once at the right click, in parallel with the Start gate).
-    pub fn request(&self, req: JumpRequest) {
-        let _ = self.jobs.send(Job::Request(req));
+    /// The thread still takes jobs (it ends after [`IDLE`] without one).
+    pub fn is_running(&self) -> bool {
+        self.jobs.is_running()
     }
 
-    /// Removes an item of `app_id` from its Recent and Frequent lists (the row is already gone from the menu).
-    pub fn remove(&self, app_id: String, parsing_name: String) {
-        let _ = self.jobs.send(Job::Remove {
-            app_id,
-            parsing_name,
-        });
+    /// Asks for a jump list (at once at the right click, in parallel with the Start gate). `false`: the thread had
+    /// ended, nothing was sent.
+    pub fn request(&self, req: JumpRequest) -> bool {
+        self.jobs.send(Job::Request(req)).is_ok()
+    }
+
+    /// Removes an item of `app_id` from its Recent and Frequent lists (the row is already gone from the menu). `false`:
+    /// the thread had ended, nothing was sent.
+    pub fn remove(&self, app_id: &str, parsing_name: &str) -> bool {
+        let job = Job::Remove {
+            app_id: app_id.to_owned(),
+            parsing_name: parsing_name.to_owned(),
+        };
+        self.jobs.send(job).is_ok()
     }
 
     /// The answer of `ticket` when it is ready.

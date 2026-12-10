@@ -288,3 +288,40 @@ fn the_mailbox_holds_four_answers() {
     }
     assert!(mailbox.answers.iter().map(|a| a.ticket).eq(3..=6));
 }
+
+fn nothing_asked(ticket: u64) -> JumpRequest {
+    JumpRequest {
+        ticket,
+        ids: vec![],
+        per_section: 8,
+        tracking: false,
+        aumid: None,
+        image: None,
+    }
+}
+
+#[test]
+fn the_thread_ends_after_the_idle_time_and_a_later_request_is_refused() {
+    let (told, heard) = std::sync::mpsc::channel();
+    let worker = Worker::spawn(
+        move |ticket| {
+            let _ = told.send(ticket);
+        },
+        Box::new(|_, _, _| None),
+        Duration::from_millis(40),
+    )
+    .expect("the thread starts");
+    assert!(worker.is_running());
+    assert!(worker.request(nothing_asked(1)));
+    assert_eq!(heard.recv_timeout(Duration::from_secs(5)), Ok(1));
+    assert!(worker.take(1).is_some(), "the answer is in the mailbox");
+    for _ in 0..500 {
+        if !worker.is_running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!worker.is_running(), "ended by itself");
+    assert!(!worker.request(nothing_asked(2)), "refused, not lost");
+    assert!(!worker.remove("app", "item"));
+}

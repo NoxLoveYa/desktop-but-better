@@ -11,7 +11,7 @@ use windows::Win32::UI::TextServices::{
 use super::names::{clean, klid_of, Klid};
 use super::switch::{apply, choose, hkl_for, retry, Method};
 use super::tsf::{keep, Raw, Sink};
-use super::watch::{classify, Debounce, Job, Woken, DEBOUNCE};
+use super::watch::{classify, sink_step, Debounce, Job, SinkStep, Woken, DEBOUNCE};
 use super::*;
 
 fn locale(langid: u16, lang: &str, region: &str, abbrev: &str) -> Locale {
@@ -171,6 +171,26 @@ fn state_is_shown_with_two_entries_or_more() {
     assert!(!state.shown());
     state.entries.push(entry(0x040C, 0x040C_040C));
     assert!(state.shown());
+}
+
+#[test]
+fn shown_reads_the_length_under_the_lock() {
+    let shared = Mutex::new(State::default());
+    assert!(!shown_in(&shared));
+    lock(&shared).entries.push(entry(0x0409, 0x0409_0409));
+    assert!(!shown_in(&shared), "one entry: nothing to switch to");
+    lock(&shared).entries.push(entry(0x040C, 0x040C_040C));
+    assert!(shown_in(&shared));
+    lock(&shared).entries.pop();
+    assert!(!shown_in(&shared), "the list dropped below two");
+}
+
+#[test]
+fn the_sink_follows_the_list_length() {
+    assert_eq!(sink_step(true, false), SinkStep::Advise);
+    assert_eq!(sink_step(false, true), SinkStep::Unadvise);
+    assert_eq!(sink_step(true, true), SinkStep::Keep);
+    assert_eq!(sink_step(false, false), SinkStep::Keep);
 }
 
 // --- the profile filter ---------------------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 //! owns are in `engine`.
 
 mod engine;
+mod plan;
 mod sessions;
 
 use std::sync::atomic::Ordering;
@@ -156,6 +157,11 @@ impl Run<'_> {
         };
         match job {
             Job::Rescan { devices } => core.rescan(devices),
+            Job::DeviceEvent(id) => {
+                if core.is_capture(&id) {
+                    core.rescan(true);
+                }
+            }
             Job::SetMuted(m) => {
                 core.set_muted(m);
                 self.link.applied(1);

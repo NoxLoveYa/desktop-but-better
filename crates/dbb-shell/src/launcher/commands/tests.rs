@@ -487,3 +487,26 @@ fn a_failed_run_is_held_for_the_next_open_and_shown_once() {
     );
     assert!(h.launcher.take_run_failure().is_none());
 }
+
+#[test]
+fn a_closing_panel_drops_run_words_older_than_ten_minutes() {
+    let mut h = running();
+    need(&mut h, Need::RunWords);
+    h.launcher.mail.push(Msg::RunWords {
+        token: 1,
+        words: words(&["notepad"]),
+    });
+    assert!(h.launcher.on_data());
+    h.at(599);
+    h.launcher.panel_closed();
+    assert!(
+        h.launcher.run_words().is_some(),
+        "young: kept for the next open"
+    );
+    h.at(601);
+    h.launcher.panel_closed();
+    assert!(
+        h.launcher.run_words().is_none(),
+        "old: dropped with the panel"
+    );
+}

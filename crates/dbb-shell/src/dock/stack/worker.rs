@@ -1,18 +1,21 @@
 //! The `dbb-stack` worker (`docs/dock-extras.md` 2.3, 4.4): lists a folder off the UI thread. It uses file APIs only (no
 //! COM), parks on its channel and posts `WM_APP_STACK` after each answer. A listing whose `cancel` flag went up (the
-//! popover closed, a newer listing was asked for) ends at the next check and answers nothing.
+//! popover closed, a newer listing was asked for) ends at the next check and answers nothing. After [`IDLE`] without a
+//! request the thread ends; the next click starts it again (`Stacks::list`).
 
 use std::{
     collections::VecDeque,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
+        Arc, Mutex,
     },
+    time::Duration,
 };
 
 use dbb_win::folder_list::{self, ListError, Sort};
 
+use crate::idle_inbox::{self, Outbox, IDLE};
 use crate::popover::stack::Listing;
 
 /// One listing asked for.
@@ -51,9 +54,10 @@ pub fn list(req: &Request) -> Option<Result<Listing, ()>> {
 /// The answers waiting for the UI thread.
 type Mailbox = Arc<Mutex<VecDeque<Answer>>>;
 
-/// The `dbb-stack` thread.
+/// The `dbb-stack` thread. It ends after [`IDLE`] without a request; [`Worker::is_running`] says so and the owner starts
+/// another one.
 pub struct Worker {
-    jobs: mpsc::Sender<Request>,
+    jobs: Outbox<Request>,
     answers: Mailbox,
 }
 
@@ -61,14 +65,19 @@ impl Worker {
     /// Starts the thread; `notify` runs on it after an answer is queued (post `WM_APP_STACK`). `None` when the thread
     /// cannot start (the popover then shows what it has).
     pub fn start(notify: impl Fn() + Send + 'static) -> Option<Self> {
-        let (jobs, inbox) = mpsc::channel::<Request>();
+        Self::spawn(notify, IDLE)
+    }
+
+    /// [`Worker::start`] with the idle time `idle` (the tests use a short one).
+    fn spawn(notify: impl Fn() + Send + 'static, idle: Duration) -> Option<Self> {
+        let (jobs, inbox) = idle_inbox::channel::<Request>();
         let answers: Mailbox = Arc::default();
         let out = answers.clone();
         let spawned = std::thread::Builder::new()
             .name("dbb-stack".into())
             .spawn(move || {
-                // Parked on the channel between listings; ends when the `Worker` is dropped.
-                while let Ok(req) = inbox.recv() {
+                // Parked on the channel between listings; ends when the `Worker` is dropped or after the idle time.
+                while let Some(req) = inbox.next(idle) {
                     if req.cancel.load(Ordering::Relaxed) {
                         continue;
                     }
@@ -91,8 +100,14 @@ impl Worker {
         Some(Self { jobs, answers })
     }
 
-    pub fn send(&self, req: Request) {
-        let _ = self.jobs.send(req);
+    /// The thread still takes requests (it ends after [`IDLE`] without one).
+    pub fn is_running(&self) -> bool {
+        self.jobs.is_running()
+    }
+
+    /// Hands the request to the thread. `Err(req)`: it had ended; nothing was sent.
+    pub fn send(&self, req: Request) -> Result<(), Request> {
+        self.jobs.send(req)
     }
 
     /// Takes the queued answers, oldest first.

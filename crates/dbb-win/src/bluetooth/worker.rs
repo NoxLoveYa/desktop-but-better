@@ -24,8 +24,11 @@ pub(super) enum Bind {
 /// What the worker's loop needs from the system (a fake in the tests).
 pub(super) trait Backend {
     /// Binds the default adapter's radio and its events again (every old object, the device watchers included, is
-    /// dropped first), and the radio arrival watcher when there is none yet.
+    /// dropped first), and the radio arrival watcher when there is none yet. The permission to switch the radio is the
+    /// one already asked for, else `Access::Unknown`: asking is [`Backend::access`], and waits for the popover.
     fn bind(&mut self) -> Bind;
+    /// Asks the system for the permission to switch the radio (kept once the system answered).
+    fn access(&mut self) -> Access;
     /// The radio's state now.
     fn radio(&mut self) -> RadioState;
     /// `true` when the system took the request.
@@ -77,14 +80,7 @@ impl Backend for System {
         match RadioLink::bind(&self.jobs) {
             Ok(link) => {
                 self.link = Some(link);
-                let access = self.access.unwrap_or_else(|| {
-                    let asked = request_access();
-                    if asked != Access::Unknown {
-                        self.access = Some(asked);
-                    }
-                    asked
-                });
-                Bind::Ready(access)
+                Bind::Ready(self.access.unwrap_or(Access::Unknown))
             }
             Err(e) => {
                 log::warn!(
@@ -93,6 +89,14 @@ impl Backend for System {
                 Bind::Missing
             }
         }
+    }
+
+    fn access(&mut self) -> Access {
+        let asked = request_access();
+        if asked != Access::Unknown {
+            self.access = Some(asked);
+        }
+        asked
     }
 
     fn radio(&mut self) -> RadioState {
@@ -180,6 +184,9 @@ struct Pump<'a, B> {
     last_bind: Option<Instant>,
     /// The devices the details were read for: they are read again when this list changes.
     seen: Option<Vec<Probe>>,
+    /// The permission was asked for during this popover session (an answer of "unknown" is not asked for again until the
+    /// popover opens anew).
+    asked: bool,
 }
 
 impl<B: Backend> Pump<'_, B> {
@@ -207,6 +214,7 @@ impl<B: Backend> Pump<'_, B> {
                 self.model.close();
                 self.backend.battery_watch(&[]);
                 self.seen = None;
+                self.asked = false;
             }
             Job::Connect(id) => self.switch(&id, true, now),
             Job::Disconnect(id) => self.switch(&id, false, now),
@@ -278,9 +286,24 @@ impl<B: Backend> Pump<'_, B> {
         self.seen = Some(probes);
     }
 
+    /// The permission to switch the radio is asked for once the popover is open (it is all the toggle needs it for): a
+    /// bar with the item and no click never makes the call. Until it is answered the toggle counts as allowed, and a
+    /// refused switch is handled as ever (`Model::failed_switch`).
+    fn sync_access(&mut self) {
+        let wanted = self.model.detailed
+            && self.model.available
+            && self.model.access == Access::Unknown
+            && !self.asked;
+        if wanted {
+            self.asked = true;
+            self.model.access = self.backend.access();
+        }
+    }
+
     /// Everything after a batch of jobs.
     fn step(&mut self, now: Instant) {
         self.bind_if_due(now);
+        self.sync_access();
         if self.model.available && !self.lost {
             let radio = self.backend.radio();
             self.model.set_radio(radio);
@@ -329,6 +352,7 @@ pub(super) fn run(
         rebind: false,
         last_bind: None,
         seen: None,
+        asked: false,
     };
     let mut published = State::default();
     // The first job binds.

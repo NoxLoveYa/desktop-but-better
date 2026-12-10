@@ -2,7 +2,8 @@
 //! they are kept, and when they are dropped. The read itself is `Os::read_run_words` (one short-lived worker).
 //!
 //! Never a timer and never while the panel is closed: a read starts only for a `Need(RunWords)` of an open panel, when
-//! the list is missing or older than ten minutes, and the cache is dropped when the environment changed.
+//! the list is missing or older than ten minutes, and the cache is dropped when the environment changed and when the
+//! panel closes with a list older than ten minutes.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,6 +61,19 @@ impl Cache {
     /// The names the completions use; `None` before the first read came.
     pub(in crate::launcher) fn words(&self) -> Option<Arc<RunWords>> {
         self.words.as_ref().map(|(w, _)| Arc::clone(w))
+    }
+
+    /// The panel closed at `now`: a list older than [`MAX_AGE`] goes (it would only serve until the next read answers, and
+    /// the next ask starts that read anyway), and so does one that is empty. A younger one stays for the next open.
+    pub(in crate::launcher) fn panel_closed(&mut self, now: Instant) {
+        let stale = match &self.words {
+            Some((_, Some(at))) => now.saturating_duration_since(*at) >= MAX_AGE,
+            Some((_, None)) => true,
+            None => false,
+        };
+        if stale {
+            self.words = None;
+        }
     }
 
     /// The PATH or `App Paths` may have changed (`WM_SETTINGCHANGE "Environment"`): the list goes, and an answer of a

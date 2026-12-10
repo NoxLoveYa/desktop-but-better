@@ -22,7 +22,7 @@ use windows::{
 };
 
 pub use icon::{default_icons, parse_location, BinIcons, IconLocation};
-pub use notify::{notification_event, register, Registration};
+pub use notify::{is_bin_event, notification_event, register, Registration};
 pub use ops::{empty, is_in_bin, op_flags, recycle, recycle_confirmation_off, RecycleOutcome};
 
 /// What the bins of all drives hold.

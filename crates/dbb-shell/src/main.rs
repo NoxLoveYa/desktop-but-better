@@ -22,6 +22,7 @@ mod dock;
 mod fullscreen;
 mod glass_window;
 mod guard;
+mod idle_inbox;
 mod keyboard;
 mod launcher;
 mod logger;

@@ -2,13 +2,17 @@
 //! the form factor and the enumerator, and the two default roles. The two functions that decide something
 //! ([`kind_of`], [`label_of`]) are pure; [`describe`] reads the properties from the system.
 
+use windows::core::{Interface, PCWSTR};
 use windows::Win32::{
     Devices::FunctionDiscovery::{
         PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc, PKEY_Device_EnumeratorName,
         PKEY_Device_FriendlyName,
     },
     Foundation::PROPERTYKEY,
-    Media::Audio::{IMMDevice, PKEY_AudioEndpoint_FormFactor},
+    Media::Audio::{
+        eCapture, eRender, IMMDevice, IMMDeviceEnumerator, IMMEndpoint,
+        PKEY_AudioEndpoint_FormFactor,
+    },
     System::Com::{
         CoTaskMemFree,
         StructuredStorage::{PropVariantToStringAlloc, PropVariantToUInt32},
@@ -146,6 +150,31 @@ pub(super) fn device_id(device: &IMMDevice) -> Option<String> {
         CoTaskMemFree(Some(id.0 as *const _));
         s
     }
+}
+
+/// The data flow of the endpoint `id` (`IMMEndpoint::GetDataFlow`); `None` when the enumerator has no such endpoint
+/// (a removed one) or it answers nothing. Not for a notification callback: call it from the worker.
+pub(super) fn flow_of(enumerator: &IMMDeviceEnumerator, id: &str) -> Option<DeviceFlow> {
+    let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` is a NUL-terminated string that outlives the call; plain COM calls.
+    let flow = unsafe {
+        let device = enumerator.GetDevice(PCWSTR(wide.as_ptr())).ok()?;
+        device.cast::<IMMEndpoint>().ok()?.GetDataFlow().ok()?
+    };
+    if flow == eRender {
+        Some(DeviceFlow::Render)
+    } else if flow == eCapture {
+        Some(DeviceFlow::Capture)
+    } else {
+        None
+    }
+}
+
+/// Whether a device notification for an endpoint belongs to a worker of the side `want`. The notification's id carries
+/// no flow, so a render event reaches the capture worker and the other way round. `flow`: what [`flow_of`] found. When
+/// it found nothing (the endpoint is gone), the event is ours only when the worker listed that endpoint (`known`).
+pub(super) fn belongs(flow: Option<DeviceFlow>, known: bool, want: DeviceFlow) -> bool {
+    flow.map_or(known, |f| f == want)
 }
 
 /// The device with its names and kind. `is_default` and `is_comms` are false: the caller sets them from the roles.

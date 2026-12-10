@@ -5,7 +5,7 @@ use super::super::model::{Detail, Probe, Timing};
 use super::super::worker::{run, Backend, Bind};
 use super::*;
 
-const FAST: Timing = Timing {
+pub(super) const FAST: Timing = Timing {
     connect: Duration::from_millis(30),
     failed: Duration::from_millis(30),
     rebind_gap: Duration::from_millis(30),
@@ -13,21 +13,23 @@ const FAST: Timing = Timing {
 
 /// The loop's system: scripted answers, and the jobs it sends itself at each call of `radio` and of `watch` (so that
 /// every script entry is a batch of its own).
-struct Fake {
+pub(super) struct Fake {
     /// `None`: the test holds the only sender, and the loop ends when the queue is empty and the sender dropped.
     jobs: Option<Sender<Job>>,
     on_radio: VecDeque<Vec<Job>>,
     on_watch: VecDeque<Vec<Job>>,
     radios: VecDeque<RadioState>,
-    binds: VecDeque<Bind>,
+    pub(super) binds: VecDeque<Bind>,
     switch_ok: bool,
     set_ok: bool,
     audio: bool,
-    log: Vec<String>,
+    /// What the system answers to the permission request.
+    pub(super) access: Access,
+    pub(super) log: Vec<String>,
 }
 
 impl Fake {
-    fn new(on_radio: Vec<Vec<Job>>) -> (Self, Receiver<Job>) {
+    pub(super) fn new(on_radio: Vec<Vec<Job>>) -> (Self, Receiver<Job>) {
         let (jobs, queue) = channel();
         let fake = Self {
             jobs: Some(jobs),
@@ -38,6 +40,7 @@ impl Fake {
             switch_ok: true,
             set_ok: true,
             audio: true,
+            access: Access::Allowed,
             log: Vec::new(),
         };
         (fake, queue)
@@ -49,7 +52,7 @@ impl Fake {
         }
     }
 
-    fn count(&self, what: &str) -> usize {
+    pub(super) fn count(&self, what: &str) -> usize {
         self.log.iter().filter(|l| *l == what).count()
     }
 }
@@ -60,6 +63,10 @@ impl Backend for Fake {
         self.binds
             .pop_front()
             .unwrap_or(Bind::Ready(Access::Allowed))
+    }
+    fn access(&mut self) -> Access {
+        self.log.push("access".into());
+        self.access
     }
     fn radio(&mut self) -> RadioState {
         self.log.push("radio".into());
@@ -98,7 +105,7 @@ impl Backend for Fake {
 
 /// Runs the loop on a fake as generation `generation` (`None`: the current one) until it stops; returns the fake and
 /// the states that the loop announced (the shared state as read at each `notify`).
-fn run_fake(
+pub(super) fn run_fake(
     mut fake: Fake,
     queue: &Receiver<Job>,
     timing: Timing,
@@ -113,7 +120,7 @@ fn run_fake(
 }
 
 /// Resets the globals the loop writes (the tests run one at a time).
-fn fresh() {
+pub(super) fn fresh() {
     stop();
 }
 

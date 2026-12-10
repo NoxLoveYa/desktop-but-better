@@ -7,6 +7,7 @@
 //! [`WinEnv`], so the tests bring their own.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use dbb_launcher::catalog::{Catalog, Kind, ProcItem, WinItem};
 use dbb_launcher::intent::Target;
@@ -169,12 +170,42 @@ impl Launcher {
     }
 }
 
+/// The least time between two feeds that window-model changes ask for while the panel is open. A window that renames
+/// itself many times a second makes one pass over every tracked window (and a read of every title) per gap, not one per
+/// change.
+pub(crate) const FEED_GAP: Duration = Duration::from_millis(150);
+
 /// What the app last fed the launcher from the window model: the panel's session is given it with the rest of the
 /// launcher's data (`panel::link::Data`).
 #[derive(Debug, Default)]
 pub(super) struct Fed {
     pub(super) windows: Vec<WinItem>,
     pub(super) procs: Option<Vec<ProcItem>>,
+    /// A feed that a model change asked for and that waits for its turn ([`Launcher::feed_later`]).
+    due: Option<Instant>,
+}
+
+impl Launcher {
+    /// A model change wants the open panel fed again: the feed is due one [`FEED_GAP`] after the first change since the
+    /// last feed, whatever comes in between (it reads the model as it is then, so it covers them all). The app arms its
+    /// launcher timer for [`Launcher::deadline`].
+    pub(crate) fn feed_later(&mut self, now: Instant) {
+        self.fed.due.get_or_insert(now + FEED_GAP);
+    }
+
+    /// When the waiting feed is due; `None` when none waits.
+    pub(super) fn feed_deadline(&self) -> Option<Instant> {
+        self.fed.due
+    }
+
+    /// `true` once when the waiting feed is due at `now`: the app feeds now.
+    pub(crate) fn take_feed_due(&mut self, now: Instant) -> bool {
+        let due = self.fed.due.is_some_and(|at| at <= now);
+        if due {
+            self.fed.due = None;
+        }
+        due
+    }
 }
 
 impl Launcher {
@@ -193,6 +224,8 @@ impl Launcher {
         monitors: &[MonitorDesc],
         env: &mut dyn WinEnv,
     ) {
+        // A feed that waits for its turn is served by this one.
+        self.fed.due = None;
         self.fed.windows = self.window_items(entries, monitors, env);
         let owners = if self.cmd.procs.listed() {
             Owners::collect(entries, env)

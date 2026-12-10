@@ -3,7 +3,8 @@
 //! Windows has no documented call for it. The interface is declared here with all twelve methods in vtable order (the
 //! order is the contract); only `SetDefaultEndpoint` is ever called. [`PolicyConfig::probe`] creates the object and casts
 //! it to the interface, which calls no method: a missing class or interface gives `None` and the caller hides the
-//! feature. A COM IID names one fixed vtable, so a successful cast means this layout.
+//! feature. A COM IID names one fixed vtable, so a successful cast means this layout. The workers probe at their first
+//! switch, not at their start (`super::lazy::Lazy`).
 
 use windows::{
     core::{Result, GUID, PCWSTR},
