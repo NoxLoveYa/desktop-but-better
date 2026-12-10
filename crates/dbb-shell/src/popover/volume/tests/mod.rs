@@ -13,6 +13,7 @@ fn device(name: &str, is_default: bool) -> Device {
         id: format!("id-{name}"),
         name: name.to_string(),
         is_default,
+        ..Device::default()
     }
 }
 
@@ -23,6 +24,7 @@ fn system(volume: f32, muted: bool, devices: &[(&str, bool)]) {
             volume,
             muted,
             devices: devices.iter().map(|(n, d)| device(n, *d)).collect(),
+            ..State::default()
         }
     });
     LOG.with(|l| l.borrow_mut().clear());
