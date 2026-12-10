@@ -362,6 +362,19 @@ impl IconCache {
         self.fetch(Asker::Other, key, || vec![path.to_string()], false)
     }
 
+    /// The icon of an existing `key` (whatever its kind), for a user that holds keys and not targets (the glass menus'
+    /// image rows). `None` while it is not ready (the first call starts the request) and on failure. A thumbnail key
+    /// asks as a cloud placeholder does (cached thumbnails only), so asking never downloads a file.
+    pub fn get_key(&mut self, key: &IconKey) -> Option<Arc<IconImage>> {
+        let names = || {
+            vec![key
+                .type_ext()
+                .map_or_else(|| key.id.clone(), str::to_string)]
+        };
+        let placeholder = matches!(key.kind, Kind::Thumb { .. });
+        self.fetch(Asker::Other, key.clone(), names, placeholder)
+    }
+
     /// The cache's answer for `key`; a key never seen is requested from the worker with the parsing names `names()`.
     fn fetch(
         &mut self,

@@ -8,13 +8,18 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use crate::actions::{AppRef, WindowRef};
 use crate::apps::launch::Target;
 use crate::apps::{identity, AppId, AppInfo, Hwnd, Model, EXPLORER_AUMID};
+use crate::dock::jump::worker::Answer;
 use crate::menu::{MenuModel, Row};
 use crate::msgs;
 use crate::popup::Anchor;
 use crate::top_bar::menus::AppTarget;
 
+use super::jump::JumpCtx;
 use super::pick::{AppCtx, Ctx};
-use super::{app_menu, dbb_menu, dock_empty_menu, dock_icon_menu, Cmd, WM_APP_MENU_OPEN};
+use super::{
+    app_menu, bin_menu, dbb_menu, dock_empty_menu, dock_icon_menu, stack_menu, Cmd,
+    WM_APP_MENU_OPEN,
+};
 
 // --- requests ----------------------------------------------------------------------------------------------------------
 
@@ -33,9 +38,23 @@ pub enum Pending {
         app: Option<AppInfo>,
         name: String,
         target: Option<Target>,
+        /// The app's jump list answer, when `dock.jump_lists` is on and the answer came within its budget
+        /// (`dock::menus` waits for it before it submits the request); `None`: the menu has no jump sections.
+        jump: Option<Answer>,
     },
     DockEmpty {
         anchor: Anchor,
+    },
+    /// The menu of stack `index` of `dock.stacks`; `name` is the label of its dock item.
+    Stack {
+        anchor: Anchor,
+        index: usize,
+        name: String,
+    },
+    /// The menu of the Recycle Bin; `items` is the count of its last query.
+    Bin {
+        anchor: Anchor,
+        items: i64,
     },
 }
 
@@ -141,6 +160,7 @@ pub fn build(
                     app,
                     others,
                     window: Some(target.window),
+                    jump: JumpCtx::default(),
                 }),
                 anchor,
             })
@@ -150,27 +170,69 @@ pub fn build(
             app,
             name,
             target,
+            jump,
         } => {
-            // The window model's view of the app is fresher than what the dock kept when it asked.
-            let info = app
-                .as_ref()
-                .and_then(|a| model.and_then(|m| m.app(&a.id)).or_else(|| Some(a.clone())));
-            let foreground = info
-                .as_ref()
-                .and_then(|a| a.windows.iter().find(|w| w.foreground))
-                .map_or(0, |w| w.hwnd);
-            let app = app_ref(info.as_ref(), &name, target.as_ref(), None);
-            let menu = dock_icon_menu(&app, foreground, pins);
+            let icon = Icon { app, name, target };
+            Some(dock_icon_opened(anchor, icon, jump, settings, model))
+        }
+        Pending::Stack {
+            anchor,
+            index,
+            name,
+        } => {
+            let stack = settings.dock.stacks.get(index)?;
             Some(Opened {
-                model: menu,
-                ctx: Ctx::Dock(AppCtx {
-                    app,
-                    others: Vec::new(),
-                    window: None,
-                }),
+                model: stack_menu(&name, stack.sort),
+                ctx: Ctx::Stack(index),
                 anchor,
             })
         }
+        Pending::Bin { anchor, items } => Some(Opened {
+            model: bin_menu(items),
+            ctx: Ctx::Bin,
+            anchor,
+        }),
+    }
+}
+
+/// What the dock knew of the icon it asked the menu for.
+struct Icon {
+    app: Option<AppInfo>,
+    name: String,
+    target: Option<Target>,
+}
+
+/// The dock icon menu: the jump list `jump` (when `dock.jump_lists` is on) above the app's own groups.
+fn dock_icon_opened(
+    anchor: Anchor,
+    icon: Icon,
+    jump: Option<Answer>,
+    settings: &Settings,
+    model: Option<&Model>,
+) -> Opened {
+    let Icon { app, name, target } = icon;
+    // The window model's view of the app is fresher than what the dock kept when it asked.
+    let info = app
+        .as_ref()
+        .and_then(|a| model.and_then(|m| m.app(&a.id)).or_else(|| Some(a.clone())));
+    let foreground = info
+        .as_ref()
+        .and_then(|a| a.windows.iter().find(|w| w.foreground))
+        .map_or(0, |w| w.hwnd);
+    let app = app_ref(info.as_ref(), &name, target.as_ref(), None);
+    let jump = jump.filter(|_| settings.dock.jump_lists);
+    let list = jump.as_ref().map(|a| a.list.clone()).unwrap_or_default();
+    let menu = dock_icon_menu(&app, foreground, &settings.dock.pinned, &list);
+    let jump = JumpCtx::new(jump.as_ref(), app.image_path.clone());
+    Opened {
+        model: menu,
+        ctx: Ctx::Dock(AppCtx {
+            app,
+            others: Vec::new(),
+            window: None,
+            jump,
+        }),
+        anchor,
     }
 }
 
@@ -224,7 +286,7 @@ pub(super) fn identity_of(
 
 /// The app as the actions see it: the windows of `info`, who it is (read from its first window when it has one, else
 /// from the dock item's `target`), the name of the dock label or the bar.
-fn app_ref(
+pub(super) fn app_ref(
     info: Option<&AppInfo>,
     name: &str,
     target: Option<&Target>,

@@ -23,7 +23,6 @@ pub const WM_APP_DROP: u32 = WM_APP + 0x89;
 pub const WM_APP_DRAG_OUT: u32 = WM_APP + 0x8A;
 
 /// The icon menu stops waiting for the jump list (`docs/dock-extras.md` 3.8): a one-shot.
-#[allow(dead_code)] // first caller: JL3
 pub const TIMER_JUMP_BUDGET: usize = 15;
 /// 200 ms of quiet after a folder change, then one new listing of the stack: a one-shot.
 pub const TIMER_STACK_SETTLE: usize = 16;
