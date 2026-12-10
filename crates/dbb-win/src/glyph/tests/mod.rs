@@ -265,6 +265,25 @@ fn the_battery_fill_grows_by_fifths_and_a_mark_is_drawn_over_it() {
 }
 
 #[test]
+fn the_brightness_disc_is_filled_on_the_left_and_outlined_on_the_right() {
+    let px = 96usize;
+    let c = coverage(Glyph::Brightness, px as u32);
+    // The disc is within 5 of 24 units of the centre: columns and rows 30 to 66 hold it, the rays lie outside.
+    let ink = |x0: usize, x1: usize| -> u32 {
+        (30..66)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .map(|(x, y)| u32::from(c[y * px + x]))
+            .sum()
+    };
+    let (left, right) = (ink(30, 48), ink(48, 66));
+    assert!(left > right * 3 / 2, "left {left}, right {right}");
+    // The right half is hollow at its centre of mass.
+    assert!(c[px / 2 * px + 60] < 64);
+    // The left half is solid.
+    assert!(c[px / 2 * px + 36] > 190);
+}
+
+#[test]
 fn the_windows_glyph_is_four_equal_squares_with_a_gap_between() {
     let px = 48usize;
     let c = coverage(Glyph::Windows, px as u32);
