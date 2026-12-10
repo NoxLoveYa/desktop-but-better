@@ -372,6 +372,7 @@ fn frame_of(n: u32) -> (Frame, Option<crate::top_bar::tray_motion::Layout>) {
             clock: "12:00".into(),
             bell: true,
             volume: None,
+            display: false,
             network: None,
             battery: None,
             tray: Some(TrayRow {

@@ -15,6 +15,9 @@ struct Fake {
     apply_fails: bool,
     revert_fails: bool,
     hdr_fails: bool,
+    /// A panel was found (`Watch(true)` starts its query only then).
+    has_panel: bool,
+    watching: bool,
 }
 
 impl Ccd for Fake {
@@ -49,6 +52,13 @@ impl Ccd for Fake {
         } else {
             Ok(())
         }
+    }
+    fn panel(&mut self, job: Job) -> bool {
+        self.calls.push(format!("panel {job:?}"));
+        if let Job::Watch(on) = job {
+            self.watching = on && self.has_panel;
+        }
+        self.watching
     }
 }
 
@@ -178,12 +188,66 @@ fn hdr_jobs_report_their_result() {
 }
 
 #[test]
-fn jobs_of_other_workers_are_not_handled() {
+fn panel_jobs_go_to_the_panel_and_publish_no_outcome() {
     let (mut core, mut fake) = (Core::default(), Fake::default());
-    for job in [Job::Read, Job::Write, Job::Watch(true), Job::Stop] {
+    for job in [Job::Read, Job::Write, Job::Watch(true), Job::Watch(false)] {
         assert_eq!(core.handle(job, &mut fake, Instant::now()), None);
     }
+    assert_eq!(
+        fake.calls,
+        [
+            "panel Read",
+            "panel Write",
+            "panel Watch(true)",
+            "panel Watch(false)"
+        ]
+    );
+    assert!(!core.holds_saved());
+}
+
+#[test]
+fn stop_is_not_a_job_of_the_core() {
+    let (mut core, mut fake) = (Core::default(), Fake::default());
+    assert_eq!(core.handle(Job::Stop, &mut fake, Instant::now()), None);
     assert!(fake.calls.is_empty());
+}
+
+#[test]
+fn a_watched_panel_keeps_the_worker_until_the_popover_closes() {
+    let mut core = Core::default();
+    let mut fake = Fake {
+        has_panel: true,
+        ..Fake::default()
+    };
+    let t0 = Instant::now();
+    assert!(!core.busy());
+    core.handle(Job::Watch(true), &mut fake, t0);
+    assert!(core.busy());
+    assert_eq!(core.wait(t0), WATCHING);
+    // The popover closed: the idle time runs again.
+    core.handle(Job::Watch(false), &mut fake, t0);
+    assert!(!core.busy());
+    assert_eq!(core.wait(t0), IDLE);
+}
+
+#[test]
+fn a_watch_without_a_panel_does_not_hold_the_worker() {
+    let (mut core, mut fake) = (Core::default(), Fake::default());
+    core.handle(Job::Watch(true), &mut fake, Instant::now());
+    assert!(!core.busy());
+}
+
+#[test]
+fn a_saved_configuration_wins_over_the_watch_in_the_wait() {
+    let mut core = Core::default();
+    let mut fake = Fake {
+        has_panel: true,
+        ..Fake::default()
+    };
+    let t0 = Instant::now();
+    core.handle(Job::Watch(true), &mut fake, t0);
+    core.handle(Job::Topology(Topology::Clone), &mut fake, t0);
+    assert_eq!(core.wait(t0), SAVED_KEPT);
 }
 
 #[test]

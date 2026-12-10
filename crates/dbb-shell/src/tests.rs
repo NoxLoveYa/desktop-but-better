@@ -97,6 +97,22 @@ fn standalone_takes_the_development_options() {
         args(&["--standalone", "--open-popover", "battery"]),
         Ok(Command::Run(Mode::Standalone, dev))
     );
+    let dev = DevOpts {
+        open_popover: Some(app::DevPopover::Display),
+        ..DevOpts::default()
+    };
+    assert_eq!(
+        args(&["--standalone", "--open-popover", "display"]),
+        Ok(Command::Run(Mode::Standalone, dev))
+    );
+    let dev = DevOpts {
+        pin_popovers: vec![app::DevPopover::Display],
+        ..DevOpts::default()
+    };
+    assert_eq!(
+        args(&["--guard", "3", "--pin-popover", "display"]),
+        Ok(Command::Run(Mode::Guard(3), dev))
+    );
     assert!(args(&["--standalone", "--open-popover", "menu"]).is_err());
     assert!(args(&["--guard", "1", "--open-popover", "about"]).is_err());
     assert!(args(&["--standalone", "--only-monitor"]).is_err());

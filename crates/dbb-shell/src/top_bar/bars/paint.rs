@@ -6,11 +6,12 @@ use dbb_win::glyph::{self, Glyph};
 use super::paint_tray::{paint_tray_glyphs, tray_icon_quads, TrayPaint};
 use super::plates::plate_quad;
 use super::{
-    GlyphPx, IMAGE_BATTERY, IMAGE_BELL, IMAGE_LOGO, IMAGE_NETWORK, IMAGE_VOLUME, ITEMS,
-    QUAD_BATTERY, QUAD_BATTERY_SHADOW, QUAD_BELL, QUAD_BELL_SHADOW, QUAD_LOGO, QUAD_LOGO_SHADOW,
-    QUAD_MORE_PLATE, QUAD_NETWORK, QUAD_NETWORK_SHADOW, QUAD_TRAY_PLATE, QUAD_VOLUME,
-    QUAD_VOLUME_SHADOW, TEXT_BATTERY, TEXT_CLOCK, TEXT_MEDIA_ARTIST, TEXT_MEDIA_TITLE, TEXT_NAME,
-    TEXT_SHADOW, TEXT_TITLE, Z_CONTENT,
+    GlyphPx, IMAGE_BATTERY, IMAGE_BELL, IMAGE_DISPLAY, IMAGE_LOGO, IMAGE_NETWORK, IMAGE_VOLUME,
+    ITEMS, QUAD_BATTERY, QUAD_BATTERY_SHADOW, QUAD_BELL, QUAD_BELL_SHADOW, QUAD_DISPLAY,
+    QUAD_DISPLAY_PLATE, QUAD_DISPLAY_SHADOW, QUAD_LOGO, QUAD_LOGO_SHADOW, QUAD_MORE_PLATE,
+    QUAD_NETWORK, QUAD_NETWORK_SHADOW, QUAD_TRAY_PLATE, QUAD_VOLUME, QUAD_VOLUME_SHADOW,
+    TEXT_BATTERY, TEXT_CLOCK, TEXT_MEDIA_ARTIST, TEXT_MEDIA_TITLE, TEXT_NAME, TEXT_SHADOW,
+    TEXT_TITLE, Z_CONTENT,
 };
 use crate::bar::Rect;
 use crate::glass_window::{GlassWindow, Look, QuadSpec, TextSpec};
@@ -209,6 +210,14 @@ fn paint_plates(
     }
     // The plates of the tray icons and of the "more" item: they come and go with the row.
     let plate_of = |item: Item| frame.areas.iter().find(|a: &&Area| a.item == item);
+    let display = Item::Display;
+    match plate_of(display) {
+        Some(a) if pointer.hover == Some(display) || pressed == Some(display) => glass.set_quad(
+            QUAD_DISPLAY_PLATE,
+            plate_quad(a.rect, pressed == Some(display), ink_of(display)),
+        ),
+        _ => glass.clear_quad(QUAD_DISPLAY_PLATE),
+    }
     let more = Item::TrayMore;
     match plate_of(more) {
         Some(a) if pointer.hover == Some(more) || pressed == Some(more) => glass.set_quad(
@@ -268,8 +277,8 @@ fn paint_glyphs(
     paint_tray_glyphs(glass, frame, glyphs, colours, moving);
 }
 
-/// The speaker, the network glyph and the battery: each has a drawing per state, so another one is rasterised again even
-/// at the same size.
+/// The speaker, the sun, the network glyph and the battery: all but the sun have a drawing per state, so another one is
+/// rasterised again even at the same size.
 fn paint_status_glyphs(
     glass: &mut GlassWindow,
     frame: &Frame,
@@ -292,6 +301,17 @@ fn paint_status_glyphs(
         rect,
         (IMAGE_VOLUME, QUAD_VOLUME, QUAD_VOLUME_SHADOW),
         &mut glyphs.volume,
+        colour,
+        glyph_shadow,
+    );
+    // The sun never changes: rasterised again only when its size does.
+    let (colour, glyph_shadow) = glyph_colours(colours, Item::Display);
+    glyph_quads(
+        glass,
+        Glyph::Brightness,
+        frame.display,
+        (IMAGE_DISPLAY, QUAD_DISPLAY, QUAD_DISPLAY_SHADOW),
+        &mut glyphs.display,
         colour,
         glyph_shadow,
     );
