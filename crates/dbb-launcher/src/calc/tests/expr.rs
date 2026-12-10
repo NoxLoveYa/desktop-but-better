@@ -1,4 +1,4 @@
-﻿use super::{evaluate, text};
+use super::{evaluate, text};
 
 #[track_caller]
 fn is(q: &str, want: &str) {
@@ -184,4 +184,28 @@ fn errors_give_no_row() {
     none("2 +* 3");
     none("2 ; 3");
     none("a=2+3");
+}
+
+#[test]
+fn the_forced_calculator_answers_a_bare_number() {
+    use super::super::evaluate_forced;
+    assert_eq!(
+        text("2024"),
+        None,
+        "the automatic calculator leaves it to the search"
+    );
+    assert_eq!(
+        evaluate_forced("2024", '.').map(|a| a.text).as_deref(),
+        Some("2024")
+    );
+    assert_eq!(
+        evaluate_forced("-5", '.').map(|a| a.text).as_deref(),
+        Some("-5")
+    );
+    assert_eq!(
+        evaluate_forced("2+3", '.').map(|a| a.text).as_deref(),
+        Some("5")
+    );
+    assert_eq!(evaluate_forced("x", '.'), None);
+    assert_eq!(evaluate_forced("", '.'), None);
 }

@@ -1,7 +1,7 @@
 use super::*;
 use dbb_config::{
     range, to_value, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
-    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
+    IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme, WebEngine,
 };
 
 mod fps;
@@ -27,6 +27,7 @@ fn names_of(key: &str) -> &'static [&'static str] {
         "dock.indicator_style" => IndicatorStyle::NAMES,
         "dock.indicator_color" => IndicatorColor::NAMES,
         "dock.multi_window_click" => MultiWindowClick::NAMES,
+        "launcher.web_engine" => WebEngine::NAMES,
         other => panic!("no choice enum for {other}"),
     }
 }

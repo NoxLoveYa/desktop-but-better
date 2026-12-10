@@ -1,7 +1,7 @@
 //! What the panel shows: the one `View` value the model produces and the paint code reads
 //! (`docs/start-launcher.md` §10).
 
-use crate::catalog::{Kind, Tile};
+use crate::catalog::{Engine, Kind, Tile};
 use crate::intent::{Intent, Target};
 
 /// The groups of the results list and of the empty state.
@@ -10,12 +10,19 @@ pub enum Section {
     TopHit,
     Calc,
     Apps,
+    Windows,
     Settings,
     Places,
     Actions,
     Files,
     Pinned,
     Recent,
+    /// The run row and its completions (`launcher-extras.md` §3.2).
+    Run,
+    /// The programs of the kill mode (§3.3).
+    Processes,
+    /// The web search row (§3.4).
+    Web,
 }
 
 /// One result row.
@@ -72,6 +79,24 @@ pub enum Hint {
     NoResults,
 }
 
+/// The one-line text of a command mode (`launcher-extras.md` §3.6): what the mode is, what it needs, why it failed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Note {
+    /// The list of the prefixes.
+    Prefixes,
+    /// "kill" typed without its space.
+    KillWord,
+    Run,
+    Kill,
+    Web(Engine),
+    Calc,
+    ReadingProcesses,
+    NeedsAdmin,
+    PressEnterToRun,
+    RunFailed(String),
+    EndFailed(String),
+}
+
 /// Everything the panel paints.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
@@ -89,4 +114,5 @@ pub struct View {
     pub updates_pending: bool,
     pub user: String,
     pub menu: Option<Menu>,
+    pub note: Option<Note>,
 }

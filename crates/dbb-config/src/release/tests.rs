@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     AccentColor, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorStyle, ItemBackground,
-    LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
+    LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme, WebEngine,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -155,6 +155,12 @@ fn the_launcher_is_off_in_the_code_defaults_and_on_in_the_release_defaults() {
     assert!(!code.launcher.enabled && release.launcher.enabled);
     assert!(release.launcher.win_key && release.launcher.file_search);
     assert!(release.launcher.recent_files && release.launcher.history);
+    // The extras (`docs/launcher-extras.md` 6): on in both, DuckDuckGo in both.
+    for l in [&code.launcher, &release.launcher] {
+        assert!(l.windows && l.commands);
+        assert_eq!(l.web_engine, WebEngine::DuckDuckGo);
+    }
+    assert!(RELEASE_DEFAULTS_JSON.contains("\"web_engine\": \"duckduckgo\""));
     // A file written before the launcher has no section and keeps Windows' Start.
     assert!(!parse("{}").unwrap().settings.launcher.enabled);
     assert!(

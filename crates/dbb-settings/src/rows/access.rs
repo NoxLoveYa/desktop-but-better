@@ -4,7 +4,7 @@
 use dbb_config::{
     check_date_format, AccentColor, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
     IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
-    Settings,
+    Settings, WebEngine,
 };
 
 use super::{choice, name, num_of, Value};
@@ -147,6 +147,9 @@ fn get_look(s: &Settings, key: &str) -> Option<Value> {
         "launcher.file_search" => Value::Bool(s.launcher.file_search),
         "launcher.recent_files" => Value::Bool(s.launcher.recent_files),
         "launcher.history" => Value::Bool(s.launcher.history),
+        "launcher.windows" => Value::Bool(s.launcher.windows),
+        "launcher.commands" => Value::Bool(s.launcher.commands),
+        "launcher.web_engine" => name(s.launcher.web_engine),
         "apps.admin_windows" => Value::Bool(s.apps.admin_windows),
         _ => return None,
     })
@@ -324,6 +327,9 @@ fn set_look(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "launcher.file_search" => done(flag(v).map(|b| s.launcher.file_search = b)),
         "launcher.recent_files" => done(flag(v).map(|b| s.launcher.recent_files = b)),
         "launcher.history" => done(flag(v).map(|b| s.launcher.history = b)),
+        "launcher.windows" => done(flag(v).map(|b| s.launcher.windows = b)),
+        "launcher.commands" => done(flag(v).map(|b| s.launcher.commands = b)),
+        "launcher.web_engine" => done(choice::<WebEngine>(v).map(|c| s.launcher.web_engine = c)),
         "apps.admin_windows" => done(flag(v).map(|b| s.apps.admin_windows = b)),
         _ => None,
     }

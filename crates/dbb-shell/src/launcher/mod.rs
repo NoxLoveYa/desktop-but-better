@@ -10,6 +10,7 @@
 
 mod act;
 mod catalog;
+pub(crate) mod commands;
 mod history;
 mod panel;
 mod path;
@@ -18,7 +19,9 @@ pub(crate) mod power;
 mod receive;
 mod sources;
 pub(crate) mod summon;
+mod sync;
 mod updates;
+pub(crate) mod windows;
 
 #[cfg(test)]
 mod tests;
@@ -29,14 +32,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ::windows::Win32::UI::WindowsAndMessaging::WM_APP;
 use dbb_config::Settings;
-use dbb_launcher::catalog::{Catalog, Doc, Facts, Tile};
-use dbb_launcher::intent::{Intent, Power};
+use dbb_launcher::catalog::{Catalog, Doc, Engine, Facts, Tile};
+use dbb_launcher::intent::{Intent, Need, Power};
 use dbb_launcher::usage::Usage;
 use dbb_win::apps_folder::AppEntry;
 use dbb_win::control_panel::CplItem;
 use dbb_win::places::Place;
-use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 use act::{Ctx, RealRunner, Runner};
 use history::History;
@@ -56,6 +59,13 @@ pub(crate) enum AppRequest {
     /// A restart or shutdown was refused: open the launcher on the cursor's monitor; its panel reads
     /// [`Launcher::refusal`] and shows the text (and, for other users, the armed "... anyway" row).
     PowerRefused(Refusal),
+    /// A run (`>`) failed: open the launcher on the cursor's monitor with `>line` in the field and `note` under it, but
+    /// only when the user gave no input since `tick` (the Enter, `GetTickCount`); otherwise the app logs it.
+    RunFailed {
+        line: String,
+        note: String,
+        tick: u32,
+    },
 }
 
 /// The `launcher.*` settings the core acts on.
@@ -65,6 +75,8 @@ struct Cfg {
     file_search: bool,
     recent_files: bool,
     history: bool,
+    windows: bool,
+    engine: Engine,
 }
 
 /// Whether the Settings index words have been asked for.
@@ -130,6 +142,12 @@ pub(crate) struct Launcher {
     words_state: WordsState,
     words_epoch: u64,
     catalog: Arc<Catalog>,
+    /// Which catalog app a window belongs to (§2.1.2), rebuilt with the catalog.
+    links: windows::Links,
+    /// The windows and programs the app took from the window model for the open panel.
+    fed: windows::Fed,
+    /// The commands' state: run words, the kill mode's listing and windows.
+    cmd: commands::State,
     index: Option<Box<dyn FileIndex>>,
     files: Option<(u64, Vec<Doc>)>,
     /// The newest file generation asked for; an older answer is dropped. Never reset.
@@ -183,6 +201,9 @@ impl Launcher {
             words_state: WordsState::Idle,
             words_epoch: 0,
             catalog: Arc::default(),
+            links: windows::Links::default(),
+            fed: windows::Fed::default(),
+            cmd: commands::State::default(),
             index: None,
             files: None,
             query_generation: 0,
@@ -212,7 +233,13 @@ impl Launcher {
             file_search: l.file_search,
             recent_files: l.recent_files,
             history: l.history,
+            windows: l.windows,
+            engine: commands::engine_of(l.web_engine),
         };
+        self.cmd.on = l.enabled && l.commands;
+        if !self.cmd.on {
+            self.cmd = commands::State::default();
+        }
         self.pins.apply(settings);
         self.history.apply(self.cfg.enabled, self.cfg.history);
         if !self.cfg.recent_files {
@@ -260,47 +287,6 @@ impl Launcher {
         }
     }
 
-    /// Starts or stops the apps thread. Whether the list went away.
-    fn sync_apps(&mut self, want: bool) -> bool {
-        if want && self.apps.is_none() {
-            crate::trace::mark("launcher: apps thread starts");
-            self.apps_epoch = self.next_epoch();
-            self.apps = Some(self.os.start_apps(Arc::clone(&self.mail), self.apps_epoch));
-        } else if !want {
-            if let Some(guard) = self.apps.take() {
-                retire(guard);
-            }
-            self.apps_epoch = 0;
-            return self.apps_list.take().is_some();
-        }
-        false
-    }
-
-    /// Starts or stops the Control Panel thread. Whether the list went away.
-    fn sync_cpl(&mut self, want: bool) -> bool {
-        if want && self.cpl.is_none() {
-            crate::trace::mark("launcher: Control Panel thread starts");
-            self.cpl_epoch = self.next_epoch();
-            self.cpl = Some(self.os.start_cpl(Arc::clone(&self.mail), self.cpl_epoch));
-        } else if !want {
-            if let Some(guard) = self.cpl.take() {
-                retire(guard);
-            }
-            self.cpl_epoch = 0;
-            return self.cpl_list.take().is_some();
-        }
-        false
-    }
-
-    /// Makes or drops the files worker handle (no thread until the first query).
-    fn sync_index(&mut self, want: bool) {
-        if want && self.index.is_none() {
-            self.index = Some(self.os.start_index(Arc::clone(&self.mail)));
-        } else if !want && self.index.take().is_some() {
-            self.files = None;
-        }
-    }
-
     fn rebuild(&mut self) {
         self.catalog = if self.catalog_on {
             let lists = catalog::Lists {
@@ -313,6 +299,7 @@ impl Launcher {
         } else {
             Arc::default()
         };
+        self.links = windows::Links::new(&self.catalog);
     }
 
     fn recent_on(&self) -> bool {
@@ -357,6 +344,9 @@ impl Launcher {
             decimal: self.decimal,
             now_day: self.os.today(),
             apps_loaded: self.apps_list.is_some(),
+            windows: self.cfg.enabled && self.cfg.windows,
+            commands: self.cmd.on,
+            engine: self.cfg.engine,
         }
     }
 
@@ -411,6 +401,8 @@ impl Launcher {
             index.release();
         }
         self.files = None;
+        self.cmd.procs.clear();
+        self.fed = windows::Fed::default();
         self.history.close(now);
         if let Some((power, action)) = self.power.closed() {
             act::run_power(&*self.runner, &self.mail, power, action);
@@ -420,6 +412,17 @@ impl Launcher {
     /// Runs one intent. `WindowsStart` comes back as a request; so does nothing else directly (a refused power action
     /// arrives later through [`Launcher::take_requests`]). Call [`Launcher::deadline`] again afterwards.
     pub(crate) fn execute(&mut self, intent: Intent) -> Option<AppRequest> {
+        if let Intent::Need(need) = intent {
+            if need == Need::Processes {
+                // The session entered the kill mode and dropped its list: the old listing goes too.
+                self.cmd.procs.forget_list();
+                self.fed.procs = None;
+            }
+            self.need(need);
+            return None;
+        }
+        // A close asked of a program's windows may end it: the listing is read again (a forced end does it itself).
+        let relist = matches!(intent, Intent::EndProcesses { force: false, .. });
         let mut cx = Ctx {
             runner: &*self.runner,
             mail: &self.mail,
@@ -428,10 +431,16 @@ impl Launcher {
             power: &mut self.power,
             index: self.index.as_deref(),
             query_generation: &mut self.query_generation,
+            cmd: &mut self.cmd,
             day: self.os.today(),
             now: (self.clock)(),
+            tick: self.os.tick(),
         };
-        act::run(&mut cx, intent)
+        let request = act::run(&mut cx, intent);
+        if relist {
+            self.need(Need::Processes);
+        }
+        request
     }
 
     /// The held refusal of a power action, for the panel to show at this open; `None` when there is none.

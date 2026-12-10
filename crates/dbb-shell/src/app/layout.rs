@@ -55,6 +55,8 @@ impl App {
         }
         // An open Alt+Tab overlay follows the windows.
         self.on_switch_apps(delta);
+        // An open launcher panel follows them too (the Windows section, the kill mode's names).
+        self.on_launcher_apps(delta);
         if timed {
             crate::trace::end_steps(|| format!("dock message {msg:#x}"));
         }

@@ -122,11 +122,13 @@ fn open_now(
     let ports = (env.ports)();
     let panel_open = ports.panel_open;
     let data = Data::of(l);
+    let run_failure = l.take_run_failure();
     let src = start::Source {
         data: data.clone(),
         usage: l.usage(),
         dock_keys: start::dock_keys(settings),
         refusal: l.refusal(),
+        run_failure,
         work,
         dpi,
     };
@@ -197,10 +199,21 @@ fn sync_with(l: &mut Launcher, notify: fn()) {
     let work = link::take_work();
     let requests = link::drain(l, work);
     l.requests.extend(requests);
+    // Taken whether or not a panel is open: a failure of a closed panel's kill mode is of no use to the next one.
+    let failures = failures_of(l);
     if link::is_open() {
+        link::push_failures(failures);
         let data = link::publish(Data::of(l));
-        if link::paste_ready() || data {
+        if link::paste_ready() || link::failures_ready() || data {
             notify();
         }
     }
+}
+
+/// The kill mode's failures since the last call, as `(row key, note text)`.
+fn failures_of(l: &mut Launcher) -> Vec<(String, String)> {
+    l.take_failures()
+        .iter()
+        .map(|f| (f.key().to_owned(), f.text()))
+        .collect()
 }

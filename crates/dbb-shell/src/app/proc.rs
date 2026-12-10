@@ -14,8 +14,9 @@ use crate::reentry::Tag;
 use crate::refraction_triggers;
 use crate::top_bar;
 
+use super::launch::LAUNCHER_ENV_CHANGED;
 use super::{
-    arm_relayout, is_intl_change, post_clock, post_wallpaper_changed, wake_app, with_app, Quit,
+    arm_relayout, post_clock, post_wallpaper_changed, setting_is, wake_app, with_app, Quit,
     END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SPI_SETSTICKYKEYS,
     SPI_SETWORKAREA, TASKBAR_CREATED,
 };
@@ -75,9 +76,16 @@ fn os_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             } else if wp.0 == SPI_SETSTICKYKEYS {
                 // The launcher's Win key gate: Sticky Keys on keeps Windows' Start (sent message: a post).
                 msgs::post_sticky_keys();
-            } else if is_intl_change(lp) {
+            } else if setting_is(lp, "intl") {
                 // The user's date and time formats changed: the clock text is made again.
                 post_clock();
+            } else if setting_is(lp, "Environment") {
+                // PATH may have changed: the launcher drops the program names of `>` (a post: sent message).
+                msgs::post(
+                    crate::launcher::WM_APP_LAUNCHER_DATA,
+                    LAUNCHER_ENV_CHANGED,
+                    0,
+                );
             }
             LRESULT(0)
         }
@@ -147,7 +155,10 @@ fn app_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
             let (w, l) = (wp.0, lp.0);
             with_app(tag, move |a| a.on_launcher(w, l))
         }
-        crate::launcher::WM_APP_LAUNCHER_DATA => with_app(tag, |a| a.on_launcher_data()),
+        crate::launcher::WM_APP_LAUNCHER_DATA => {
+            let w = wp.0;
+            with_app(tag, move |a| a.on_launcher_data(w))
+        }
         WM_APP_LAUNCHER_START => {
             let (w, l) = (wp.0, lp.0);
             with_app(tag, move |a| a.on_launcher_start(w, l))
@@ -276,6 +287,8 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
         crate::apps::names::WM_APP_NAMES => with_app(tag, |a| {
             if a.top.take_names() {
                 a.sync_fronts();
+                // The launcher names its windows from the same cache.
+                a.refresh_launcher_data();
             }
         }),
         // The tab title worker read the active tab of a front Arc or Dia window: the bars draw it.

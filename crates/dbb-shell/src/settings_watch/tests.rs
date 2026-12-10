@@ -280,6 +280,9 @@ fn motion_accent_and_bounce_keys_run_their_hooks() {
     for k in [
         "launcher.enabled",
         "launcher.win_key",
+        "launcher.windows",
+        "launcher.commands",
+        "launcher.web_engine",
         "launcher.pinned",
         "dock.pinned",
     ] {

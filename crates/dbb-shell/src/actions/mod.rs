@@ -10,7 +10,7 @@
 //! `apps/mod.rs` did not exist when this was written; W14 builds them from `apps::Model` (a few field copies).
 
 mod exec;
-mod force_quit;
+pub(crate) mod force_quit;
 mod jumplist;
 pub(crate) mod lnk;
 mod pin_sync;

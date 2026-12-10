@@ -22,6 +22,8 @@ pub(super) struct Source<'a> {
     pub dock_keys: Vec<String>,
     /// A refused power action the launcher holds for this open.
     pub refusal: Option<Held>,
+    /// A run that failed: the line and the note the reopened panel shows (§3.2.4).
+    pub run_failure: Option<(String, String)>,
     pub work: RectI,
     pub dpi: u32,
 }
@@ -54,6 +56,8 @@ pub(super) fn session_for(src: &Source<'_>, ports: &Ports) -> Session {
     session.set_dock_keys(src.dock_keys.clone());
     session.set_viewport(src.work, src.dpi);
     session.set_double_click_ms((ports.double_click_ms)());
+    // Before a refusal or a failed run: their rows and the query are made from what the session holds.
+    give_command_data(&mut session, d);
     match &src.refusal {
         Some(r) if r.offers_anyway() => {
             let (with, _) = session.with_refusal(r.action, Refusal::OthersSignedIn, 0);
@@ -62,7 +66,22 @@ pub(super) fn session_for(src: &Source<'_>, ports: &Ports) -> Session {
         Some(r) => log::info!("launcher: {}", r.text),
         None => {}
     }
+    if let Some((line, note)) = &src.run_failure {
+        let (with, _) = session.with_run_failure(line, note.clone(), 0);
+        session = with;
+    }
     session
+}
+
+/// The windows and the run words the launcher holds at the open. (No programs: the kill mode asks for a listing of its
+/// own each time it is entered, and the launcher drops the one of the panel before.)
+fn give_command_data(session: &mut Session, d: &Data) {
+    if !d.windows.is_empty() {
+        session.set_windows(d.windows.clone());
+    }
+    if let Some(words) = &d.run_words {
+        session.set_run_words(Arc::clone(words));
+    }
 }
 
 /// The screen point the panel opens on: the centre of the monitor `at`, else the cursor.

@@ -43,6 +43,13 @@ const MULTI_WINDOW_CLICKS: &[ChoiceOpt] = &[
     opt("list", "Shows its windows"),
     opt("recent", "Brings the last one forward"),
 ];
+const WEB_ENGINES: &[ChoiceOpt] = &[
+    opt("duckduckgo", "DuckDuckGo"),
+    opt("google", "Google"),
+    opt("bing", "Bing"),
+    opt("brave", "Brave Search"),
+    opt("startpage", "Startpage"),
+];
 const ACCENT_COLORS: &[(&str, &str)] = &[("default", "dbb blue"), ("system", "Windows accent")];
 const DATE_FORMATS: &[(&str, &str)] = &[
     ("ddd d MMM", "Fri 4 Dec"),
@@ -354,5 +361,12 @@ pub const ROWS: &[Row] = &[
     ),
     row(Page::Launcher, "Search", "launcher.file_search", "Search files", "Uses the Windows Search index on this PC; nothing leaves it.", Control::Toggle),
     row(Page::Launcher, "Search", "launcher.recent_files", "Show recent files", "Also hidden when Windows does not keep recent items.", Control::Toggle),
-    row(Page::Launcher, "Search", "launcher.history", "Learn from what I open", "Kept on this PC. Switching it off deletes what was learned.", Control::Toggle),
+    row(Page::Launcher, "Search", "launcher.history", "Learn from what I open", "Kept on this PC, with the command lines you run. Switching it off deletes what was learned.", Control::Toggle),
+    row(Page::Launcher, "Search", "launcher.windows", "Search open windows", "Find a window by its title or its app, and switch to it.", Control::Toggle),
+    row(Page::Launcher, "Commands", "launcher.commands", "Commands", "Type > to run a command line, kill to end a program, ? to search the web in your browser, = to calculate. dbb itself sends nothing over the network.", Control::Toggle),
+    when(
+        "launcher.commands",
+        "true",
+        row(Page::Launcher, "Commands", "launcher.web_engine", "Web search engine", "The engine ? opens in your browser.", Control::Choice(WEB_ENGINES)),
+    ),
 ];
