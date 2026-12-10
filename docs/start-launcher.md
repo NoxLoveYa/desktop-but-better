@@ -686,21 +686,24 @@ close run is (it does not spring back to full). The mouse hook that wakes the ap
 windows get their own mouse messages as usual: hover plates, the dock's magnification and labels, tooltips, the hover
 previews, the wheel (volume on the speaker item), with nothing to close or unfocus first. The bars' windows never activate
 (`MA_NOACTIVATE`), so the panel keeps the foreground and the keyboard, and typing still goes to the search field. The panel's
-own window is only its glass (the input region), so the system sends the cursor over the panel to the panel and over a bar to
-the bar. Inside the panel a press holds the capture until the button goes up (`Host::hold_for_press`, as for a pinned
-popover), so the drag of a pin goes on outside the glass; the panel leaves the hover as it was when the cursor leaves its
+own window is only its glass (the input region, which is the panel's *maximum* glass, so the empty band under a short list
+belongs to the panel too), so the system sends the cursor over the panel to the panel and over a bar to the bar. Inside the
+panel a press holds the capture until the last button goes up (`Host::hold_for_press`, as for a pinned popover; the release
+of a second button ends nothing), so the drag of a pin goes on outside the glass; the panel leaves the hover as it was when the cursor leaves its
 glass, as before. With "scroll inactive windows" off the system sends the wheel to the foreground window, the panel: the host
 drops a wheel at a point outside its glass (`Mode::hears_wheel`), so the panel does not scroll under the cursor on a bar.
 
 **A click on the bars closes the panel and is their click (owner, 2026-12-09).** A press of any button on a bar's input window
-(the app's forwarded mouse message, `App::on_input`) first closes the panel (`popup::dismiss_unheld`: only an active popup that
+(the app's forwarded mouse message, `App::on_input`; the auto-hiding dock's trigger band does the same, and a press on a hot
+corner pixel that no bar takes closes the panel too) first closes the panel (`popup::dismiss_unheld`: only an active popup that
 does not hold the mouse; it answers whether it did) and then the bar handles the same press, so one click both closes the
 panel and launches the app or opens the menu. A click on Start that closed the panel only closes it (`top_bar::set_press_through`
 around the click, set from that answer: `open_start` does nothing), so Start is not toggled back open. Clicks anywhere else
 (the game, another window, the desktop) take the foreground away from the panel, and the loss of the activation closes it
 (`Mode::on_lost`), as for every popup. The summon keeps the bars, as the press landed on one of our windows
-(`Ports::press_on_ours`, read while the button is still down). Not covered: a click on a window of another program that
-never takes the foreground (a topmost overlay) does not close the panel; Esc, a pick or a click elsewhere do.
+(`Ports::press_on_ours`, read while the button is still down). A click on a window of another program that never takes the
+foreground (a topmost overlay) is seen by the mouse hook, which runs while the panel is open (`press_away`): the judging
+closes the panel then (`app::summon::press_away_closes_panel`; a panel that is closed already ignores it).
 
 ### 8.2 Glass and motion
 

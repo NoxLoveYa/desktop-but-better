@@ -110,13 +110,12 @@ impl App {
         };
         // A press on a bar closes a panel that holds no mouse capture (the launcher's), which never heard it. That click
         // must not open the panel again when it lands on Start: told to `open_start` for the length of the click.
-        if crate::glass_window::is_press(msg) {
-            crate::top_bar::set_press_through(crate::popup::dismiss_unheld());
-        }
-        self.route_input(window, msg, lp);
-        if crate::glass_window::is_release(msg) {
-            crate::top_bar::set_press_through(false);
-        }
+        crate::glass_window::around_press(
+            msg,
+            crate::popup::dismiss_unheld,
+            crate::top_bar::set_press_through,
+            || self.route_input(window, msg, lp),
+        );
     }
 
     /// The top bar or the dock whose input window `window` is takes the message.

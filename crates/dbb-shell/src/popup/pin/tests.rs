@@ -1,4 +1,5 @@
 use super::*;
+use crate::popup::Event;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Fake(&'static str, Option<&'static str>);
@@ -280,6 +281,79 @@ fn the_wheel_over_a_bar_is_not_heard_by_a_popup_without_the_mouse() {
     // Every other popup hears it as ever.
     assert!(Mode::Active.hears_wheel(true, false));
     assert!(Mode::Pinned { engaged: false }.hears_wheel(true, false));
+}
+
+#[test]
+fn the_wheel_is_dropped_only_by_an_active_popup_without_the_mouse_away_from_its_glass() {
+    // Every case of the arm of `Host::handle` that answers `Stay` for the wheel (`!hears_wheel`).
+    let modes = [
+        Mode::Active,
+        Mode::Pinned { engaged: false },
+        Mode::Pinned { engaged: true },
+    ];
+    for mode in modes {
+        for holds in [false, true] {
+            for over_glass in [false, true] {
+                let dropped = !mode.hears_wheel(holds, over_glass);
+                assert_eq!(
+                    dropped,
+                    mode == Mode::Active && !holds && !over_glass,
+                    "{mode:?}, holds the mouse {holds}, over the glass {over_glass}"
+                );
+            }
+        }
+    }
+}
+
+const DOWN: Event = Event::MouseDown {
+    x: 1,
+    y: 1,
+    primary: true,
+};
+const UP: Event = Event::MouseUp {
+    x: 1,
+    y: 1,
+    primary: false,
+};
+
+#[test]
+fn only_a_popup_without_the_mouse_takes_the_capture_for_a_press() {
+    // What `event_for_content` leaves to `hold_for_press`: an active popup that holds the mouse has the capture already.
+    assert_eq!(Mode::Active.hold(true, DOWN, || false), Hold::Keep);
+    assert_eq!(Mode::Active.hold(false, DOWN, || false), Hold::Take);
+    assert_eq!(
+        Mode::Pinned { engaged: false }.hold(true, DOWN, || false),
+        Hold::Take
+    );
+    // The middle button is a press too.
+    assert_eq!(
+        Mode::Active.hold(false, Event::MiddleDown { x: 1, y: 1 }, || false),
+        Hold::Take
+    );
+    // A popup that holds the mouse never lets go of it for a button-up.
+    assert_eq!(Mode::Active.hold(true, UP, || false), Hold::Keep);
+}
+
+#[test]
+fn the_capture_goes_with_the_last_button_and_not_before() {
+    assert_eq!(Mode::Active.hold(false, UP, || false), Hold::Release);
+    assert_eq!(
+        Mode::Active.hold(false, UP, || true),
+        Hold::Keep,
+        "the other button still holds the drag"
+    );
+    assert_eq!(
+        Mode::Pinned { engaged: true }.hold(true, UP, || true),
+        Hold::Keep
+    );
+    // Not asked for anything but a release.
+    let ask = || -> bool { panic!("only a release asks") };
+    assert_eq!(Mode::Active.hold(false, DOWN, ask), Hold::Take);
+    assert_eq!(
+        Mode::Active.hold(false, Event::MouseMove { x: 0, y: 0 }, ask),
+        Hold::Keep
+    );
+    assert_eq!(Mode::Active.hold(false, Event::Timer, ask), Hold::Keep);
 }
 
 #[test]

@@ -5,8 +5,9 @@
 /// How a popup holds the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// The one open popup: it has the foreground and the mouse capture, and an outside click, a focus loss or a display
-    /// change closes it.
+    /// The one open popup: it has the foreground, and the mouse capture unless its content does not hold the mouse
+    /// (`Content::holds_mouse`: the launcher's panel takes it only for a press), and an outside click, a focus loss or a
+    /// display change closes it.
     Active,
     /// Pinned: it stays. It holds neither the foreground nor the capture (it never activates), unless the user clicked it:
     /// `engaged` is the time it holds the foreground to get the keyboard, like a menu.
@@ -76,12 +77,43 @@ impl Mode {
         self.is_pinned() || !holds_mouse
     }
 
+    /// What `event` does to the capture held for a press (`Host::hold_for_press`): nothing for a popup that holds the mouse
+    /// at rest (`press_captures`), else a press takes it and the last button going up lets it go. `button_down` answers
+    /// whether a mouse button is still down; it is asked for a release only, so a second button's release ends no drag.
+    pub fn hold(
+        self,
+        holds_mouse: bool,
+        event: super::Event,
+        button_down: impl FnOnce() -> bool,
+    ) -> Hold {
+        if !self.press_captures(holds_mouse) {
+            Hold::Keep
+        } else if event.is_press() {
+            Hold::Take
+        } else if event.is_release() && !button_down() {
+            Hold::Release
+        } else {
+            Hold::Keep
+        }
+    }
+
     /// The wheel at a point over the popup's glass (`over_glass`) or not. The system sends the wheel to the foreground
     /// window when "scroll inactive windows" is off, so an active popup that does not hold the mouse can hear it over a
     /// bar: it leaves it alone there. Any other popup hears it as it always did.
     pub fn hears_wheel(self, holds_mouse: bool, over_glass: bool) -> bool {
         over_glass || holds_mouse || self.is_pinned()
     }
+}
+
+/// What a held press does with the mouse capture for one event (`Host::hold_for_press`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// A button went down: the popup takes the capture (when it has none).
+    Take,
+    /// The last button went up: the capture goes.
+    Release,
+    /// Nothing changes: not a button event, or a button went up while another one is still down (the drag goes on).
+    Keep,
 }
 
 /// The press on a bar (the top bar, the dock) closes the active popup when that popup does not hold the mouse

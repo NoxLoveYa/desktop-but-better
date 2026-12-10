@@ -1,14 +1,17 @@
 //! Pinning a popup: the pinned popup's foreground and pointer rules, apart from `host` (docs/shell-design.md 4.1).
 
 use windows::Win32::UI::{
-    Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
+    Input::KeyboardAndMouse::{
+        GetAsyncKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON, VK_MBUTTON,
+        VK_RBUTTON,
+    },
     WindowsAndMessaging::GetForegroundWindow,
 };
 
 use super::super::{
     dispatch::{hwnd, restore_foreground},
     options::stop_alt_keys,
-    pin::{self, Mode},
+    pin::{self, Hold, Mode},
     Event, Host,
 };
 
@@ -100,18 +103,28 @@ impl Host {
         }
     }
 
-    /// A press holds the capture until the button goes up (`Mode::press_captures`: a pinned popup, or an active one that
-    /// does not hold the mouse at rest, so the bars hear the pointer). Any other event does nothing.
+    /// A press holds the capture until the last button goes up (`Mode::hold`: a pinned popup, or an active one that does
+    /// not hold the mouse at rest, so the bars hear the pointer). Any other event does nothing.
     pub(in crate::popup) fn hold_for_press(&mut self, event: Event) {
-        if !self.mode.press_captures(self.content.holds_mouse()) {
-            return;
-        }
-        if event.is_press() {
-            if !self.captured || !self.has_capture() {
-                self.capture();
+        match self
+            .mode
+            .hold(self.content.holds_mouse(), event, any_button_down)
+        {
+            Hold::Take => {
+                if !self.captured || !self.has_capture() {
+                    self.capture();
+                }
             }
-        } else if event.is_release() {
-            self.release();
+            Hold::Release => self.release(),
+            Hold::Keep => {}
         }
     }
+}
+
+/// Is the left, right or middle button down now (the physical state, whichever way the buttons are swapped)?
+fn any_button_down() -> bool {
+    // SAFETY: a plain call; the high bit of the result is "down".
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+        .into_iter()
+        .any(|vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0)
 }

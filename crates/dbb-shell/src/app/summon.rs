@@ -58,6 +58,12 @@ fn facts(
     }
 }
 
+/// Does the judging close the open panel: a button went down away from our windows while it was open. The panel holds no
+/// mouse capture, so such a press never reaches it.
+fn press_away_closes_panel(facts: &fullscreen::Facts) -> bool {
+    facts.open && facts.press_away.is_some()
+}
+
 /// How old (ms) a crossing the mouse hook saw may be to still beat what `GetCursorPos` says: the hook sees a move before
 /// the cursor position reflects it, and the UI that it wakes may read the place the cursor left. Older than this, the UI's
 /// own read is the fresher one.
@@ -234,6 +240,12 @@ impl App {
     /// restore timer.
     pub(super) fn judge_fullscreen_with(&mut self, reading: &fullscreen::Reading) -> bool {
         let facts = self.summon_facts();
+        // The mouse hook, which runs while the panel is open, saw a press away from our windows: a topmost overlay of
+        // another program that never takes the foreground leaves nothing else to close the panel. A press on a window that
+        // does take it has closed the panel already (`Mode::on_lost`): `close` does nothing for a panel that is not open.
+        if press_away_closes_panel(&facts) {
+            self.launcher.close();
+        }
         let judged: Vec<Judged> = self
             .monitors
             .iter()

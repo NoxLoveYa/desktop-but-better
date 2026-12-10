@@ -93,6 +93,25 @@ pub fn is_release(msg: u32) -> bool {
     matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP)
 }
 
+/// One forwarded button message of a bar's window (a top bar's or the dock's, its trigger band too): a press first closes
+/// the popup that holds no mouse capture (`dismiss`: the launcher's panel; it answers whether it did) and tells that to
+/// `set` (the click made is the one that closed the panel, see `top_bar::set_press_through`), then `route` hands the
+/// message to the bar, and the release of a button clears it.
+pub fn around_press(
+    msg: u32,
+    dismiss: impl FnOnce() -> bool,
+    mut set: impl FnMut(bool),
+    route: impl FnOnce(),
+) {
+    if is_press(msg) {
+        set(dismiss());
+    }
+    route();
+    if is_release(msg) {
+        set(false);
+    }
+}
+
 fn post_input(wparam: usize, lparam: isize) {
     let msg = INPUT_MSG.load(Ordering::Acquire);
     if msg != 0 {
