@@ -1,0 +1,15 @@
+[package]
+name = "bt-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Spike S2: Bluetooth radio, paired-device watcher cost, battery sources and the KS reconnect. Docs: docs/status-items-extra.md 5.1 to 5.4 and 8."
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+# `#[implement]` is not used, but TypedEventHandler needs windows_core.
+windows-core = { workspace = true }
+windows-future = { workspace = true }
+# IIterable<HSTRING> for the watcher's property list.
+windows-collections = { workspace = true }

@@ -15,6 +15,8 @@ members = [
     "spikes/tray-host",
     "spikes/start-pos",
     "spikes/tab-probe",
+    "spikes/layout-probe",
+    "spikes/bt-probe",
     "crates/dbb-taskbar",
     "crates/dbb",
     "crates/dbb-shell",
@@ -58,6 +60,8 @@ windows-core = "0.62"
 windows-numerics = "0.3"
 # `IAsyncOperation` and its completion handler (the async WinRT calls of dbb-win's media module); already in Cargo.lock.
 windows-future = "0.3"
+# bt-probe (spikes): the `IIterable<HSTRING>` of the device watcher's property list; already in Cargo.lock.
+windows-collections = "0.3"
 # Union of every member's needs; a new `windows` feature is added HERE, never in a member.
 # Pinned: `apps/tab_title/uia/prop_handler.rs` hand-writes the vtable of `IUIAutomationPropertyChangedEventHandler`, whose
 # layout is that of 0.62.2's generated one (a VARIANT parameter by value); re-check it before moving to another version.
