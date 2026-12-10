@@ -26,14 +26,23 @@
 //!   next Enter is ignored, so it cannot act on whatever took the place.
 //! - One timer ([`Timer`]): the files debounce, the files answer's safety net and the arming timeout, whichever is
 //!   first.
+//! - Open windows and the command modes (`docs/launcher-extras.md`): [`modes`] reads the query's prefix and builds the
+//!   rows of `>`, `kill `, `?` and `=`; [`windows`] holds the setters of the data they need and the type-ahead's
+//!   Enter; [`cmd`] and [`cmd_menu`] act on the new rows. A command never runs on a replayed Enter
+//!   ([`Session::replayed_enter`]), on a held Enter, or before the confirm delay; entering a mode asks the shell for
+//!   its data once (`Intent::Need`).
 
 mod act;
+mod cmd;
+mod cmd_menu;
 mod decomp;
 mod files;
 mod input;
 mod menu;
+mod modes;
 mod refusal;
 mod rows;
+mod windows;
 
 #[cfg(test)]
 mod tests;
@@ -41,16 +50,18 @@ mod tests;
 use std::sync::Arc;
 
 use crate::calc::Answer;
-use crate::catalog::{Catalog, Doc, Facts, Folded, Tile};
+use crate::catalog::{Catalog, Doc, Facts, Folded, ProcItem, Tile, WinItem};
 use crate::field::Field;
 use crate::intent::{Intent, Power};
 use crate::layout::{self, RectI};
 use crate::nav::{Nav, ARM_MS};
+use crate::run::RunWords;
 use crate::usage::Usage;
-use crate::view::{Focus, Row, View};
+use crate::view::{Focus, Note, Row, View};
 
 use decomp::Decomp;
 use files::Files;
+use modes::ModeKind;
 use refusal::Refused;
 
 pub use refusal::Refusal;
@@ -128,6 +139,22 @@ pub struct Session {
     folded: Folded,
     answer: Option<Answer>,
     ranked: Vec<(usize, i32)>,
+    /// The open windows, most recently active first (`set_windows`).
+    windows: Vec<WinItem>,
+    /// `windows::rank_windows` of the query (search mode, window search on).
+    ranked_windows: Vec<(usize, i32)>,
+    /// The running programs of the kill mode; `None` until the shell's listing arrives.
+    procs: Option<Vec<ProcItem>>,
+    /// The program rows the kill mode shows now (`procs::rank` of the argument).
+    kill_rows: Vec<ProcItem>,
+    /// The program names of the run mode's completions; `None` until the shell's read arrives.
+    run_words: Option<Arc<RunWords>>,
+    /// The mode of the query as of the last ranking: entering one asks the shell for its data.
+    mode_kind: ModeKind,
+    /// Intents of a call that has no outcome in hand (a mode entry); the frame appends them to the outcome.
+    pending: Vec<Intent>,
+    /// A note an action set (needs administrator, press Enter to run it, a failure); the next key or text clears it.
+    transient: Option<Note>,
     /// The rows as built; `view.rows` is this plus the arming text.
     rows: Vec<Row>,
     files: Files,
@@ -169,6 +196,14 @@ impl Session {
             folded: Folded::default(),
             answer: None,
             ranked: Vec::new(),
+            windows: Vec::new(),
+            ranked_windows: Vec::new(),
+            procs: None,
+            kill_rows: Vec::new(),
+            run_words: None,
+            mode_kind: ModeKind::default(),
+            pending: Vec::new(),
+            transient: None,
             rows: Vec::new(),
             files: Files::default(),
             nav: Nav::new(refusal::power_of),
@@ -275,7 +310,8 @@ impl Session {
         })
     }
 
-    /// The usage history (loaded, or a pick recorded). Takes effect at the next query.
+    /// The usage history (loaded, or a pick recorded). Takes effect at the next query; the run history of the `>` mode
+    /// is read when its rows are built.
     pub fn set_usage(&mut self, u: &Usage) {
         self.usage = u.clone();
     }
@@ -320,6 +356,7 @@ impl Session {
         let before = self.view.clone();
         let mut o = Outcome::default();
         f(self, &mut o);
+        o.intents.append(&mut self.pending);
         self.sync_view();
         let moved = self.view.focus != before.focus || self.view.query != before.query;
         self.follow(moved);

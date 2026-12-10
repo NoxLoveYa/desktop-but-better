@@ -4,6 +4,7 @@ use crate::intent::{Intent, Target};
 use crate::view::{Menu, MenuItem};
 
 mod list;
+mod note;
 
 const WORK: RectI = RectI::new(0, 0, 1920, 1040);
 
