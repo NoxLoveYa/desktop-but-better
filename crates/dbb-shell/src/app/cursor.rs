@@ -108,10 +108,10 @@ impl App {
         } else {
             (window, lp)
         };
-        // A click whose press the launcher's panel passed on (it closed with that press) must not open the panel again
-        // when it lands on Start: told to `open_start` for the length of that click.
-        if let Some(through) = crate::glass_window::through_change(msg, lp) {
-            crate::top_bar::set_press_through(through);
+        // A press on a bar closes a panel that holds no mouse capture (the launcher's), which never heard it. That click
+        // must not open the panel again when it lands on Start: told to `open_start` for the length of the click.
+        if crate::glass_window::is_press(msg) {
+            crate::top_bar::set_press_through(crate::popup::dismiss_unheld());
         }
         self.route_input(window, msg, lp);
         if crate::glass_window::is_release(msg) {

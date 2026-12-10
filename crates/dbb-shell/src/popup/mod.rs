@@ -13,6 +13,10 @@
 //! * **Dismissal.** An outside click (the capture delivers it, also over our own bars; the click is swallowed), loss of
 //!   activation or focus, loss of the capture while another program is in front, `WM_CLOSE` (Alt+F4), a display, DPI or
 //!   work-area change, and [`dismiss`], which a bar calls when it is clicked. Escape and picks belong to the content.
+//!   A content that does not hold the mouse (`Content::holds_mouse`, the launcher's panel) has no capture at rest: the
+//!   pointer reaches the bars as usual, a click on another program ends it by the loss of the foreground, and a press on a
+//!   bar ends it through [`dismiss_unheld`], which the app calls before the bar handles that press. A press inside it holds
+//!   the capture until the button goes up.
 //! * **Input.** Raw messages become [`Event`]s in screen pixels and go to the content, one at a time. A window
 //!   procedure never touches the host: it pushes onto a queue and the queue is drained outside any borrow, so a message
 //!   sent during `SetWindowPos`/`ShowWindow` cannot re-enter a handler (the rule of `msgs`).
@@ -84,9 +88,10 @@ use windows::{
 };
 
 pub use control::{
-    backdrop_deadline, close_pinned, content_changed, dismiss, dismiss_all, dismiss_widget,
-    drop_gpu, on_backdrop_deadline, on_backdrop_wake, open, open_pinned, pinned_ids, redraw,
-    retry_refraction, send_key, set_backdrop_facts, set_look, sync_pinned, time_changed,
+    backdrop_deadline, close_pinned, content_changed, dismiss, dismiss_all, dismiss_unheld,
+    dismiss_widget, drop_gpu, on_backdrop_deadline, on_backdrop_wake, open, open_pinned,
+    pinned_ids, redraw, retry_refraction, send_key, set_backdrop_facts, set_look, sync_pinned,
+    time_changed,
 };
 pub use dispatch::{any_open, is_open, return_handover};
 use pin::{Hosts, Mode, Windowed};
@@ -229,11 +234,13 @@ pub trait Content {
         let _ = dpi;
         false
     }
-    /// A press of a button outside the glass, which closes the popup, goes on to the bars (the top bar and the dock) when
-    /// the pointer is over one: they hear the press as if the popup had never held the mouse, so one click both closes the
-    /// popup and does what it was aimed at. Asked when the press comes. `false` by default: the press only closes.
-    fn outside_press_reaches_bars(&self) -> bool {
-        false
+    /// The popup holds the mouse capture all its life (an outside click, delivered by the capture, closes it). `false`: the
+    /// popup never holds it at rest, so the windows under the pointer (the top bar, the dock) hear the pointer as usual:
+    /// hover, magnification, tooltips, the wheel. A press that lands on one of them closes the popup first and is that
+    /// bar's click too ([`dismiss_unheld`]); a click on another program ends it by the loss of the foreground; a press
+    /// inside the popup holds the capture until the button goes up (a drag goes on outside). `true` by default.
+    fn holds_mouse(&self) -> bool {
+        true
     }
     /// The popup is on screen: the timer it wants from the start (the calendar's midnight). No timer by default.
     fn opened(&mut self) -> TimerRequest {
@@ -393,7 +400,8 @@ struct Host {
     /// The foreground window when the popup opened, or when a pinned popup was clicked (0: none).
     previous: isize,
     timer: Timer,
-    /// The popup has the mouse capture: all its life when active, the length of a press when pinned.
+    /// The popup has the mouse capture: all its life when active (`Content::holds_mouse`), the length of a press when
+    /// pinned or when the content does not hold the mouse.
     captured: bool,
     mode: Mode,
     /// A pinned popup is off the screen while a fullscreen app runs on its monitor.

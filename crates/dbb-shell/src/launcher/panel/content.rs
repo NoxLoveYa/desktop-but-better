@@ -310,9 +310,11 @@ impl Content for Panel {
         self.take_expected_dpi(dpi)
     }
 
-    /// A click outside the panel on the top bar or the dock closes the panel and is that bar's click too.
-    fn outside_press_reaches_bars(&self) -> bool {
-        true
+    /// The panel has no mouse capture at rest: the top bar and the dock hear the cursor while it is open (hover,
+    /// magnification, tooltips, previews, the wheel), and a click on one closes the panel and is that bar's click too
+    /// (`popup::dismiss_unheld`).
+    fn holds_mouse(&self) -> bool {
+        false
     }
 
     fn opened(&mut self) -> TimerRequest {

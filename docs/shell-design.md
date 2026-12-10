@@ -197,7 +197,11 @@ that time, and a UI that makes the device on its own thread would block for it.
   clicked us) and the keyboard works until the user goes elsewhere (`Lost::Disengage`, no close); a press holds the
   mouse capture until the button goes up (a slider drag goes on outside); the pointer leaving is learned from
   `TrackMouseEvent(TME_LEAVE)` (armed on the first move, no polling). Esc (the content's close) closes it; unpinning
-  makes it the active popup again. `popover::open` for a widget that is pinned closes that popover instead.
+  makes it the active popup again. `popover::open` for a widget that is pinned closes that popover instead. An active
+  popup whose content answers `Content::holds_mouse() == false` (the launcher's panel, `start-launcher.md` 8.1) takes no
+  capture at open, so the bars hear the cursor while it is open; a press inside it holds the capture until the button goes
+  up, a click on another program closes it through the loss of the foreground, and a press on a bar closes it
+  (`popup::dismiss_unheld`, called by the app before the bar handles that press).
   `popup::sync_pinned(present, fullscreen)` (called on every fullscreen or monitor change) closes the ones on a monitor
   that is gone and hides the ones on a monitor with a fullscreen app; `popover::relayout_pinned` makes them again at
   the new scale after a monitor change (from the latest request: the anchor is where the bar item was). Idle cost: none
@@ -469,7 +473,7 @@ reads the panel (`launcher::summon`), the cursor and the last click once per jud
   the panel's monitor, then the summon's). When the panel follows the cursor, the hold moves with it (the new monitor's dock
   slides in, the old one goes back to its own rule); when it closes the dock does too. No new timer, hook or thread.
 - **When the panel closes** with a click on one of our windows (the dismissing click landed on a bar: `Ports::press_on_ours`;
-  that click is also passed on to the bar, which acts on it at once: `start-launcher.md` 8.1) or with a pick that hands the
+  that press closes the panel and the bar then acts on it: `start-launcher.md` 8.1) or with a pick that hands the
   foreground to an app (`gives_foreground`: also when the close arrives as a dismissal, the app having taken the focus during
   the close run), the bars **stay** (`Summon::Bars`). Windows then hands
   the foreground back to the game, and that is not the end of the summon (the trap: hiding there would leave the bars gone

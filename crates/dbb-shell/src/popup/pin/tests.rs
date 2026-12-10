@@ -250,3 +250,56 @@ fn the_hover_preview_closes_instead_of_hiding_so_the_dock_lets_go_of_it() {
         Fate::Keep { hidden: false }
     );
 }
+
+#[test]
+fn a_popup_that_does_not_hold_the_mouse_takes_no_capture_at_rest() {
+    // The launcher's panel: active, no capture at open, so the bars hear the cursor while it is open.
+    assert!(!Mode::Active.captures_at_open(false));
+    // A menu or a popover holds it all its life, as it always did; a pinned popup never does.
+    assert!(Mode::Active.captures_at_open(true));
+    assert!(!Mode::Pinned { engaged: false }.captures_at_open(true));
+    assert!(!Mode::Pinned { engaged: true }.captures_at_open(true));
+}
+
+#[test]
+fn a_press_inside_a_popup_without_the_mouse_holds_it_until_the_button_goes_up() {
+    assert!(Mode::Active.press_captures(false), "a drag goes on outside");
+    assert!(
+        !Mode::Active.press_captures(true),
+        "it holds the capture already"
+    );
+    assert!(Mode::Pinned { engaged: false }.press_captures(true));
+    assert!(Mode::Pinned { engaged: true }.press_captures(true));
+}
+
+#[test]
+fn the_wheel_over_a_bar_is_not_heard_by_a_popup_without_the_mouse() {
+    // Without the mouse, the panel hears the wheel over its own glass and nothing over a bar.
+    assert!(Mode::Active.hears_wheel(false, true));
+    assert!(!Mode::Active.hears_wheel(false, false));
+    // Every other popup hears it as ever.
+    assert!(Mode::Active.hears_wheel(true, false));
+    assert!(Mode::Pinned { engaged: false }.hears_wheel(true, false));
+}
+
+#[test]
+fn a_press_on_a_bar_closes_only_an_active_popup_that_does_not_hold_the_mouse() {
+    assert!(press_on_bar_closes(Some(false)), "the launcher's panel");
+    assert!(
+        !press_on_bar_closes(Some(true)),
+        "a menu's capture delivers its own outside press"
+    );
+    assert!(
+        !press_on_bar_closes(None),
+        "nothing open: the click is the bar's own"
+    );
+}
+
+#[test]
+fn the_panel_keeps_the_keyboard_while_the_cursor_is_over_the_bars() {
+    // The bars never activate (`MA_NOACTIVATE`) and the panel loses nothing by being hovered past: only a loss of the
+    // activation closes it, and only when the foreground is not one of its own windows.
+    assert_eq!(Mode::Active.on_lost(true), Lost::Stay);
+    // A click on another program takes the foreground away: the panel closes (what ends it without a capture).
+    assert_eq!(Mode::Active.on_lost(false), Lost::Close);
+}

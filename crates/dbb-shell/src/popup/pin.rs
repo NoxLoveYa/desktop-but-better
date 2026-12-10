@@ -63,6 +63,32 @@ impl Mode {
     pub fn press_engages(self) -> bool {
         self == Mode::Pinned { engaged: false }
     }
+
+    /// The popup takes the mouse capture when it opens: an active popup whose content holds the mouse
+    /// (`Content::holds_mouse`). A pinned one never does.
+    pub fn captures_at_open(self, holds_mouse: bool) -> bool {
+        !self.is_pinned() && holds_mouse
+    }
+
+    /// A press on the popup holds the capture until the button goes up (a drag goes on outside the popup): every pinned
+    /// popup, and an active one that does not hold the mouse at rest. One that holds it has the capture already.
+    pub fn press_captures(self, holds_mouse: bool) -> bool {
+        self.is_pinned() || !holds_mouse
+    }
+
+    /// The wheel at a point over the popup's glass (`over_glass`) or not. The system sends the wheel to the foreground
+    /// window when "scroll inactive windows" is off, so an active popup that does not hold the mouse can hear it over a
+    /// bar: it leaves it alone there. Any other popup hears it as it always did.
+    pub fn hears_wheel(self, holds_mouse: bool, over_glass: bool) -> bool {
+        over_glass || holds_mouse || self.is_pinned()
+    }
+}
+
+/// The press on a bar (the top bar, the dock) closes the active popup when that popup does not hold the mouse
+/// (`active_holds_mouse`: the answer of `Content::holds_mouse`, `None` without an active popup). One that holds it never
+/// sees the press (its capture takes it, and an outside press closes it by itself).
+pub fn press_on_bar_closes(active_holds_mouse: Option<bool>) -> bool {
+    active_holds_mouse == Some(false)
 }
 
 /// What `sync_pinned` does with one pinned popup.

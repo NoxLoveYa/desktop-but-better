@@ -95,7 +95,7 @@ impl Host {
             host.apply_timer(timer);
             host.follow_content();
         }
-        if active {
+        if mode.captures_at_open(host.content.holds_mouse()) {
             host.capture();
         }
         Ok(host)
@@ -166,6 +166,11 @@ impl Host {
         // SAFETY: our window.
         unsafe { SetCapture(hwnd(self.windows[0].input_hwnd())) };
         self.captured = true;
+    }
+
+    /// The popup holds the mouse capture all its life (`Content::holds_mouse`).
+    pub(super) fn holds_mouse(&self) -> bool {
+        self.content.holds_mouse()
     }
 
     /// This popup's first window has the mouse capture now (not just "it was taken once").

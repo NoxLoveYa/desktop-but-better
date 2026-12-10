@@ -70,8 +70,7 @@ pub use gpu::{
 };
 pub use look::{Look, Paint};
 pub use native::{
-    default_proc, is_release, press_to_bar, set_input_message, take_move, through_change,
-    unpack_input, with_keys, Spec,
+    default_proc, is_press, is_release, set_input_message, take_move, unpack_input, with_keys, Spec,
 };
 pub use popup::PopupSpec;
 pub use refraction::rearm_removal_log;
