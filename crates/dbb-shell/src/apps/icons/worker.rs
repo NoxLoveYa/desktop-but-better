@@ -16,12 +16,18 @@ use windows::Win32::{
     UI::WindowsAndMessaging::PostMessageW,
 };
 
-use super::{render::render, type_icon::render_type, IconImage, IconKey, Notify};
+use super::{
+    render::{render, render_resource, render_thumb},
+    type_icon::{render_folder, render_type},
+    IconImage, IconKey, Kind, Notify,
+};
 
 pub(super) struct Job {
     pub(super) key: IconKey,
     /// Parsing names to try in order.
     pub(super) names: Vec<String>,
+    /// A thumbnail job of a cloud placeholder: never download the file for it (`SIIGBF_INCACHEONLY`).
+    pub(super) placeholder: bool,
     /// A failed render was already put off once ([`RETRY_AFTER`]): a second failure is final.
     pub(super) retried: bool,
 }
@@ -70,6 +76,7 @@ impl Worker {
                 tx.send(Job {
                     key: job.key.clone(),
                     names: job.names.clone(),
+                    placeholder: job.placeholder,
                     retried: false,
                 })
             }) {
@@ -105,12 +112,7 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
                 }
             }
         };
-        let px = job.key.px;
-        let image = std::panic::catch_unwind(AssertUnwindSafe(|| match job.key.type_ext() {
-            Some(ext) => render_type(ext, px),
-            None => render(&job.names, px),
-        }))
-        .unwrap_or(None);
+        let image = std::panic::catch_unwind(AssertUnwindSafe(|| render_job(&job))).unwrap_or(None);
         let done = match settle(job, image) {
             Settled::Retry(job) => {
                 // The other icons go on meanwhile; this one is asked again when its time is due.
@@ -142,6 +144,19 @@ fn run(rx: mpsc::Receiver<Job>, outbox: Outbox, notify: Notify) {
     if com {
         // SAFETY: pairs with the successful `CoInitializeEx` above.
         unsafe { CoUninitialize() };
+    }
+}
+
+/// Renders what the job's key kind asks for.
+fn render_job(job: &Job) -> Option<IconImage> {
+    let px = job.key.px;
+    let name = job.names.first().map(String::as_str).unwrap_or_default();
+    match job.key.kind {
+        Kind::Icon => render(&job.names, px),
+        Kind::Type => render_type(job.key.type_ext()?, px),
+        Kind::Folder => render_folder(px),
+        Kind::Thumb { .. } => render_thumb(name, px, job.placeholder),
+        Kind::Resource { index } => render_resource(name, index, px),
     }
 }
 

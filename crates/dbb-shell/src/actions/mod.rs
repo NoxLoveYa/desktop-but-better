@@ -9,6 +9,7 @@
 //! `AppRef` and `WindowRef` are the minimal view of the W5 model this package needs. They are defined here because
 //! `apps/mod.rs` did not exist when this was written; W14 builds them from `apps::Model` (a few field copies).
 
+pub(crate) mod desktop;
 mod exec;
 pub(crate) mod force_quit;
 mod jumplist;
@@ -18,6 +19,8 @@ mod pins;
 mod taskband;
 
 use dbb_config::Pin;
+
+pub(crate) use jumplist::new_window_index;
 
 pub use exec::{has_association, open_target, perform};
 pub use pins::{find_pin, pin_from_app, process_env, reorder_app};

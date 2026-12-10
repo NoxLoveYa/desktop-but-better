@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    AccentColor, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorStyle, ItemBackground,
-    LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme, WebEngine,
+    AccentColor, CornerAction, DockMonitor, DockSpace, GlassMode, HotCorners, HoverEffect,
+    IndicatorStyle, ItemBackground, KnownFolder, LabelStyle, LabelWeight, Monitors,
+    MultiWindowClick, Scheme, Stack, WebEngine,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -194,6 +195,34 @@ fn the_code_defaults_are_not_the_release_defaults() {
     assert!(!code.top_bar.tray && release.top_bar.tray);
     assert!(!code.dock.start_button && release.dock.start_button);
     assert_eq!(code.dock.pinned, release.dock.pinned);
+}
+
+#[test]
+fn the_dock_extras_defaults_are_the_same_in_the_code_and_the_release_file() {
+    // Owner decision D1 (2026-12-10): an upgraded install gets the Downloads stack and the bin, so the code defaults are
+    // the release defaults. Every hot corner is off.
+    let (code, release) = (Settings::default(), release_defaults());
+    assert_eq!(code.dock.stacks, release.dock.stacks);
+    assert_eq!(
+        release.dock.stacks,
+        [Stack::of_known(KnownFolder::Downloads)]
+    );
+    assert!(release.dock.recycle_bin && release.dock.jump_lists);
+    assert_eq!(
+        (release.dock.jump_list_items, release.dock.stack_items),
+        (8, 20)
+    );
+    assert_eq!(release.hot_corners, HotCorners::default());
+    assert_eq!(release.hot_corners.delay_ms, 300);
+    assert!([
+        release.hot_corners.top_left,
+        release.hot_corners.top_right,
+        release.hot_corners.bottom_left,
+        release.hot_corners.bottom_right
+    ]
+    .iter()
+    .all(|c| *c == CornerAction::None));
+    assert_eq!(code.hot_corners, release.hot_corners);
 }
 
 #[test]

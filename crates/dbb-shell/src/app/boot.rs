@@ -145,6 +145,8 @@ impl App {
         self.sync_refraction();
         // Pinned popovers stay above windows like the bars, and go off the screen with a fullscreen app on their monitor.
         self.sync_pinned();
+        // The corner windows hide on a monitor with a fullscreen app and come back with the bars.
+        self.sync_corner_fullscreen();
         // The stats read while a bar that shows them is not behind a fullscreen app (`stats::visible_bar`).
         self.sync_stats_gate();
     }

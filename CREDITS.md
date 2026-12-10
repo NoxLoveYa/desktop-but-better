@@ -142,6 +142,24 @@ Behaviour only, described in our own words in `docs/launcher-extras.md`; no code
   unquoted program path, URLs and `shell:` folders, Ctrl+Shift+Enter to run as administrator, a list of past commands.
 - **Task Manager**: the "Memory" figure (private working set) shown per program, and ending a program as a group.
 
+### Dock extras: jump lists, folder stacks, Recycle Bin, hot corners
+
+Behaviour and documentation only, described in our own words in `docs/dock-extras.md`; no code was read or copied.
+
+- **Windows taskbar jump lists** (Microsoft's documentation, "Taskbar Extensions" and the `ICustomDestinationList`,
+  `IApplicationDocumentLists` and `IApplicationDestinations` references): the section order (pinned, categories or a
+  known category, tasks), pinned items not repeated, removal from the list, the "recently opened items" switch.
+- **Jump list file layouts**: the public "Jump lists format" description by Joachim Metz (libyal `dtformats`,
+  documentation under the GNU FDL;
+  [Jump lists format](https://github.com/libyal/dtformats/blob/main/documentation/Jump%20lists%20format.asciidoc)) for
+  the `DestList` stream, the custom destinations container and the AppID hash polynomial (which that document credits to
+  a hexacorn.com article). Documentation only; no code read or copied.
+- **macOS Dock stacks** (Apple's user guide, behaviour only): a folder on the dock that opens as a grid, newest first by
+  date added, with a link to the folder and drag out; the choice between a folder icon and the newest items as the dock
+  icon.
+- **macOS hot corners** (behaviour only): an action per screen corner. The dwell is ours.
+- Nexus Dock and Seelen UI were not needed for these designs; nothing is credited to them here.
+
 ### Documentation
 
 Microsoft Learn (Win32, WinRT and DirectX references) and the Win2D documentation, linked throughout `docs/`. For the

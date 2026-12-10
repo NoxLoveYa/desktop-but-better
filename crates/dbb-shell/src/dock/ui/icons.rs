@@ -145,7 +145,7 @@ impl View {
             let (Slot::Item(item), false) = (slot, self.has_image[i]) else {
                 continue;
             };
-            if item.start {
+            if item.is_start() {
                 // Our own glyph, not an icon of the cache; it is rasterised at the size that fills its tile.
                 let side = render::start_glyph_px(px);
                 let raster = glyph::rasterize(Glyph::Windows, side);
@@ -159,8 +159,14 @@ impl View {
                 }
                 continue;
             }
-            let Some(target) = &item.target else { continue };
-            let img = sh.icons.borrow_mut().get_for(Asker::Dock, target, px);
+            // A stack's folder and the bin's two states have their own keys (`Shared::special_image`).
+            let img = match sh.special_image(item, px) {
+                Some(img) => img,
+                None => {
+                    let Some(target) = &item.target else { continue };
+                    sh.icons.borrow_mut().get_for(Asker::Dock, target, px)
+                }
+            };
             crate::trace::step("dock icons cache get");
             if let Some(img) = img {
                 match glass.set_image(i, &img.rgba, img.w, img.h, Alpha::Premultiplied) {

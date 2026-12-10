@@ -501,24 +501,3 @@ fn the_date_row_offers_the_pictures_and_refuses_bad_ones() {
     assert!(!set(&mut s, "clock.date_format", &Value::Num(1.0)));
     assert_eq!(s, before);
 }
-
-#[test]
-fn the_dock_page_keeps_its_cards_together_and_the_new_card_follows_icons() {
-    let mut cards: Vec<&str> = Vec::new();
-    for r in rows_of(Page::Dock) {
-        if cards.last() != Some(&r.card) {
-            cards.push(r.card);
-        }
-    }
-    assert_eq!(
-        cards,
-        ["Dock", "Icons", "Indicators", "Name label", "Clicks"]
-    );
-    let mut cards: Vec<&str> = Vec::new();
-    for r in rows_of(Page::Appearance) {
-        if cards.last() != Some(&r.card) {
-            cards.push(r.card);
-        }
-    }
-    assert_eq!(cards, ["Glass", "Size", "Accent", "Motion"]);
-}

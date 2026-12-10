@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use dbb_config::{Dock, HoverEffect};
 use dbb_glass::RectF;
+use dbb_win::ole::SharedZones;
 
 use super::shared::{label_changed, slide_end, Shared, SlideCheck};
 use super::{anim_id, Clock, View, BOUNCE, PRESS, SCALE, SHIFT};
@@ -11,7 +12,7 @@ use crate::anim::{Anim, Animator, FrameLimit, Magnify};
 use crate::appbar::Placed;
 use crate::bar::window::BarWindow;
 use crate::bar::{scale, Piece, Rect};
-use crate::dock::items::{self, Slot};
+use crate::dock::items::{self, Item, Slot};
 use crate::dock::layout::{self, Frame, Pose};
 use crate::dock::render::{self, Drawing};
 use crate::dock::reorder::{self};
@@ -93,6 +94,9 @@ impl View {
             fullscreen: false,
             start_here: false,
             start_why: crate::dock::autohide::START_REASON,
+            input_drop: None,
+            zones: SharedZones::default(),
+            drag_over: [false; 2],
         }
     }
 
@@ -265,7 +269,7 @@ impl View {
                 self.slots
                     .first()
                     .and_then(Slot::item)
-                    .is_some_and(|it| it.start),
+                    .is_some_and(Item::is_start),
             );
             self.set_hover(bar.glass(), Some(i + start_tile));
         }
@@ -274,6 +278,7 @@ impl View {
         crate::trace::step("dock render");
         self.update_input(bar);
         crate::trace::step("dock input");
+        self.sync_drop(sh, bar);
     }
 
     // --- frame ---------------------------------------------------------------------------------------------------

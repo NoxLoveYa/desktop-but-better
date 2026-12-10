@@ -17,6 +17,7 @@ use dbb_config::{DockMonitor, HoverEffect, Pin};
 mod cover;
 mod cursor;
 mod echo;
+mod extras;
 mod reveal;
 mod start;
 mod strip;
@@ -118,8 +119,11 @@ fn shared(pins: &[&str]) -> Shared {
     };
     let mut sh = Shared {
         icons: Rc::new(RefCell::new(IconCache::new(Notify { hwnd: 0, msg: 0 }))),
+        // The stacks and the bin are on by default: these tests count the apps' slots, `extras` the group after them.
         settings: Dock {
             pinned: pins.iter().map(pin).collect(),
+            stacks: Vec::new(),
+            recycle_bin: false,
             ..Dock::default()
         },
         accent: crate::dock::render::DEFAULT_ACCENT,
@@ -130,6 +134,7 @@ fn shared(pins: &[&str]) -> Shared {
         front: dodge::Fronts::default(),
         monitors: Vec::new(),
         preview: Default::default(),
+        extras: Default::default(),
     };
     sh.rebuild();
     sh
@@ -187,8 +192,10 @@ fn the_start_button_is_the_first_slot_and_the_pinned_part_begins_after_it() {
     );
     assert_eq!(v_on.kinds, icons(3));
     assert!(
-        v_on.slots[0].item().unwrap().start
-            && v_on.slots[1..].iter().all(|s| !s.item().unwrap().start)
+        v_on.slots[0].item().unwrap().is_start()
+            && v_on.slots[1..]
+                .iter()
+                .all(|s| !s.item().unwrap().is_start())
     );
     // The pins are the ones of the settings: the Start button is not among them.
     assert_eq!((v_off.pinned_count(), v_on.pinned_count()), (2, 2));

@@ -393,3 +393,51 @@ fn a_settings_file_edit_becomes_an_apply() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The trailing group of the dock (stacks, Recycle Bin, items per stack) is laid out again when one of its keys changes.
+#[test]
+fn the_dock_extras_keys_lay_the_dock_out_again() {
+    for k in ["dock.stacks", "dock.recycle_bin", "dock.stack_items"] {
+        assert_eq!(
+            plan(&keys(&[k])),
+            Apply {
+                layout: true,
+                ..Apply::default()
+            },
+            "{k}"
+        );
+    }
+}
+
+/// The jump list options and the hot corners are live state: no layout, no look, only their hook.
+#[test]
+fn jump_and_corner_keys_run_their_hooks_only() {
+    for k in ["dock.jump_lists", "dock.jump_list_items"] {
+        assert_eq!(
+            hooks(&keys(&[k])),
+            Hooks {
+                jump_options: true,
+                ..Hooks::default()
+            },
+            "{k}"
+        );
+        assert!(!plan(&keys(&[k])).any(), "{k}");
+    }
+    for k in [
+        "hot_corners.top_left",
+        "hot_corners.top_right",
+        "hot_corners.bottom_left",
+        "hot_corners.bottom_right",
+        "hot_corners.delay_ms",
+    ] {
+        assert_eq!(
+            hooks(&keys(&[k])),
+            Hooks {
+                hot_corners: true,
+                ..Hooks::default()
+            },
+            "{k}"
+        );
+        assert!(!plan(&keys(&[k])).any(), "{k}");
+    }
+}

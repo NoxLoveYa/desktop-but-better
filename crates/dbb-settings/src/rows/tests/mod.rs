@@ -1,11 +1,12 @@
 use super::*;
 use dbb_config::{
-    range, to_value, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
+    range, to_value, CornerAction, DockMonitor, DockSpace, GlassMode, HoverEffect, IndicatorColor,
     IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, MicShow, Monitors, MultiWindowClick,
     Scheme, StatsStyle, WebEngine,
 };
 
 mod audio;
+mod extras;
 mod fps;
 mod keys;
 mod launcher;
@@ -30,6 +31,10 @@ fn names_of(key: &str) -> &'static [&'static str] {
         "dock.indicator_style" => IndicatorStyle::NAMES,
         "dock.indicator_color" => IndicatorColor::NAMES,
         "dock.multi_window_click" => MultiWindowClick::NAMES,
+        "hot_corners.top_left"
+        | "hot_corners.top_right"
+        | "hot_corners.bottom_left"
+        | "hot_corners.bottom_right" => CornerAction::NAMES,
         "top_bar.keyboard_label" => KeyboardLabel::NAMES,
         "top_bar.stats_style" => StatsStyle::NAMES,
         "top_bar.microphone_show" => MicShow::NAMES,

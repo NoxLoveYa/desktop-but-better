@@ -1,16 +1,18 @@
 //! What a picked row does: the menu's context, the settings edits and the outcomes.
 
-use dbb_config::{DockSpace, GlassMode, HoverEffect, Pin, Scheme, Settings};
+use dbb_config::{DockSpace, GlassMode, HoverEffect, Pin, Scheme, Settings, Stack, StackSort};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use crate::actions::{self, Action, AppRef, Step};
 use crate::apps::launch::{allow_foreground, launch, Target};
+use crate::dock::jump::{self, OpenSpec};
 use crate::msgs;
 use crate::popover;
 
+use super::jump::JumpCtx;
 use super::open::DBB_ANCHOR;
-use super::{AppCmd, Cmd, Page, PRESETS, SCHEMES};
+use super::{special, AppCmd, Cmd, Page, PRESETS, SCHEMES};
 
 // --- picks -------------------------------------------------------------------------------------------------------------
 
@@ -22,6 +24,8 @@ pub struct AppCtx {
     pub others: Vec<AppRef>,
     /// The top bar's front window: "Minimise" and "Close window" act on it alone. `None` in the dock menu.
     pub window: Option<isize>,
+    /// The jump list rows of the dock icon menu (empty in every other menu).
+    pub jump: JumpCtx,
 }
 
 /// What the open menu is about; kept from [`build`] until the pick.
@@ -31,10 +35,16 @@ pub enum Ctx {
     DockEmpty,
     App(AppCtx),
     Dock(AppCtx),
+    /// The menu of a stack, named by the entry it was opened for (not by its index: the list may change while the menu is
+    /// open, and a pick must never reach another stack).
+    Stack(Stack),
+    Bin,
+    /// The menu of one item of a stack's popover: its path.
+    StackItem(PathBuf),
 }
 
 /// A change of `settings.json` a row asks for.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     Appearance(f32),
     Scheme(Scheme),
@@ -42,6 +52,11 @@ pub enum Edit {
     GlassMode(GlassMode),
     DockSpace(DockSpace),
     StartButton(bool),
+    RecycleBin(bool),
+    /// The `sort` of the `dock.stacks` entry that has this target (nothing when it is gone).
+    StackSort(Stack, StackSort),
+    /// Takes the `dock.stacks` entry that has this target out of the list (nothing when it is gone).
+    RemoveStack(Stack),
 }
 
 /// What a picked row does.
@@ -62,8 +77,44 @@ pub enum Outcome {
     WindowsSettings,
     /// `taskmgr.exe` through the shell (its manifest asks for elevation; Windows shows the prompt).
     TaskManager,
+    /// A jump list row: open the item (with the app that owns the list when it is one of the type's handlers).
+    JumpOpen {
+        spec: OpenSpec,
+        owner_exe: Option<String>,
+    },
+    /// "Show in folder" of a jump list row.
+    JumpLocation {
+        parsing_name: String,
+    },
+    /// "Remove from this list": `dbb-jump` removes the item from the lists of `app_id`.
+    JumpRemove {
+        app_id: String,
+        parsing_name: String,
+    },
+    /// Open the folder of the stack in Explorer.
+    OpenStack(Stack),
+    /// Open the Recycle Bin in Explorer.
+    OpenBin,
+    /// Empty the Recycle Bin (Windows asks for the confirmation).
+    EmptyBin,
+    /// The folder picker, then a new stack.
+    AddFolder,
+    /// The item menu of a stack's popover: open the file with its default verb.
+    ItemOpen(PathBuf),
+    /// "Open with…": Windows' own dialog.
+    ItemOpenWith(PathBuf),
+    /// Show the item in an Explorer window with it selected.
+    ItemShow(PathBuf),
+    /// Put the item on the clipboard as Explorer's "Copy" does.
+    ItemCopy(PathBuf),
+    /// Move the item to the Recycle Bin. The bin lives in the dock, so [`perform`] leaves it to the app
+    /// (`App::on_menu_pick`).
+    ItemTrash(PathBuf),
     None,
 }
+
+/// What the shell opens for [`Outcome::OpenBin`].
+const BIN_FOLDER: &str = "shell:RecycleBinFolder";
 
 /// What the shell opens for [`Outcome::WindowsSettings`].
 const WINDOWS_SETTINGS_URI: &str = "ms-settings:";
@@ -90,6 +141,9 @@ pub fn resolve(id: u32, ctx: &Ctx, settings: &Settings) -> Outcome {
     let Some(cmd) = Cmd::from_id(id) else {
         return Outcome::None;
     };
+    if let Some(outcome) = special::resolve(cmd, ctx, settings) {
+        return outcome;
+    }
     let pins = &settings.dock.pinned;
     match (cmd, ctx) {
         (Cmd::OpenSettings(p), _) => Outcome::OpenSettings(p),
@@ -154,13 +208,31 @@ fn app_steps(cmd: AppCmd, a: &AppCtx, pins: &[Pin]) -> Vec<Step> {
 
 /// `edit` applied to `settings`.
 pub fn apply_edit(edit: &Edit, settings: &mut Settings) {
-    match *edit {
-        Edit::Appearance(v) => settings.glass.appearance = v,
-        Edit::Scheme(s) => settings.glass.scheme = s,
-        Edit::HoverEffect(h) => settings.dock.hover_effect = h,
-        Edit::GlassMode(m) => settings.glass.mode = m,
-        Edit::DockSpace(s) => settings.dock.space = s,
-        Edit::StartButton(on) => settings.dock.start_button = on,
+    match edit {
+        Edit::Appearance(v) => settings.glass.appearance = *v,
+        Edit::Scheme(s) => settings.glass.scheme = *s,
+        Edit::HoverEffect(h) => settings.dock.hover_effect = *h,
+        Edit::GlassMode(m) => settings.glass.mode = *m,
+        Edit::DockSpace(s) => settings.dock.space = *s,
+        Edit::StartButton(on) => settings.dock.start_button = *on,
+        Edit::RecycleBin(on) => settings.dock.recycle_bin = *on,
+        Edit::StackSort(target, sort) => {
+            if let Some(stack) = settings
+                .dock
+                .stacks
+                .iter_mut()
+                .find(|s| special::same_stack(s, target))
+            {
+                stack.sort = *sort;
+            }
+        }
+        Edit::RemoveStack(target) => {
+            // The first match only: two equal stacks are two icons, and the menu was opened on one of them.
+            let stacks = &mut settings.dock.stacks;
+            if let Some(at) = stacks.iter().position(|s| special::same_stack(s, target)) {
+                stacks.remove(at);
+            }
+        }
     }
 }
 
@@ -193,19 +265,48 @@ pub fn perform(outcome: Outcome) {
             Some(path) => launch_windows(path),
             None => log::warn!("menu: cannot open {TASK_MANAGER_EXE}: no system folder"),
         },
-        Outcome::None => {}
+        Outcome::JumpOpen { spec, owner_exe } => {
+            allow_foreground();
+            jump::open::spawn(spec, owner_exe);
+        }
+        Outcome::JumpLocation { parsing_name } => {
+            allow_foreground();
+            jump::open::spawn_reveal(parsing_name);
+        }
+        Outcome::JumpRemove {
+            app_id,
+            parsing_name,
+        } => crate::dock::menus::remove_jump_item(app_id, parsing_name),
+        Outcome::OpenStack(stack) => special::open_stack(&stack),
+        Outcome::OpenBin => launch_windows(BIN_FOLDER),
+        Outcome::AddFolder => special::add_folder(),
+        Outcome::ItemOpen(path) => open_path(&path),
+        Outcome::ItemOpenWith(path) => special::open_with(path),
+        Outcome::ItemShow(path) => {
+            allow_foreground();
+            jump::open::spawn_reveal(path.to_string_lossy().into_owned());
+        }
+        Outcome::ItemCopy(path) => special::copy_item(&path),
+        // The bin is the dock's (its worker deletes and empties, then queries): `App::on_menu_pick` takes these two
+        // before it gets here.
+        Outcome::EmptyBin | Outcome::ItemTrash(_) | Outcome::None => {}
     }
+}
+
+/// Opens `path` with its default verb through the shell, on the launch thread of the dock (a folder opens in Explorer).
+pub fn open_path(path: &Path) {
+    launch_windows(path.to_string_lossy().into_owned());
 }
 
 /// Opens `what` through the shell on the launch thread of the dock (never the UI thread), as the dock does for an app:
 /// the foreground is allowed first (the pick is the user's input), so the window comes to the front. A failure is one
 /// `warn` line.
-fn launch_windows(what: impl Into<String>) {
+pub(super) fn launch_windows(what: impl Into<String>) {
     let what: String = what.into();
     allow_foreground();
-    launch(Target::from_path(what.clone()), move |result| {
+    launch(Target::from_path(what), move |result| {
         if let Err(e) = result {
-            log::warn!("menu: cannot open {what}: {e}");
+            log::warn!("menu: cannot open an item: {e}");
         }
     });
 }

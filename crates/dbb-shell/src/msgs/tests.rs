@@ -157,7 +157,7 @@ fn a_media_post_that_fails_clears_the_one_in_flight_flag() {
 #[test]
 fn every_message_id_of_the_app_window_is_its_own() {
     let mut seen: Vec<(u32, &str)> = Vec::new();
-    for &(name, id) in APP_MESSAGES {
+    for &(name, id) in APP_MESSAGES.iter().chain(dock_extras::APP_MESSAGES) {
         assert!(id > WM_APP, "{name} is not a WM_APP + n message");
         if let Some((_, other)) = seen.iter().find(|(v, _)| *v == id) {
             panic!("{name} and {other} are both WM_APP + {:#x}", id - WM_APP);
@@ -169,12 +169,38 @@ fn every_message_id_of_the_app_window_is_its_own() {
 #[test]
 fn every_timer_id_of_the_app_window_is_its_own() {
     let mut seen: Vec<(usize, &str)> = Vec::new();
-    for &(name, id) in APP_TIMERS {
+    for &(name, id) in APP_TIMERS.iter().chain(dock_extras::APP_TIMERS) {
         if let Some((_, other)) = seen.iter().find(|(v, _)| *v == id) {
             panic!("{name} and {other} are both timer {id:#x}");
         }
         seen.push((id, name));
     }
+}
+
+#[test]
+fn the_dock_extras_ids_are_the_reserved_block_and_the_timers_of_the_spec() {
+    // docs/dock-extras.md 2.4: `WM_APP + 0x84..=0x8F` is reserved; the timers are 18, 16 and 17 (15 is the display's
+    // revert timer).
+    let block = (WM_APP + 0x84)..=(WM_APP + 0x8F);
+    assert_eq!(dock_extras::APP_MESSAGES.len(), 7);
+    for &(name, id) in dock_extras::APP_MESSAGES {
+        assert!(block.contains(&id), "{name} is outside the reserved block");
+        assert!(
+            name.contains("::"),
+            "{name}: the msgs-block test skips paths"
+        );
+    }
+    assert_eq!(dock_extras::WM_APP_JUMP, WM_APP + 0x84);
+    assert_eq!(dock_extras::WM_APP_DRAG_OUT, WM_APP + 0x8A);
+    assert_eq!(
+        dock_extras::APP_TIMERS
+            .iter()
+            .map(|t| t.1)
+            .collect::<Vec<_>>(),
+        [18, 16, 17]
+    );
+    // No id of the other blocks falls inside it.
+    assert!(APP_MESSAGES.iter().all(|(_, id)| !block.contains(id)));
 }
 
 #[test]

@@ -3,6 +3,8 @@
 
 use dbb_win::glyph::Glyph;
 
+use crate::apps::icons::IconKey;
+
 /// A menu: rows from top to bottom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MenuModel {
@@ -29,6 +31,14 @@ pub enum Row {
         enabled: bool,
         /// Rows of the submenu this row opens; `id` is then not reported (only the submenu's rows are).
         submenu: Option<MenuModel>,
+        /// A small icon in the leading column, from the shared icon cache; `glyph` (or a page) stands in until it
+        /// arrives.
+        image: Option<IconKey>,
+        /// Rows a right press on this row opens as a cascade level (a jump list item's "Open", "Remove from this
+        /// list"). Their ids are reported like any other row's.
+        context: Option<MenuModel>,
+        /// Reported instead of `id` when Delete is pressed with this row selected.
+        delete_id: Option<u32>,
     },
     /// A thin line between groups.
     Separator,
@@ -48,6 +58,9 @@ impl Row {
             check: false,
             enabled: true,
             submenu: None,
+            image: None,
+            context: None,
+            delete_id: None,
         }
     }
 
@@ -103,6 +116,30 @@ impl Row {
         self
     }
 
+    /// The icon of `key` in the leading column (the row's glyph, or a page, stands in until the cache has it).
+    pub fn with_image(mut self, key: IconKey) -> Row {
+        if let Row::Item { image, .. } = &mut self {
+            *image = Some(key);
+        }
+        self
+    }
+
+    /// `rows` open as a cascade level on a right press of this row.
+    pub fn with_context(mut self, rows: Vec<Row>) -> Row {
+        if let Row::Item { context, .. } = &mut self {
+            *context = Some(MenuModel { rows });
+        }
+        self
+    }
+
+    /// Delete with this row selected picks `id` (not the row's own id).
+    pub fn with_delete_id(mut self, id: u32) -> Row {
+        if let Row::Item { delete_id, .. } = &mut self {
+            *delete_id = Some(id);
+        }
+        self
+    }
+
     /// A row the selection can rest on: an enabled item.
     pub fn selectable(&self) -> bool {
         matches!(self, Row::Item { enabled: true, .. })
@@ -119,6 +156,30 @@ impl Row {
             _ => None,
         }
     }
+
+    /// The context rows of an enabled item, if it has any.
+    pub fn context_rows(&self) -> Option<&MenuModel> {
+        match self {
+            Row::Item {
+                enabled: true,
+                context: Some(m),
+                ..
+            } if !m.rows.is_empty() => Some(m),
+            _ => None,
+        }
+    }
+
+    /// What Delete picks on an enabled item.
+    pub fn delete(&self) -> Option<u32> {
+        match self {
+            Row::Item {
+                enabled: true,
+                delete_id,
+                ..
+            } => *delete_id,
+            _ => None,
+        }
+    }
 }
 
 impl MenuModel {
@@ -126,17 +187,18 @@ impl MenuModel {
         Self { rows }
     }
 
-    /// The deepest level of the cascade: 1 for a flat menu.
+    /// The deepest level of the cascade (submenus and context levels): 1 for a flat menu.
     pub fn depth(&self) -> usize {
         1 + self
             .rows
             .iter()
-            .filter_map(|r| match r {
+            .flat_map(|r| match r {
                 Row::Item {
-                    submenu: Some(m), ..
-                } => Some(m.depth()),
-                _ => None,
+                    submenu, context, ..
+                } => [submenu, context],
+                _ => [&None, &None],
             })
+            .filter_map(|m| m.as_ref().map(MenuModel::depth))
             .max()
             .unwrap_or(0)
     }
@@ -166,6 +228,7 @@ impl MenuModel {
                 label,
                 access_key,
                 submenu,
+                context,
                 ..
             } = row
             {
@@ -178,7 +241,7 @@ impl MenuModel {
                         *access_key = Some(c);
                     }
                 }
-                if let Some(sub) = submenu {
+                for sub in [submenu, context].into_iter().flatten() {
                     sub.assign_access_keys();
                 }
             }

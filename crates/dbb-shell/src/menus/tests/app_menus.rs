@@ -59,6 +59,7 @@ fn minimise_and_close_window_act_on_the_front_window_only() {
         app: app.clone(),
         others,
         window: Some(2),
+        jump: JumpCtx::default(),
     });
     let m = app_menu(&app, &[], &[]);
     let s = Settings::default();
@@ -86,7 +87,7 @@ fn minimise_and_close_window_act_on_the_front_window_only() {
 #[test]
 fn a_running_unpinned_app_with_two_windows() {
     let app = notes(vec![win(3, "b.txt", false), win(2, "a.txt", true)]);
-    let m = dock_icon_menu(&app, 3, &[]);
+    let m = dock_icon_menu(&app, 3, &[], &JumpList::default());
     assert_eq!(
         labels(&m),
         [
@@ -109,7 +110,7 @@ fn a_running_unpinned_app_with_two_windows() {
 #[test]
 fn a_pinned_app_offers_unpin_not_pin() {
     let app = notes(vec![win(3, "b.txt", false)]);
-    let m = dock_icon_menu(&app, 0, &[pin()]);
+    let m = dock_icon_menu(&app, 0, &[pin()], &JumpList::default());
     let l = labels(&m);
     assert!(
         l.contains(&"Unpin from dock".to_string()) && !l.contains(&"Pin to dock".to_string()),
@@ -124,7 +125,7 @@ fn a_pinned_app_offers_unpin_not_pin() {
 #[test]
 fn a_pinned_app_that_is_not_running_has_no_window_list_and_cannot_be_closed() {
     let app = notes(Vec::new());
-    let m = dock_icon_menu(&app, 0, &[pin()]);
+    let m = dock_icon_menu(&app, 0, &[pin()], &JumpList::default());
     assert_eq!(
         labels(&m),
         ["New window", "Unpin from dock", "Show in Explorer"]
@@ -139,7 +140,7 @@ fn an_app_with_nothing_to_start_or_pin_still_lists_and_closes_its_windows() {
         name: Some("Tool".into()),
         windows: vec![win(3, "", false)],
     };
-    let m = dock_icon_menu(&anon, 3, &[]);
+    let m = dock_icon_menu(&anon, 3, &[], &JumpList::default());
     assert_eq!(
         labels(&m),
         ["Tool", "-", "Close all windows", "Quit", "Force quit"],
@@ -155,11 +156,16 @@ fn force_quit_is_hidden_for_explorer_and_for_an_app_that_is_not_running() {
         name: Some("Finder".into()),
         windows: vec![win(3, r"C:\", false)],
     };
-    let dock = labels(&dock_icon_menu(&explorer, 3, &[]));
+    let dock = labels(&dock_icon_menu(&explorer, 3, &[], &JumpList::default()));
     assert_eq!(dock.last().map(String::as_str), Some("Quit"), "{dock:?}");
     assert!(!labels(&app_menu(&explorer, &[], &[])).contains(&"Force quit".to_string()));
-    assert!(!labels(&dock_icon_menu(&notes(Vec::new()), 0, &[pin()]))
-        .contains(&"Force quit".to_string()));
+    assert!(!labels(&dock_icon_menu(
+        &notes(Vec::new()),
+        0,
+        &[pin()],
+        &JumpList::default()
+    ))
+    .contains(&"Force quit".to_string()));
 }
 
 #[test]
@@ -181,7 +187,8 @@ fn a_uwp_app_is_pinned_by_aumid_and_has_no_image_to_show() {
         name: Some("X".into()),
         windows: vec![win(1, "t", false)],
     };
-    assert!(!labels(&dock_icon_menu(&uwp, 1, &[])).contains(&"Show in Explorer".to_string()));
+    assert!(!labels(&dock_icon_menu(&uwp, 1, &[], &JumpList::default()))
+        .contains(&"Show in Explorer".to_string()));
 }
 
 #[test]
@@ -191,9 +198,10 @@ fn dock_icon_picks() {
         app: app.clone(),
         others: Vec::new(),
         window: None,
+        jump: JumpCtx::default(),
     });
     let s = Settings::default();
-    let m = dock_icon_menu(&app, 3, &s.dock.pinned);
+    let m = dock_icon_menu(&app, 3, &s.dock.pinned, &JumpList::default());
     let pick = |l: &str| resolve(id_of(&m, l), &ctx, &s);
     assert_eq!(
         pick("b.txt"),
@@ -231,7 +239,7 @@ fn dock_icon_picks() {
     );
     // With the pin in the settings, the same app unpins.
     let pinned = settings_with_pin();
-    let m = dock_icon_menu(&app, 3, &pinned.dock.pinned);
+    let m = dock_icon_menu(&app, 3, &pinned.dock.pinned, &JumpList::default());
     assert_eq!(
         resolve(id_of(&m, "Unpin from dock"), &ctx, &pinned),
         Outcome::Steps(vec![Step::Unpin(app)])
@@ -245,7 +253,7 @@ fn long_window_lists_and_titles_are_cut() {
     let windows: Vec<WindowRef> = (0..30)
         .map(|i| win(i + 1, &"t".repeat(100), false))
         .collect();
-    let m = dock_icon_menu(&notes(windows), 0, &[]);
+    let m = dock_icon_menu(&notes(windows), 0, &[], &JumpList::default());
     let rows = labels(&m);
     assert_eq!(
         rows.iter().take_while(|l| *l != "-").count(),

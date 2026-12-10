@@ -17,13 +17,16 @@
 //! 3. On the message the app calls `pump()` and the users draw again, asking `get` once more.
 //! 4. On a DPI change ask for the new size and `icons.forget_px(asker, &[old_px])`: only what `asker` alone asked for goes.
 //!
+//! Key kinds: an app or file icon ([`IconKey::new`]), a file type ([`IconKey::for_type`]), a file's content thumbnail
+//! ([`IconKey::thumb`]: the write time is part of the key) and one icon of a resource file ([`IconKey::resource`]).
+//!
 //! The cache keeps at most [`PER_SIZE_CAP`] entries per pixel size; the one asked for longest ago goes first.
 
 mod render;
 mod type_icon;
 mod worker;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc, sync::Arc, time::SystemTime};
 
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
@@ -47,9 +50,26 @@ pub struct Notify {
 pub struct IconKey {
     id: String,
     px: u32,
-    /// The key of a file type (`type:.docx`), not of a file: its worker job asks the shell for the extension's icon and
-    /// never opens a file. Part of the identity, so no path or AUMID can equal a type key.
-    by_type: bool,
+    kind: Kind,
+}
+
+/// What a key names, so keys of different kinds never compare equal even with the same `id`. A file type key
+/// (`type:.docx`) is not a file: its worker job asks the shell for the extension's icon and never opens a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kind {
+    /// An app or a file, as its icon.
+    Icon,
+    Type,
+    /// The shell's generic folder icon (`type:folder`): no folder is opened or read, so it never asks a cloud provider.
+    Folder,
+    /// The content thumbnail of a file, as it was last written: a changed file is another key.
+    Thumb {
+        modified: SystemTime,
+    },
+    /// Icon `index` of the file `id`.
+    Resource {
+        index: i32,
+    },
 }
 
 impl IconKey {
@@ -59,8 +79,28 @@ impl IconKey {
         Some(Self {
             id: first.file.to_lowercase(),
             px,
-            by_type: false,
+            kind: Kind::Icon,
         })
+    }
+
+    /// The key of the thumbnail of the file `path` at `px`, last written at `modified` (a changed file gets a new
+    /// thumbnail). The path compares case-insensitively.
+    pub fn thumb(path: &Path, px: u32, modified: SystemTime) -> Self {
+        Self {
+            id: path.to_string_lossy().to_lowercase(),
+            px,
+            kind: Kind::Thumb { modified },
+        }
+    }
+
+    /// The key of icon `index` of the file `path` at `px` (a negative index is a resource id, as in `"imageres.dll,-55"`).
+    /// The path compares case-insensitively.
+    pub fn resource(path: &str, index: i32, px: u32) -> Self {
+        Self {
+            id: path.to_lowercase(),
+            px,
+            kind: Kind::Resource { index },
+        }
     }
 
     /// The key of the file type `ext` at `px`: `type:.docx`, with the extension lower case and one leading dot (`docx`,
@@ -78,13 +118,22 @@ impl IconKey {
         Some(Self {
             id: format!("type:.{}", bare.to_lowercase()),
             px,
-            by_type: true,
+            kind: Kind::Type,
         })
     }
 
-    /// The extension of a type key (`.docx`); `None` for the key of a file or an app.
+    /// The key of the generic folder icon at `px`: the same for every folder.
+    pub fn folder(px: u32) -> Self {
+        Self {
+            id: "type:folder".to_string(),
+            px,
+            kind: Kind::Folder,
+        }
+    }
+
+    /// The extension of a type key (`.docx`); `None` for any other key.
     pub(super) fn type_ext(&self) -> Option<&str> {
-        self.by_type
+        (self.kind == Kind::Type)
             .then(|| self.id.strip_prefix("type:"))
             .flatten()
     }
@@ -279,9 +328,12 @@ impl IconCache {
     /// [`IconCache::get`] for a named asker.
     pub fn get_for(&mut self, asker: Asker, target: &Target, px: u32) -> Option<Arc<IconImage>> {
         let key = IconKey::new(target, px)?;
-        self.fetch(asker, key, || {
-            target.attempts().into_iter().map(|a| a.file).collect()
-        })
+        self.fetch(
+            asker,
+            key,
+            || target.attempts().into_iter().map(|a| a.file).collect(),
+            false,
+        )
     }
 
     /// The icon of the file type `ext` (`docx`, `.docx`) at `px`, as the shell shows it for such files; the key is
@@ -290,7 +342,52 @@ impl IconCache {
     pub fn get_type(&mut self, ext: &str, px: u32) -> Option<Arc<IconImage>> {
         let key = IconKey::for_type(ext, px)?;
         let name = key.type_ext()?.to_string();
-        self.fetch(Asker::Other, key, || vec![name])
+        self.fetch(Asker::Other, key, || vec![name], false)
+    }
+
+    /// The generic folder icon at `px`, as the shell shows it for any folder (nothing is read from a folder, so a cloud
+    /// folder never makes its provider work). `None` while it is not ready or on failure.
+    pub fn get_folder(&mut self, px: u32) -> Option<Arc<IconImage>> {
+        self.fetch(Asker::Other, IconKey::folder(px), Vec::new, false)
+    }
+
+    /// The content thumbnail of the file `path` at `px` (its icon when the shell has no thumbnail), for the version
+    /// of the file written at `modified`; `placeholder` is the file's cloud-placeholder state
+    /// (`folder_list::Entry::is_cloud_placeholder`): its thumbnail is only taken when the shell has it cached, so
+    /// asking never downloads the file. `None` while it is not ready or on failure.
+    pub fn get_thumb(
+        &mut self,
+        path: &Path,
+        px: u32,
+        modified: SystemTime,
+        placeholder: bool,
+    ) -> Option<Arc<IconImage>> {
+        let key = IconKey::thumb(path, px, modified);
+        self.fetch(
+            Asker::Other,
+            key,
+            || vec![path.to_string_lossy().into_owned()],
+            placeholder,
+        )
+    }
+
+    /// Icon `index` of the file `path` at `px` (see [`IconKey::resource`]). `None` while it is not ready or on failure.
+    pub fn get_resource(&mut self, path: &str, index: i32, px: u32) -> Option<Arc<IconImage>> {
+        let key = IconKey::resource(path, index, px);
+        self.fetch(Asker::Other, key, || vec![path.to_string()], false)
+    }
+
+    /// The icon of an existing `key` (whatever its kind), for a user that holds keys and not targets (the glass menus'
+    /// image rows). `None` while it is not ready (the first call starts the request) and on failure. A thumbnail key
+    /// asks as a cloud placeholder does (cached thumbnails only), so asking never downloads a file.
+    pub fn get_key(&mut self, key: &IconKey) -> Option<Arc<IconImage>> {
+        let names = || {
+            vec![key
+                .type_ext()
+                .map_or_else(|| key.id.clone(), str::to_string)]
+        };
+        let placeholder = matches!(key.kind, Kind::Thumb { .. });
+        self.fetch(Asker::Other, key.clone(), names, placeholder)
     }
 
     /// The cache's answer for `key`; a key never seen is requested from the worker with the parsing names `names()`.
@@ -299,6 +396,7 @@ impl IconCache {
         asker: Asker,
         key: IconKey,
         names: impl FnOnce() -> Vec<String>,
+        placeholder: bool,
     ) -> Option<Arc<IconImage>> {
         match self.cache.lookup(&key, asker) {
             Lookup::Ready(i) => Some(i),
@@ -307,6 +405,7 @@ impl IconCache {
                 self.worker.submit(Job {
                     key,
                     names: names(),
+                    placeholder,
                     retried: false,
                 });
                 None

@@ -47,3 +47,10 @@ pub const MOTION_SPEED: Num = Num::new(0.5, 2.0, 1.0);
 pub const MOTION_FPS_RATIO: Num = Num::new(0.25, 1.0, 0.5);
 /// Seconds between two samples of the stats item (`top_bar.stats_interval`, whole seconds).
 pub const TOP_BAR_STATS_INTERVAL: Num = Num::new(1.0, 5.0, 2.0);
+/// Rows per section of a jump list in the dock icon menu (`dock.jump_list_items`); 0 shows no section.
+pub const DOCK_JUMP_LIST_ITEMS: Num = Num::new(0.0, 20.0, 8.0);
+/// Items a folder stack's popover lists (`dock.stack_items`).
+pub const DOCK_STACK_ITEMS: Num = Num::new(4.0, 60.0, 20.0);
+/// How long the cursor rests in a hot corner before it fires, in ms (`hot_corners.delay_ms`); 0 fires on arrival. The
+/// settings window moves in steps of 50.
+pub const HOT_CORNER_DELAY_MS: Num = Num::new(0.0, 1500.0, 300.0);

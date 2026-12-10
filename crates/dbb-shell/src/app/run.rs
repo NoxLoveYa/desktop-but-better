@@ -62,6 +62,7 @@ impl App {
         self.release_keyboard();
         crate::popup::dismiss_all();
         self.watchers.stop();
+        self.corners = Default::default();
         self.follow = Follow::default();
         self.apps = None;
         for bar in std::mem::take(&mut self.top_bars) {
@@ -101,6 +102,8 @@ enum Wake {
     Guard,
     /// The refraction deadline timer fired.
     Backdrop,
+    /// The folder of the open stack popover changed (`docs/dock-extras.md` 4.7).
+    Stack,
     Messages,
 }
 
@@ -118,6 +121,10 @@ fn wait_set() -> Vec<(Wake, HANDLE)> {
                 }
                 if let Some(t) = &app.backdrop_timer {
                     set.push((Wake::Backdrop, t.handle()));
+                }
+                // Asked again every turn: the handle changes with each open of the popover, and is `None` while none is.
+                if let Some(h) = app.dock_ui.stack_wait_handle() {
+                    set.push((Wake::Stack, h));
                 }
                 set
             })
@@ -177,6 +184,7 @@ fn message_loop() {
                 Wake::Settings => 1,
                 Wake::Guard => 2,
                 Wake::Backdrop => 3,
+                Wake::Stack => 4,
             },
         );
         match wake {
@@ -193,6 +201,9 @@ fn message_loop() {
                 if pump() {
                     return;
                 }
+            }
+            Wake::Stack => {
+                with_app(LOOP_WAKE, |a| a.dock_ui.on_stack_change());
             }
             Wake::Guard => {
                 // A `DBB_QUIT_ALL` we posted ourselves is already on its way; the guard handle only matters when it
@@ -226,6 +237,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     crate::glass_window::set_input_message(crate::dock::wm::INPUT);
 
     let host = make_host(hwnd)?;
+    // After the host's `RoInitialize`; before the first layout, which registers the docks' drop targets (`set_ole`).
+    let ole = super::extras::init_ole();
     let guard = connect_guard(mode);
     let system = watch_system();
     // The first start writes the default settings file; it comes first so the pin sync adds to it instead of making it.
@@ -236,10 +249,13 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     let _ = crate::trace::timed("sync_pins", crate::actions::sync_pins);
     let run_secs = dev.run_secs;
     let remove_after = dev.simulate_removal;
-    let app = new_app(hwnd, host, guard, system, dev);
+    let mut app = new_app(hwnd, host, guard, system, dev);
+    app.dock_ui.set_ole(ole);
     APP.with(|serial| serial.set(app));
     with_app(LOOP_WAKE, move |a| {
         a.start_bars();
+        a.sync_jump_options();
+        a.sync_corners();
         a.arm_sim_cursor();
         a.sync_audio();
         a.sync_microphone();
@@ -278,6 +294,8 @@ pub fn run(mode: Mode, dev: DevOpts) -> Result<u32, String> {
     msgs::set_app_hwnd(0);
     // SAFETY: our window, destroyed once, after the bars are gone.
     let _ = unsafe { DestroyWindow(hwnd) };
+    // Last: every window that held a drop target is gone, and the clipboard keeps what "Copy" of a stack item put there.
+    super::extras::end_ole(ole);
     Ok(code)
 }
 
@@ -362,6 +380,7 @@ fn new_app(
         docks: Vec::new(),
         apps: None,
         dock_ui,
+        corners: Default::default(),
         fullscreen: HashMap::new(),
         bars_anim: Default::default(),
         watchers: Watchers::default(),

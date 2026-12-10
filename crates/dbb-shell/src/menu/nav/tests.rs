@@ -299,3 +299,143 @@ fn a_stale_hover_on_a_closed_level_is_ignored() {
     assert_eq!(n.hover(2, Some(0)), Out::Idle);
     assert_eq!(n.rows(2), &[] as &[Row]);
 }
+
+/// 0 "Report.docx" (context: 30 "Open", 31 "Remove", delete 40) | 1 "Plain" | 2 "More" -> [10 "Alpha"] | 3 "Gone" (disabled,
+/// context) | 4 "Deep" (context: 32 "Inner" -> [33 "Leaf"]).
+fn ctx_nav() -> Nav {
+    Nav::new(
+        MenuModel::new(vec![
+            Row::item(1, "Report.docx")
+                .with_context(vec![Row::item(30, "Open"), Row::item(31, "Remove")])
+                .with_delete_id(40),
+            Row::item(2, "Plain"),
+            Row::submenu("More", vec![Row::item(10, "Alpha")]),
+            Row::item(3, "Gone")
+                .with_context(vec![Row::item(34, "Open")])
+                .disabled(),
+            Row::item(4, "Deep")
+                .with_context(vec![Row::submenu("Inner", vec![Row::item(33, "Leaf")])]),
+        ])
+        .with_access_keys(),
+    )
+}
+
+#[test]
+fn a_right_press_opens_the_context_rows_as_the_next_level() {
+    let mut n = ctx_nav();
+    assert_eq!(n.context(0, 0), Out::Changed);
+    assert_eq!(n.depth(), 2);
+    assert!(n.is_context(1) && !n.is_context(0));
+    assert_eq!(n.selected(0), Some(0), "the row stays lit");
+    assert_eq!(n.opener(0), Some(0));
+    let labels: Vec<&str> = n
+        .rows(1)
+        .iter()
+        .filter_map(|r| match r {
+            Row::Item { label, .. } => Some(label.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, vec!["Open", "Remove"]);
+    assert_eq!(n.selected(1), None, "the pointer opened it, nothing is lit");
+    assert_eq!(n.timer(), Timer::Keep, "no hover delay for it");
+}
+
+#[test]
+fn a_context_row_can_be_clicked_and_the_level_closes_with_its_neighbours() {
+    let mut n = ctx_nav();
+    n.context(0, 0);
+    assert_eq!(n.click(1, 1), Out::Pick(31));
+    let mut n = ctx_nav();
+    n.context(0, 0);
+    assert_eq!(n.key(Key::Escape), Out::Changed, "Escape closes the level");
+    assert_eq!(n.depth(), 1);
+    // Clicking another row of the root closes it too.
+    n.context(0, 0);
+    assert_eq!(n.click(0, 1), Out::Pick(2));
+    // A different row's context replaces it.
+    let mut n = ctx_nav();
+    n.context(0, 0);
+    assert_eq!(n.context(0, 4), Out::Changed);
+    assert_eq!(n.depth(), 2);
+    assert_eq!(n.opener(0), Some(4));
+}
+
+#[test]
+fn rows_without_context_ignore_a_right_press() {
+    let mut n = ctx_nav();
+    assert_eq!(n.context(0, 1), Out::Idle, "a plain row");
+    assert_eq!(n.context(0, 2), Out::Idle, "a submenu row");
+    assert_eq!(n.context(0, 3), Out::Idle, "a disabled row");
+    assert_eq!(n.context(0, 99), Out::Idle, "no such row");
+    assert_eq!(n.context(5, 0), Out::Idle, "no such level");
+    assert_eq!(n.depth(), 1);
+    assert_eq!(n.selected(0), None, "nothing was selected either");
+    n.context(0, 0);
+    assert_eq!(n.context(0, 1), Out::Idle);
+    assert_eq!(n.depth(), 2, "the open context level stays");
+    assert_eq!(n.context(0, 0), Out::Idle, "already open");
+}
+
+#[test]
+fn resting_on_another_row_closes_the_context_level_after_the_delay() {
+    let mut n = ctx_nav();
+    n.context(0, 0);
+    n.hover(0, Some(0));
+    assert_eq!(n.timer(), Timer::Keep, "the opener itself: nothing to do");
+    n.hover(0, Some(1));
+    assert_eq!(n.timer(), Timer::Arm);
+    assert_eq!(n.fire_pending(), Out::Changed);
+    assert_eq!(n.depth(), 1);
+}
+
+#[test]
+fn context_levels_can_open_submenus_and_a_submenu_row_can_have_context() {
+    let mut n = ctx_nav();
+    n.context(0, 4);
+    assert_eq!(n.depth(), 2);
+    n.key(Key::Down);
+    assert_eq!(n.key(Key::Right), Out::Changed);
+    assert_eq!(n.depth(), 3);
+    assert!(n.is_context(1) && !n.is_context(2));
+    assert_eq!(
+        n.selected(2),
+        Some(0),
+        "the keyboard way in selects the first row"
+    );
+    assert_eq!(n.key(Key::Enter), Out::Pick(33));
+}
+
+#[test]
+fn delete_picks_the_delete_id_of_the_selected_row() {
+    let mut n = ctx_nav();
+    assert_eq!(n.key(Key::Delete), Out::Idle, "nothing selected");
+    n.key(Key::Down);
+    assert_eq!(n.selected(0), Some(0));
+    assert_eq!(n.key(Key::Delete), Out::Pick(40));
+    n.key(Key::Down);
+    assert_eq!(n.key(Key::Delete), Out::Idle, "a row without a delete id");
+    let mut n = Nav::new(MenuModel::new(vec![Row::item(1, "x")
+        .with_delete_id(5)
+        .disabled()]));
+    n.hover(0, Some(0));
+    assert_eq!(n.key(Key::Delete), Out::Idle, "a disabled row");
+}
+
+#[test]
+fn delete_acts_on_the_deepest_level() {
+    let mut n = Nav::new(MenuModel::new(vec![Row::item(1, "A")
+        .with_delete_id(40)
+        .with_context(vec![
+            Row::item(30, "Open"),
+            Row::item(31, "Remove").with_delete_id(41),
+        ])]));
+    n.context(0, 0);
+    assert_eq!(
+        n.key(Key::Delete),
+        Out::Idle,
+        "nothing lit on the context level"
+    );
+    n.hover(1, Some(1));
+    assert_eq!(n.key(Key::Delete), Out::Pick(41));
+}

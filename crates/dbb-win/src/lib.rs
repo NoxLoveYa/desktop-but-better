@@ -66,8 +66,12 @@ mod compositor_wait;
 pub mod control_panel;
 pub mod cursor_monitor;
 pub mod desktop_layer;
+/// A change notification on one folder for the stack popover (`docs/dock-extras.md` 4.7).
+pub mod dir_watch;
 pub mod display;
 pub mod dpi;
+/// The newest items of a folder for the stack popover (`docs/dock-extras.md` 4.4).
+pub mod folder_list;
 pub mod frame_clock;
 pub mod glyph;
 pub mod gpu_pick;
@@ -75,6 +79,8 @@ pub mod gpu_watch;
 pub mod hit_test;
 pub mod hotkey;
 pub mod input;
+/// Jump lists: the destination lists and custom categories of an app (`docs/dock-extras.md` 3).
+pub mod jumplist;
 /// The keyboard layout for the top bar's keyboard item: current layout, the user's input methods, switching.
 pub mod keyboard;
 pub mod media;
@@ -82,6 +88,8 @@ pub mod monitor;
 pub mod network;
 /// Unicode normalisation for the Start launcher's search.
 pub mod nls;
+/// OLE drag and drop on the UI thread: the dock's drop target and the stack popover's drag source (`docs/dock-extras.md` 2.2).
+pub mod ole;
 /// The system places (Recycle Bin, This PC, the user's folders) for the Start launcher.
 pub mod places;
 pub mod power;
@@ -89,6 +97,8 @@ pub mod power;
 pub mod process;
 /// The Recent folder for the Start launcher.
 pub mod recent;
+/// The Recycle Bin: state, change notification, recycling, emptying and the icon (`docs/dock-extras.md` 5).
+pub mod recycle_bin;
 /// Reads for the launcher's Run command (environment, existence, program names).
 pub mod run;
 /// The Windows Search index worker for the Start launcher.
@@ -97,6 +107,7 @@ pub mod search_index;
 pub mod session;
 /// The Settings page files for the Start launcher.
 pub mod settings_pages;
+pub mod shell_item;
 /// CPU, memory, GPU load, GPU temperature and network rate for the top bar's stats item.
 pub mod stats;
 pub mod surface;

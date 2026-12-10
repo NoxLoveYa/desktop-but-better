@@ -3,7 +3,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use dbb_config::Pin;
+use dbb_config::{Choice, Pin, Stack};
 
 use super::layout::Kind;
 use crate::apps::launch::Target;
@@ -20,14 +20,31 @@ pub struct Item {
     /// The running app this item stands for, as the model has it (windows, foreground, attention, starting).
     pub app: Option<AppInfo>,
     pub pinned: bool,
-    /// The Start button (`dock.start_button`): drawn with the Windows glyph, never pinned, never running.
-    pub start: bool,
+    /// What the item is when it is no app: the Start button, a folder stack or the Recycle Bin.
+    pub special: Special,
     /// Label text.
     pub name: String,
 }
 
+/// The items that are no app (`docs/dock-extras.md` 2.1): never pinned, never running, never in `pin_slots`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Special {
+    /// An app item (pinned or running).
+    None,
+    /// The Start button (`dock.start_button`): drawn with the Windows glyph.
+    Start,
+    /// The folder stack `dock.stacks[i]`.
+    Stack(usize),
+    /// The Recycle Bin (`dock.recycle_bin`).
+    Bin,
+}
+
 /// Key of the Start item: no app identity has this form (`AppId::key` gives `path:`, `aumid:` or `pid:`).
 pub const START_KEY: &str = "dbb:start";
+/// Key of the Recycle Bin item (same rule as [`START_KEY`]).
+pub const BIN_KEY: &str = "dbb:bin";
+/// Label of the Recycle Bin until the shell's own name is read.
+pub const BIN_NAME: &str = "Recycle Bin";
 
 /// What a click on the Start item asks of Windows (the dock only routes it; `top_bar::system` does it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,26 +55,82 @@ pub enum StartAction {
     PowerMenu,
 }
 
+/// What a click on a [`Special`] item asks for (the dock only routes it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialAction {
+    OpenStart,
+    PowerMenu,
+    /// Left click on stack `dock.stacks[i]`: its popover.
+    OpenStack(usize),
+    /// Right click on stack `dock.stacks[i]`: its menu.
+    StackMenu(usize),
+    /// Left click on the bin: open it in Explorer.
+    OpenBin,
+    /// Right click on the bin: its menu.
+    BinMenu,
+}
+
+/// The key of stack `i` of `dock.stacks`.
+pub fn stack_key(i: usize) -> String {
+    format!("dbb:stack:{i}")
+}
+
 impl Item {
     /// The Start button item.
     pub fn start() -> Self {
+        Self::bare(Special::Start, START_KEY.to_string(), "Start".to_string())
+    }
+
+    /// The item of stack `i` labelled `name` (the shell's display name replaces it once read).
+    pub fn stack(i: usize, target: Option<Target>, name: String) -> Self {
         Self {
-            key: START_KEY.to_string(),
+            target,
+            ..Self::bare(Special::Stack(i), stack_key(i), name)
+        }
+    }
+
+    /// The Recycle Bin item.
+    pub fn bin() -> Self {
+        Self::bare(Special::Bin, BIN_KEY.to_string(), BIN_NAME.to_string())
+    }
+
+    fn bare(special: Special, key: String, name: String) -> Self {
+        Self {
+            key,
             target: None,
             app: None,
             pinned: false,
-            start: true,
-            name: "Start".to_string(),
+            special,
+            name,
         }
+    }
+
+    /// The Start button.
+    pub fn is_start(&self) -> bool {
+        self.special == Special::Start
     }
 
     /// What a click with the left (`right` false) or right button does when this is the Start item; `None` for every
     /// other item (its click launches or activates, its right click opens the icon menu).
     pub fn start_action(&self, right: bool) -> Option<StartAction> {
-        self.start.then_some(if right {
+        self.is_start().then_some(if right {
             StartAction::PowerMenu
         } else {
             StartAction::OpenStart
+        })
+    }
+
+    /// What a click with the left (`right` false) or right button does when this is a special item; `None` for an
+    /// app item.
+    pub fn special_action(&self, right: bool) -> Option<SpecialAction> {
+        Some(match (self.special, right) {
+            (Special::None, _) => return None,
+            (Special::Start, false) => SpecialAction::OpenStart,
+            (Special::Start, true) => SpecialAction::PowerMenu,
+            (Special::Stack(i), false) => SpecialAction::OpenStack(i),
+            (Special::Stack(i), true) => SpecialAction::StackMenu(i),
+            (Special::Bin, false) => SpecialAction::OpenBin,
+            (Special::Bin, true) => SpecialAction::BinMenu,
         })
     }
 
@@ -92,6 +165,8 @@ pub fn key_hash(key: &str) -> u64 {
 
 /// One slot of the dock: an item or the divider.
 #[derive(Clone, Debug, PartialEq)]
+// A dozen slots, rebuilt only when the apps or the settings change: boxing the item would only add an indirection.
+#[allow(clippy::large_enum_variant)]
 pub enum Slot {
     Item(Item),
     Divider,
@@ -230,7 +305,7 @@ pub fn build(pins: &[Pin], apps: &[AppInfo], show_running: bool) -> Vec<Slot> {
             target: Some(target),
             app,
             pinned: true,
-            start: false,
+            special: Special::None,
             name,
         }));
     }
@@ -245,7 +320,7 @@ pub fn build(pins: &[Pin], apps: &[AppInfo], show_running: bool) -> Vec<Slot> {
                 target: running_target(&a.id, a.windows.first().map(|w| w.hwnd)),
                 app: Some(a.clone()),
                 pinned: false,
-                start: false,
+                special: Special::None,
                 name: name_of(None, Some(&a.id), None),
             })
             .collect();
@@ -267,11 +342,55 @@ pub fn with_start(mut slots: Vec<Slot>, on: bool) -> Vec<Slot> {
     slots
 }
 
+/// The label of a stack: its own `name`, else the known folder's English name, else the last part of its path (the
+/// folder's display name replaces it once the popover side has read it).
+fn stack_name(stack: &Stack) -> String {
+    if let Some(n) = stack
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        return n.to_string();
+    }
+    match (stack.known, stack.path.as_deref()) {
+        (Some(k), _) => capitalise(k.name()),
+        (None, Some(p)) => {
+            let p = p.trim_end_matches(['\\', '/']);
+            p.rsplit(['\\', '/']).next().unwrap_or(p).to_string()
+        }
+        (None, None) => String::new(),
+    }
+}
+
+/// `slots` followed by the trailing group (`docs/dock-extras.md` 2.1): the stacks in order, then the Recycle Bin when
+/// `bin`, after a divider when anything comes before the group. An empty group adds nothing, not even the divider.
+/// A stack of a known folder has no target yet (its path is resolved when the icon is asked for); one of a path has it.
+pub fn with_trailing(mut slots: Vec<Slot>, stacks: &[Stack], bin: bool) -> Vec<Slot> {
+    if stacks.is_empty() && !bin {
+        return slots;
+    }
+    if !slots.is_empty() {
+        slots.push(Slot::Divider);
+    }
+    for (i, s) in stacks.iter().enumerate() {
+        let target = match (s.known, s.path.as_deref()) {
+            (None, Some(p)) => Some(Target::from_path(p)),
+            _ => None,
+        };
+        slots.push(Slot::Item(Item::stack(i, target, stack_name(s))));
+    }
+    if bin {
+        slots.push(Slot::Item(Item::bin()));
+    }
+    slots
+}
+
 /// How many slots at the front are the Start item (0 or 1): the pinned items begin after them.
 pub fn lead(slots: &[Slot]) -> usize {
     slots
         .iter()
-        .take_while(|s| s.item().is_some_and(|i| i.start))
+        .take_while(|s| s.item().is_some_and(Item::is_start))
         .count()
 }
 

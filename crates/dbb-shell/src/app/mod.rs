@@ -1,9 +1,10 @@
 //! The UI process: the app window, the message loop with its wait set, and the bars (docs/shell-design.md 3, 4).
 //!
-//! One thread owns everything. The wait set is `[settings folder handle, guard process handle]` plus the thread's
+//! One thread owns everything. The wait set is `[settings folder handle, guard process handle, ...]` plus the thread's
 //! message queue (`MsgWaitForMultipleObjectsEx`): the thread sleeps in the kernel until one of them has something.
 //! The only timers are one-shot: the 100 ms quiet period after a burst of app-bar notifications, the fullscreen
-//! hysteresis (`fullscreen::RESTORE_DELAY_MS`) and the launcher's deadline (`launch`).
+//! hysteresis (`fullscreen::RESTORE_DELAY_MS`) and the launcher's deadline (`launch`). The folder of an open stack popover
+//! joins the wait set while it is open (`extras`).
 //!
 //! Window procedures and other threads never touch [`App`]: they post a `msgs::WM_APP_*` message (explorer may send
 //! us messages while one of our `SHAppBarMessage` calls waits, so a handler cannot be re-entered from a procedure).
@@ -16,6 +17,7 @@ mod bars_anim;
 mod boot;
 mod cursor;
 mod display;
+mod extras;
 mod launch;
 mod layout;
 mod look;
@@ -186,6 +188,8 @@ struct App {
     apps: Option<Tracker>,
     /// The docks' content: items and icons (shared), and per dock the animations and input.
     dock_ui: DockUi,
+    /// The hot corner windows (`extras`).
+    corners: crate::corners::Corners,
     fullscreen: HashMap<String, FullscreenState>,
     /// The bars' motion when a summon brings them over a fullscreen app or ends (`bars_anim`).
     bars_anim: bars_anim::BarsAnim,

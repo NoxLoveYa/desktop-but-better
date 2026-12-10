@@ -19,6 +19,9 @@ use super::style::{self, px};
 /// Transparent pixels `dbb_win::text` puts around the ink of a text image.
 pub const TEXT_PAD: i32 = 2;
 
+/// What an image row shows until its icon is in the cache, when the row has no glyph of its own.
+const PLACEHOLDER: Glyph = Glyph::File;
+
 /// An integer rectangle: `x`, `y`, width, height.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IRect {
@@ -47,6 +50,8 @@ pub enum Lead {
     None,
     Check,
     Glyph(Glyph),
+    /// The row's cache icon; the glyph is drawn until it arrives.
+    Image(Glyph),
 }
 
 /// Where a line of text is drawn: the top-left of its image, and the width limit that makes it end in an ellipsis.
@@ -159,7 +164,9 @@ fn columns(rows: &[Row], dpi: u32) -> (i32, i32) {
     let has_lead = rows.iter().any(|r| {
         matches!(
             r,
-            Row::Item { glyph: Some(_), .. } | Row::Item { check: true, .. }
+            Row::Item { glyph: Some(_), .. }
+                | Row::Item { check: true, .. }
+                | Row::Item { image: Some(_), .. }
         )
     });
     let has_chevron = rows.iter().any(|r| {
@@ -244,11 +251,14 @@ fn row_box(
             check,
             enabled,
             submenu,
+            image,
             ..
         } => {
             let h = px(style::ROW_H, g.dpi);
             let lead = if *check {
                 Lead::Check
+            } else if image.is_some() {
+                Lead::Image(glyph.unwrap_or(PLACEHOLDER))
             } else {
                 glyph.map_or(Lead::None, Lead::Glyph)
             };

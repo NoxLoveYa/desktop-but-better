@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use dbb_win::backdrop::Rect;
 
 use super::{
-    about, battery, bluetooth, calendar, display, keyboard, media, microphone, network, pin, stats,
-    tray, volume, window_list, Anchor, Request,
+    about, battery, bluetooth, calendar, display, keyboard, media, microphone, network, pin, stack,
+    stats, tray, volume, window_list, Anchor, Request,
 };
 use crate::popup;
 
@@ -71,5 +71,7 @@ pub(super) fn content(
         Request::Preview { .. } => {
             Box::new(window_list::WindowList::new_preview(anchor, work, dpi))
         }
+        // Never pinned either: a pick or a click elsewhere ends it, like a menu.
+        Request::Stack { .. } => Box::new(stack::Stack::new(anchor, work, dpi)),
     }
 }

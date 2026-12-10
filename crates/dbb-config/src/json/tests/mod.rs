@@ -1,12 +1,14 @@
-﻿use super::*;
+use super::*;
 use crate::{
-    Accent, AccentColor, Choice, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
-    IndicatorColor, IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, MicShow, Monitors,
-    MultiWindowClick, Pin, Scheme, StatsStyle, Switcher, TrayExpanded,
+    Accent, AccentColor, Choice, CornerAction, DockMonitor, DockSpace, FpsRatio, GlassMode,
+    HoverEffect, IndicatorColor, IndicatorStyle, KeyboardLabel, KnownFolder, LabelStyle,
+    LabelWeight, MicShow, Monitors, MultiWindowClick, Pin, Scheme, Stack, StackSort, StatsStyle,
+    Switcher, TrayExpanded,
 };
 
 mod audio;
 mod diff;
+mod extras;
 mod fps;
 mod items;
 mod keys;
@@ -189,7 +191,13 @@ fn every_key_survives_a_round_trip() {
         pins_imported: true,
         windows_pins: vec!["aumid:a!b".into(), r"path:c:\app\app.exe".into()],
         unpinned: vec!["aumid:x.y".into()],
+        jump_lists: false,
+        jump_list_items: 3,
+        stacks: extras::sample_stacks(),
+        stack_items: 40,
+        recycle_bin: false,
     };
+    s.hot_corners = extras::sample_corners();
     s.clock = Clock {
         format: "HH:mm".into(),
         seconds: true,

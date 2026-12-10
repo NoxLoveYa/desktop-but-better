@@ -1,4 +1,5 @@
 use super::*;
+use crate::glass_window::{Look, Paint};
 
 #[test]
 fn a_box_contains_its_top_left_and_not_its_far_edges() {

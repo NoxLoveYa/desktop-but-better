@@ -12,7 +12,6 @@ use super::{App, DevPopover};
 impl App {
     /// The window model changed its front apps or titles (`Delta::front`) or bars were laid out: every top bar shows the
     /// front app of its monitor. Called by the owner of the window tracker (W7a) with its model.
-    #[allow(dead_code)] // first caller: the dock's tracker handler (W7a)
     pub(crate) fn sync_top_fronts(&mut self, model: &crate::apps::Model) {
         self.top
             .sync_fronts(&mut self.top_bars, &self.settings, model, &self.monitors);
@@ -51,14 +50,6 @@ impl App {
                 log::warn!("menu: {e}");
             }
         }
-    }
-
-    /// The user picked row `id` of the open menu.
-    pub(super) fn on_menu_pick(&mut self, id: u32) {
-        let Some(ctx) = crate::menus::take_active() else {
-            return;
-        };
-        crate::menus::perform(crate::menus::resolve(id, &ctx, &self.settings));
     }
 
     /// The clock or the dbb menu's About row asked for a popover: open it.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::apps::icons::IconKey;
 use crate::menu::model::MenuModel;
 
 /// 7 px per character, 18 px high, plus the padding.
@@ -236,4 +237,55 @@ fn a_header_is_text_only_at_the_content_edge() {
         h.label.unwrap().origin[0],
         (style::PAD + style::ROW_PAD_X - TEXT_PAD) as f32
     );
+}
+
+#[test]
+fn an_image_row_makes_the_leading_column_and_is_as_high_as_any_row() {
+    let key = || IconKey::for_type("docx", 16).unwrap();
+    let plain = lay(&[Row::item(1, "Report"), Row::item(2, "Notes")]);
+    let rows = [
+        Row::item(1, "Report").with_image(key()),
+        Row::item(2, "Notes"),
+    ];
+    let l = lay(&rows);
+    assert_eq!(l.rows[0].lead, Lead::Image(Glyph::File), "a page stands in");
+    assert_eq!(l.rows[1].lead, Lead::None, "no icon here, the column stays");
+    let lead = style::PAD + style::ROW_PAD_X;
+    assert_eq!(l.rows[0].lead_rect.x, lead);
+    assert_eq!(
+        (l.rows[0].lead_rect.w, l.rows[0].lead_rect.h),
+        (style::ICON, style::ICON)
+    );
+    assert_eq!(
+        l.rows[0].label.unwrap().origin[0],
+        l.rows[1].label.unwrap().origin[0]
+    );
+    assert_eq!(
+        l.rows[0].label.unwrap().origin[0],
+        plain.rows[0].label.unwrap().origin[0] + (style::ICON + style::ICON_GAP) as f32
+    );
+    assert_eq!(
+        l.rows[0].rect.h, plain.rows[0].rect.h,
+        "an image row is not taller than a plain one"
+    );
+    assert_eq!(l.h, plain.h, "so the glass keeps its height");
+}
+
+#[test]
+fn an_image_row_keeps_its_own_glyph_as_the_placeholder() {
+    let key = IconKey::for_type("docx", 16).unwrap();
+    let l = lay(&[Row::item(1, "Projects")
+        .with_image(key.clone())
+        .with_glyph(Glyph::Folder)]);
+    assert_eq!(l.rows[0].lead, Lead::Image(Glyph::Folder));
+    let l = lay(&[Row::item(1, "Projects").with_image(key).checked(true)]);
+    assert_eq!(l.rows[0].lead, Lead::Check, "a check mark wins");
+}
+
+#[test]
+fn context_rows_add_neither_a_chevron_nor_width() {
+    let plain = lay(&[Row::item(1, "Report")]);
+    let l = lay(&[Row::item(1, "Report").with_context(vec![Row::item(2, "A much longer label")])]);
+    assert_eq!(l.rows[0].chevron, None);
+    assert_eq!(l.w, plain.w);
 }

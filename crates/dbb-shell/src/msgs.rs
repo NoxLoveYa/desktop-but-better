@@ -5,6 +5,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
+pub mod dock_extras;
+
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer, WM_APP},

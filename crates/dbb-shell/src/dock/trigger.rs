@@ -45,7 +45,10 @@ use windows::{
     },
 };
 
+use dbb_win::ole::{self, DropReg, SharedZones};
+
 use super::autohide::Zone;
+use super::drop;
 use super::input::{
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
@@ -183,6 +186,10 @@ mod tests;
 pub struct Trigger {
     hwnd: HWND,
     at: Option<Zone>,
+    /// What the window's drop target answers: `Reveal` over the window (`drop::trigger_zones`), kept with `at`.
+    zones: SharedZones,
+    /// The window's drop target, while OLE is up (`Trigger::set_drop`).
+    drop: Option<DropReg>,
 }
 
 impl Trigger {
@@ -220,7 +227,35 @@ impl Trigger {
                 let _ = DestroyWindow(hwnd);
                 return Err(format!("SetLayeredWindowAttributes(dock trigger): {e}"));
             }
-            Ok(Self { hwnd, at: None })
+            Ok(Self {
+                hwnd,
+                at: None,
+                zones: SharedZones::default(),
+                drop: None,
+            })
+        }
+    }
+
+    /// Makes the window a drop target (`Some`: `notify` posts what the drag does) or ends it (`None`). Only a change is
+    /// applied. A drag over the window brings the dock up; nothing can be dropped here (`drop::trigger_zones`).
+    pub fn set_drop(&mut self, notify: Option<ole::Notify>) {
+        match (notify, self.drop.is_some()) {
+            (Some(notify), false) => {
+                match ole::register_drop(self.hwnd, self.zones.clone(), notify) {
+                    Ok(reg) => self.drop = Some(reg),
+                    Err(e) => log::debug!("dock trigger drop target: {e}"),
+                }
+            }
+            (None, true) => self.drop = None,
+            _ => {}
+        }
+    }
+
+    /// The zones follow the window: its band while it is shown, nothing while it is hidden.
+    fn write_zones(&self) {
+        let zones = drop::trigger_zones(self.at.map(|z| z.bounds));
+        if *self.zones.borrow() != zones {
+            *self.zones.borrow_mut() = zones;
         }
     }
 
@@ -273,6 +308,7 @@ impl Trigger {
             }
         }
         self.at = Some(zone);
+        self.write_zones();
     }
 
     /// The window region: the whole window, or the window without the zone's hole. The system owns a region once it is
@@ -394,12 +430,15 @@ impl Trigger {
                     GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !(TRACKING | MOVE_PENDING),
                 );
             }
+            self.write_zones();
         }
     }
 }
 
 impl Drop for Trigger {
     fn drop(&mut self) {
+        // The drop target goes before its window.
+        self.drop = None;
         // SAFETY: our window, destroyed once.
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }

@@ -1,3 +1,5 @@
+mod trailing;
+
 use super::*;
 use crate::apps::WindowInfo;
 
@@ -188,7 +190,7 @@ fn the_start_item_is_first_never_pinned_never_running_and_not_in_the_pins() {
         build(&pins, &apps, true),
         "off: the items are what `build` gives"
     );
-    assert!(without.iter().filter_map(Slot::item).all(|i| !i.start));
+    assert!(without.iter().filter_map(Slot::item).all(|i| !i.is_start()));
     let with = with_start(build(&pins, &apps, true), true);
     assert_eq!(
         kinds(&with),
@@ -197,7 +199,7 @@ fn the_start_item_is_first_never_pinned_never_running_and_not_in_the_pins() {
     );
     let start = with[0].item().unwrap();
     assert!(
-        start.start
+        start.is_start()
             && !start.pinned
             && !start.running()
             && !start.foreground()
@@ -222,7 +224,11 @@ fn the_start_item_is_first_never_pinned_never_running_and_not_in_the_pins() {
         .collect();
     assert_eq!(pinned.len(), 1);
     assert_eq!(pin_slots(&pins).len(), 1, "Start is no pin");
-    assert!(with.iter().filter_map(Slot::item).skip(1).all(|i| !i.start));
+    assert!(with
+        .iter()
+        .filter_map(Slot::item)
+        .skip(1)
+        .all(|i| !i.is_start()));
     // With nothing else to show, the Start item is the whole dock.
     assert_eq!(with_start(build(&[], &[], true), true).len(), 1);
 }

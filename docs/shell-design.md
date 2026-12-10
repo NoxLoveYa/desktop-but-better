@@ -885,11 +885,20 @@ comes before all of them (`dock::items::with_start`: first slot, no separator af
 | Middle click, or Shift + left click | A new instance (`Launch`), also while the app starts |
 | Ctrl + left click, several windows | Cycle: the window after the one in front in the order they opened (else the most recent) |
 | Ctrl + Shift + left click | Start as administrator (`runas`); only for a target with a file path, else ignored |
-| Right click on an icon | Glass menu: window list (check on the active one), New window, Pin/Unpin, Show in Explorer, Close all windows, Quit (`visual-design.md` §3) |
+| Right click on an icon | Glass menu: window list (check on the active one), New window, Pin/Unpin, Show in Explorer, Close all windows, Quit (`visual-design.md` §3); with `dock.jump_lists` the app's jump list sections (pinned, recent or categories, tasks) above them, read by the `dbb-jump` worker within a 150 ms budget (`dock-extras.md` §3) |
 | Left click on the Start item | Open Start by the code of the top bar's Windows glyph (6.4: `SC_TASKLIST` post, then the Win key check); the dbb launcher instead while `launcher.enabled` (`start-launcher.md` §2.9) |
 | Right click on the Start item | Win+X as input (6.4); no menu of ours |
 | Right click on the empty dock | Glass menu: Magnification, Refraction, Appearance (submenu), Light/dark, Hide automatically, Start button (checked), Dock settings… |
 | Drag to reorder pinned | M3 |
+| Left click on a stack (right of the apps, `dock.stacks`) | The glass popover above the icon: the newest items of the folder as a grid of thumbnails, "Open in Explorer" (`popover::stack`, `dock-extras.md` §4). Click an item: open it; drag it out: a shell drag (`ole::drag_paths`, started from the posted `WM_APP_DRAG_OUT` with no app state borrowed); Delete: to the Recycle Bin; right click: our item menu (Shift: Windows' menu) |
+| Right click on a stack, on the Recycle Bin | Stack menu (Open, Sort by, Remove from dock); bin menu (Open, Empty Recycle Bin) |
+| Click on the Recycle Bin | Open it in Explorer. Files dragged onto it (the dock's input window and the auto-hiding trigger are OLE drop targets, `WM_APP_DROP`) go to the Recycle Bin with Windows' own dialogs |
+| Cursor resting in a screen corner (`hot_corners.*`, `corners`) | The corner's action after `hot_corners.delay_ms`, once per visit (`dock-extras.md` §6); a one-pixel window per enabled true corner, no hook and no polling; a press on that pixel goes on to our bar there |
+
+The extras are wired in `app/extras.rs` and `app/proc.rs` (`extras_message`): `OleInitialize` once on the UI thread after
+`CompHost::new` and `OleUninitialize` at the very end; `WM_APP_STACK`, `WM_APP_DRAG_OUT`, `WM_APP_DROP`,
+`WM_APP_BIN_NOTIFY`, `WM_APP_BIN`, `WM_APP_JUMP`, `WM_APP_CORNER` and the timers 16, 17, 18 are posts and one-shots; the
+open stack popover's folder handle is in the loop's wait set only while it is open. At rest none of it costs anything.
 
 All calls into other processes are asynchronous (`ShowWindowAsync`, `PostMessageW`); nothing waits on another app.
 
@@ -1539,6 +1548,10 @@ applies the difference. No polling.
 | `dock.pins_imported` | false | bool (set by the first taskbar pin sync; the sync runs every start, `docs/taskbar-pins.md`) | no |
 | `dock.windows_pins` | `[]` | `[string]` keys of the Windows pins the last sync put in `dock.pinned` (record, not a preference) | no |
 | `dock.unpinned` | `[]` | `[string]` keys of Windows pins the user removed from the dock (the sync does not re-add them) | no |
+| `dock.jump_lists`, `dock.jump_list_items` | true, 8 | bool (jump list sections in the icon menu); 0..20 rows per section (`dock-extras.md` §3; the app passes both to `dock::menus::set_jump_options` at start and when they change) | Settings window, Dock > Menus; in presets |
+| `dock.stacks`, `dock.stack_items` | `[{"known":"downloads"}]`, 20 | `[{ "known"?, "path"?, "sort"?, "name"? }]` folder stacks right of the apps (a reset keeps them, like the pins); 4..60 items shown (`dock-extras.md` §4) | Settings window, Dock > Stacks; empty-dock menu "Add folder to dock…", stack menu "Remove from dock"; `dock.stacks` not in presets |
+| `dock.recycle_bin` | true | bool (the Recycle Bin item after the stacks, `dock-extras.md` §5) | Settings window, Dock > Icons; empty-dock menu "Recycle Bin"; in presets |
+| `hot_corners.top_left`, `.top_right`, `.bottom_left`, `.bottom_right`; `hot_corners.delay_ms` | `"none"`; 300 | none \| launcher \| task_view \| show_desktop \| lock \| screensaver \| action_center; 0..1500 (`dock-extras.md` §6; the app applies them at start, on a change and on a monitor change) | Settings window, General > Hot corners; not in presets |
 | `top_bar.window_title`, `top_bar.notification_icon`, `top_bar.volume`, `top_bar.network`, `top_bar.battery` | true, true, true, true, true | bool | no |
 | `top_bar.tray`, `top_bar.tray_expanded` | false, false | bool; the second bool or object (the tray host, 6.5; whether each monitor's bar shows its icons, toggled by that bar's chevron). The object maps a monitor's device name (`"\\\\.\\DISPLAY1"`, as every per-monitor value) to a bool; `"*"` is the value of the monitors without an entry (only written when true); a monitor with no entry is false. The old single bool is read as the value of every monitor (migration), and written back while no monitor has an entry of its own. A write with an object counts as one key (`top_bar.tray_expanded`) for the change report | Settings window, Top bar > Items ("Tray icons"); the second only from the chevron |
 | `top_bar.media`, `top_bar.media_artist`, `top_bar.media_cover`, `top_bar.media_volume` | true, true, true, true | bool (the media item and popover, its artist, its cover, the inline slider for the playing app's own volume; planned, `media-player.md` §7) | Settings window, Top bar > Items ("Media", "Media: artist", "Media: cover", "Media: volume") |

@@ -5,8 +5,9 @@ use super::*;
 /// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x1D` (room up to `0x27`),
 /// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x4C`, `apps::icons` `0x42`, the top bars, `apps::names` and `apps::tab_title` `0x60..=0x64`,
 /// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`, the launcher `0x82..=0x83` (`0x82` the Win key machine's
-/// command, `0x83` a worker's data; its Start click is `WM_APP_LAUNCHER_START` in this file). A new id is added here and to
-/// the test that compares them (it fails when two are equal).
+/// command, `0x83` a worker's data; its Start click is `WM_APP_LAUNCHER_START` in this file), the dock extras `0x84..=0x8A`
+/// (room up to `0x8F`; `dock_extras`, which has its own tables, chained by the test). A new id is added here and to the test
+/// that compares them (it fails when two are equal).
 ///
 /// Not in the list: the popup host's `WM_FRAME = WM_APP + 0x50` (`popup::frame`), the frame clock's message to the **input
 /// windows of the popups** (not the app window), so it never reaches `app_proc`. No other window of ours may use `0x50`.

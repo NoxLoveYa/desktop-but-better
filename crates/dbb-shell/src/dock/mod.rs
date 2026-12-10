@@ -16,16 +16,19 @@
 
 pub mod autohide;
 pub mod dodge;
+pub mod drop;
 pub mod follow;
 pub mod hover_preview;
 pub mod input;
 pub mod items;
+pub mod jump;
 pub mod layout;
 pub mod magnify;
 pub mod menus;
 pub mod placement;
 pub mod render;
 pub mod reorder;
+pub mod stack;
 pub mod start_gate;
 pub mod trigger;
 pub mod ui;

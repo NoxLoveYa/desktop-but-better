@@ -73,6 +73,38 @@ fn reset_restores_the_release_defaults_but_keeps_the_pins_and_the_signin_mirror(
 }
 
 #[test]
+fn reset_keeps_the_folder_stacks_of_the_dock() {
+    let mut s = Settings::default();
+    let mine = vec![
+        dbb_config::Stack {
+            known: Some(dbb_config::KnownFolder::Pictures),
+            path: None,
+            sort: dbb_config::StackSort::Name,
+            name: Some("Pics".into()),
+        },
+        dbb_config::Stack {
+            known: None,
+            path: Some(r"D:\Work\Inbox".into()),
+            sort: dbb_config::StackSort::Modified,
+            name: None,
+        },
+    ];
+    s.dock.stacks = mine.clone();
+    s.dock.stack_items = 40;
+    reset(&mut s);
+    assert_eq!(s.dock.stacks, mine, "the stacks are the user's folders");
+    // The other stack settings go back to their release defaults.
+    assert_eq!(
+        s.dock.stack_items,
+        dbb_config::release_defaults().dock.stack_items
+    );
+    // A dock with no stack at all stays that way (the user removed them).
+    s.dock.stacks.clear();
+    reset(&mut s);
+    assert!(s.dock.stacks.is_empty());
+}
+
+#[test]
 fn reset_keeps_the_lists_the_user_curated_in_the_audio_popovers() {
     let mut s = Settings::default();
     s.top_bar.volume_hidden = vec!["{0.0.0.00000000}.{out}".into()];

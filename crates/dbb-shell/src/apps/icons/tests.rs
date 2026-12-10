@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use super::render::{icon_fallback_allowed, thumb_flags};
 use super::worker::{settle, Deferred, Settled};
 use super::*;
 
@@ -68,10 +69,33 @@ fn failures_stay_failed() {
     );
 }
 
+#[test]
+fn get_key_returns_the_cached_pixels_of_a_key_of_any_kind() {
+    let mut c = IconCache::new(Notify { hwnd: 0, msg: 0 });
+    let keys = [
+        key("a.exe", 32),
+        IconKey::for_type("docx", 32).unwrap(),
+        IconKey::resource(r"c:\w\imageres.dll", -55, 32),
+        IconKey::thumb(Path::new(r"c:\w\a.png"), 32, SystemTime::UNIX_EPOCH),
+    ];
+    for (i, k) in keys.iter().enumerate() {
+        // Seen before (as the shared cache has them once a dock or a popover asked): the worker is never involved.
+        assert!(matches!(c.cache.lookup(k, Asker::Other), Lookup::Request));
+        assert!(c.cache.finish(k, Some(img(i as u8 + 1))));
+        assert_eq!(c.get_key(k).unwrap().rgba, vec![i as u8 + 1; 4]);
+    }
+    // Another size of the same type is another key.
+    assert!(c
+        .cache
+        .ready(&IconKey::for_type("docx", 64).unwrap())
+        .is_none());
+}
+
 fn job(retried: bool) -> Job {
     Job {
         key: key("a.exe", 56),
         names: vec!["a.exe".into()],
+        placeholder: false,
         retried,
     }
 }
@@ -254,4 +278,73 @@ fn a_fully_transparent_bitmap_stays_transparent() {
     let mut p = [0u8; 8];
     bgra_to_premultiplied_rgba(&mut p);
     assert_eq!(p, [0u8; 8]);
+}
+
+fn at(secs: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+}
+
+#[test]
+fn the_write_time_is_part_of_the_thumb_key() {
+    let p = Path::new(r"C:\Users\X\Downloads\Photo.PNG");
+    let same = Path::new(r"c:\users\x\downloads\photo.png");
+    assert_eq!(
+        IconKey::thumb(p, 64, at(10)),
+        IconKey::thumb(same, 64, at(10))
+    );
+    assert_ne!(
+        IconKey::thumb(p, 64, at(10)),
+        IconKey::thumb(p, 64, at(11)),
+        "rewritten file"
+    );
+    assert_ne!(
+        IconKey::thumb(p, 64, at(10)),
+        IconKey::thumb(p, 96, at(10)),
+        "size"
+    );
+}
+
+#[test]
+fn keys_of_different_kinds_never_equal() {
+    let path = r"c:\a\b.dll";
+    let icon = key(path, 56);
+    let thumb = IconKey::thumb(Path::new(path), 56, at(0));
+    let res0 = IconKey::resource(path, 0, 56);
+    assert_ne!(icon, thumb);
+    assert_ne!(icon, res0);
+    assert_ne!(thumb, res0);
+    assert_ne!(
+        res0,
+        IconKey::resource(path, -55, 56),
+        "the index is part of the key"
+    );
+    assert_eq!(res0, IconKey::resource(r"C:\A\B.DLL", 0, 56));
+    assert!(thumb.type_ext().is_none() && res0.type_ext().is_none());
+}
+
+#[test]
+fn a_placeholder_thumbnail_asks_the_cache_only() {
+    use windows::Win32::UI::Shell::{SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY};
+    assert_eq!(thumb_flags(false), SIIGBF_THUMBNAILONLY);
+    assert_eq!(thumb_flags(true), SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY);
+}
+
+#[test]
+fn a_placeholder_never_falls_back_to_an_icon_read_from_inside_the_file() {
+    assert!(icon_fallback_allowed(false));
+    assert!(!icon_fallback_allowed(true));
+}
+
+#[test]
+fn a_default_icon_location_makes_a_resource_key() {
+    let loc =
+        dbb_win::recycle_bin::parse_location(r"C:\Windows\System32\imageres.dll,-55").unwrap();
+    assert_eq!(
+        (loc.path.as_str(), loc.index),
+        (r"C:\Windows\System32\imageres.dll", -55)
+    );
+    assert_eq!(
+        IconKey::resource(&loc.path, loc.index, 32),
+        IconKey::resource(r"c:\windows\system32\imageres.dll", -55, 32)
+    );
 }

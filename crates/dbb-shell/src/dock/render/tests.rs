@@ -1,4 +1,5 @@
 use super::*;
+use crate::dock::items::Special;
 use crate::dock::layout;
 use dbb_config::Dock;
 
@@ -167,7 +168,7 @@ fn item(running: bool, foreground: bool, attention: bool) -> Item {
             starting: false,
         }),
         pinned: true,
-        start: false,
+        special: Special::None,
         name: "One".into(),
     }
 }

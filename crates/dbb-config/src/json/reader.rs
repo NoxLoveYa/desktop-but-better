@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use super::{Obj, ALL_MONITORS};
 use crate::{
-    check_date_format, clamp_ratio, range, AccentColor, Choice, FpsRatio, ItemBackground, Num, Pin,
-    TrayExpanded,
+    check_date_format, clamp_ratio, default_stacks, range, AccentColor, Choice, FpsRatio,
+    ItemBackground, Num, Pin, Stack, TrayExpanded,
 };
 
 /// Reads one JSON object (the root or one section) and collects the warnings.
@@ -287,6 +287,33 @@ impl<'a> Reader<'a> {
             }
         }
         Some(out)
+    }
+
+    /// `dock.stacks`: a missing key (or one that is not a list) is the default list; an entry that cannot be read is dropped
+    /// with a warning, and a bad field of a good entry takes its default with one.
+    pub(super) fn stacks(&mut self, key: &str) -> Vec<Stack> {
+        let Some(value) = self.get(key) else {
+            return default_stacks();
+        };
+        let Value::Array(list) = value else {
+            self.bad(key, "a list");
+            return default_stacks();
+        };
+        let name = self.full(key);
+        let mut out = Vec::new();
+        for (i, item) in list.iter().enumerate() {
+            match Stack::parse(item) {
+                Ok((stack, notes)) => {
+                    self.warnings
+                        .extend(notes.into_iter().map(|n| format!("{name}[{i}]: {n}")));
+                    out.push(stack);
+                }
+                Err(why) => self
+                    .warnings
+                    .push(format!("{name}[{i}]: {why}, entry dropped")),
+            }
+        }
+        out
     }
 
     /// A list of non-empty strings; other items are dropped.
