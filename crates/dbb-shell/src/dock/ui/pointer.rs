@@ -368,7 +368,7 @@ impl View {
             return;
         };
         // Start has its own rules: the left button opens it, the others do nothing.
-        if item.start {
+        if item.is_start() {
             sh.preview.close();
             if let (Button::Left, Some(action)) = (button, item.start_action(false)) {
                 run_start(action, self.monitor);

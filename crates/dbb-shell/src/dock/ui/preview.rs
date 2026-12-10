@@ -78,7 +78,7 @@ impl View {
             return None;
         }
         let item = self.slots.get(slot).and_then(Slot::item)?;
-        let app = item.app.as_ref().filter(|_| !item.start)?;
+        let app = item.app.as_ref().filter(|_| !item.is_start())?;
         let (windows, _, _) = click::settle(&app.windows, focus::probe, focus::front_root());
         hover_preview::target(
             true,

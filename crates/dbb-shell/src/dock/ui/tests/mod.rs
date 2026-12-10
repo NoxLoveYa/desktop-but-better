@@ -187,8 +187,10 @@ fn the_start_button_is_the_first_slot_and_the_pinned_part_begins_after_it() {
     );
     assert_eq!(v_on.kinds, icons(3));
     assert!(
-        v_on.slots[0].item().unwrap().start
-            && v_on.slots[1..].iter().all(|s| !s.item().unwrap().start)
+        v_on.slots[0].item().unwrap().is_start()
+            && v_on.slots[1..]
+                .iter()
+                .all(|s| !s.item().unwrap().is_start())
     );
     // The pins are the ones of the settings: the Start button is not among them.
     assert_eq!((v_off.pinned_count(), v_on.pinned_count()), (2, 2));

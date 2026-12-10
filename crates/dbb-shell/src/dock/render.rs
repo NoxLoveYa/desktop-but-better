@@ -225,7 +225,7 @@ fn draw_item(g: &mut GlassWindow, d: &Drawing, i: usize, r: RectF, item: &Item, 
     } else {
         Z_ICON
     };
-    let quad = if d.has_image.get(i).copied().unwrap_or(false) && item.start {
+    let quad = if d.has_image.get(i).copied().unwrap_or(false) && item.is_start() {
         // The glyph is white with its coverage as alpha: the ink tints it, as in the top bar.
         QuadSpec {
             z,

@@ -145,7 +145,7 @@ impl View {
             let (Slot::Item(item), false) = (slot, self.has_image[i]) else {
                 continue;
             };
-            if item.start {
+            if item.is_start() {
                 // Our own glyph, not an icon of the cache; it is rasterised at the size that fills its tile.
                 let side = render::start_glyph_px(px);
                 let raster = glyph::rasterize(Glyph::Windows, side);
