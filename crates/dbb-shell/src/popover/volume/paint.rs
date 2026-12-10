@@ -18,14 +18,14 @@ use crate::popover::{put_text, Z_ICON, Z_MARK, Z_PLATE};
 use crate::volume::glyph_for;
 
 /// What every part of a paint needs.
-pub(super) struct Cx {
+pub(in crate::popover) struct Cx {
     pub origin: [f32; 2],
     pub pal: style::Palette,
     pub accent: [f32; 4],
 }
 
 /// A slider: the track, the filled part and the thumb, each in a slot of the quads.
-pub(super) struct Slider {
+pub(in crate::popover) struct Slider {
     pub track: IRect,
     pub percent: u32,
     pub fill: [f32; 4],
@@ -39,7 +39,7 @@ pub(super) struct Slider {
 }
 
 /// A solid-filled quad.
-pub(super) fn solid(
+pub(in crate::popover) fn solid(
     z: i32,
     rect: RectF,
     radius: f32,
@@ -67,14 +67,14 @@ fn glyph_side(g: Glyph, dpi: u32) -> i32 {
 }
 
 /// The top-left corner of a text of height `h` that starts `x` in from the glass's left edge, in row `r`.
-pub(super) fn text_at(cx: &Cx, r: IRect, x: i32, h: i32) -> [f32; 2] {
+pub(in crate::popover) fn text_at(cx: &Cx, r: IRect, x: i32, h: i32) -> [f32; 2] {
     [
         cx.origin[0] + x as f32,
         cx.origin[1] + r.y as f32 + (r.h - h) as f32 / 2.0,
     ]
 }
 
-pub(super) fn paint_slider(win: &mut GlassWindow, cx: &Cx, s: &Slider) {
+pub(in crate::popover) fn paint_slider(win: &mut GlassWindow, cx: &Cx, s: &Slider) {
     let t = s.track;
     let (quad_track, quad_fill, quad_thumb) = s.quads;
     win.set_quad(

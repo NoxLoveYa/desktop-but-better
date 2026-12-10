@@ -8,9 +8,10 @@
 //!   logo    name    title (70 %, ellipsis)   clock, centred on the bar   display   volume    network    battery    notification icon
 //! ```
 //!
-//! The clock is centred on the bar. The status items (M3: the tray row, display, volume, network and battery) sit in the
-//! right group with the bell at the far edge, in the order of `visual-design.md` 4 (tray row, display, volume, network,
-//! battery).
+//! The clock is centred on the bar. The status items (M3: the tray row, display, microphone, volume, network and battery)
+//! sit in the right group with the bell at the far edge, in the order of `visual-design.md` 4 (tray row, display,
+//! microphone, volume, network, battery). The microphone is left of the speaker, so the speaker never moves when the
+//! microphone comes or goes; only what is left of it shifts.
 //! The tray row is a chevron and, when expanded, the tray icons after it (the ones that fit, then a "more" item; see
 //! [`super::tray_row`]). On a narrow bar the left text is cut first; then the right group gives up items, from the one
 //! nearest the clock, so it never reaches the clock; a clock that would touch the logo is left out.
@@ -46,6 +47,7 @@ use super::media_row::MediaInputs;
 use super::tray_row::TrayRow;
 use crate::bar::{scale, Rect};
 use crate::battery;
+use crate::microphone::MicView;
 
 /// Transparent pixels `dbb_win::text` adds on every side of a label image.
 pub const TEXT_PAD: i32 = 2;
@@ -69,6 +71,11 @@ const BELL_PX: i32 = 16;
 const VOLUME_PX: i32 = 18;
 /// The display item's box: the speaker's.
 const DISPLAY_PX: i32 = VOLUME_PX;
+/// The microphone item's box: the speaker's.
+const MIC_PX: i32 = VOLUME_PX;
+/// The orange in-use dot's diameter, and how far its centre is in from the glyph box's top-right corner.
+const MIC_DOT_PX: i32 = 6;
+const MIC_DOT_INSET: i32 = 2;
 /// The network glyph's box.
 const NETWORK_PX: i32 = 18;
 /// The battery glyph's box (the outline is wider than tall: its drawing spans 84 % of the side).
@@ -98,8 +105,11 @@ pub enum Item {
     Bell,
     /// The speaker: the wheel changes the volume, a click opens the volume popover.
     Volume,
-    /// The brightness sun, left of the speaker: a click opens the display popover (no wheel).
+    /// The brightness sun, left of the microphone (or of the speaker without one): a click opens the display popover (no
+    /// wheel).
     Display,
+    /// The microphone, left of the speaker: a left click mutes it, a right click opens its popover (no wheel).
+    Microphone,
     /// The Wi-Fi fan, Ethernet or the crossed fan: a click opens the network popover.
     Network,
     /// The battery and its percentage: a click opens the battery popover.
@@ -148,6 +158,9 @@ pub struct Inputs {
     pub volume: Option<Glyph>,
     /// The display item is on (`top_bar.display`): its glyph never changes.
     pub display: bool,
+    /// The microphone item (`crate::microphone::view`); `None`: no item (the setting is off, there is no capture device, or
+    /// it is not in use and not muted).
+    pub microphone: Option<MicView>,
     /// The glyph the network item shows (`crate::network::glyph_for`); `None`: no network item (the setting is off, or
     /// the system's network service does not answer).
     pub network: Option<Glyph>,
@@ -190,6 +203,8 @@ pub struct Frame {
     pub volume: Option<(Rect, Glyph)>,
     /// The display item's glyph box (a square), window pixels; its glyph is `Glyph::Brightness`.
     pub display: Option<Rect>,
+    /// The microphone item's boxes.
+    pub microphone: Option<MicBoxes>,
     /// The network glyph's box (a square), window pixels, and the glyph it shows.
     pub network: Option<(Rect, Glyph)>,
     /// The battery glyph's box (a square), window pixels, and the glyph it shows.
@@ -236,6 +251,15 @@ impl Frame {
     pub fn area(&self, item: Item) -> Option<Rect> {
         self.areas.iter().find(|a| a.item == item).map(|a| a.rect)
     }
+}
+
+/// The microphone item: its glyph box (a square), the glyph, and the in-use dot (a square the dot's diameter, centred near the
+/// glyph's top-right corner) while an app captures. All window pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MicBoxes {
+    pub glyph: Rect,
+    pub kind: Glyph,
+    pub dot: Option<Rect>,
 }
 
 /// A measured line: the width of its ink and the size of its label image.
@@ -406,7 +430,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
 
     let (clock_plate, clock_label) = centre_clock(i, measure, &g, st.text, logo_plate, &mut areas);
 
-    // --- the right group, from the edge inwards: bell, battery, network, volume, then the tray row ---------------
+    // --- the right group, from the edge inwards: bell, battery, network, volume, microphone, display, then the tray row --
     // It never reaches the clock (or the logo when there is no clock): an item that does not fit, and every item after
     // it, is left out.
     let floor = clock_plate.map_or(logo_plate.right, |r| r.right) + g.gap;
@@ -421,6 +445,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         battery_text,
         network,
         volume,
+        microphone,
         display,
     } = status::items(i, measure, &g, st.text, &mut cur, &mut areas);
     let (
@@ -439,6 +464,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
     let right_group = bell.is_some()
         || tray.is_some()
         || volume.is_some()
+        || microphone.is_some()
         || display.is_some()
         || network.is_some()
         || battery.is_some()
@@ -458,6 +484,7 @@ pub fn compose(i: &Inputs, measure: &dyn Measure) -> Frame {
         bell,
         volume,
         display,
+        microphone,
         network,
         battery,
         battery_text,

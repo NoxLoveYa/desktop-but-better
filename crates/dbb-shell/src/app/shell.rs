@@ -367,8 +367,18 @@ impl App {
             self.dock_ui.on_look(&mut self.docks);
             self.sync_popup_look();
         }
-        if keys.iter().any(|k| k == "top_bar.volume") {
+        // `top_bar.volume_switch` is the kill switch of the output switch, and of the input switch too.
+        let switch = keys.iter().any(|k| k == "top_bar.volume_switch");
+        if switch || keys.iter().any(|k| k == "top_bar.volume") {
             self.sync_audio();
+        }
+        // The item, how it shows, its shortcut and its ignore list (the hidden inputs are read by the popover when it opens).
+        if switch
+            || keys
+                .iter()
+                .any(|k| k.starts_with("top_bar.microphone") && k != "top_bar.microphone_hidden")
+        {
+            self.sync_microphone();
         }
         if keys.iter().any(|k| k == "top_bar.network") {
             self.sync_network();

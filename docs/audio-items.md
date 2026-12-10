@@ -248,7 +248,11 @@ where the user can change it. Revisit if the owner asks.
 
 - **Place:** right group, **left of the speaker**. From the edge inwards: bell, battery, network, volume, **microphone**,
   then the tray row and the media item. The speaker, which the wheel targets most, never moves when the mic glyph comes
-  and goes; only what is left of it shifts, as it does when the tray row changes. The other order (mic right of the
+  and goes; only what is left of it shifts, as it does when the tray row changes. **Built (WP6):** the display item (the
+  sun, `top_bar.display`) is left of the microphone, so the order is bell, battery, network, volume, microphone, display,
+  tray row, media. The microphone is next to the speaker because it matters more on a narrow bar: the bar gives up the
+  media item, the tray row and the sun before it. The sun shifts by one slot when the microphone comes and goes; it is
+  the rarest click of the group. The other order (mic right of the
   speaker, `[🔊][🎤][wifi]`) is decision D6. On a narrow bar the mic is given up after the tray row and before the
   speaker.
 - **Box:** `MIC_PX` 18, like `VOLUME_PX`, in a plate `2 × pad` wider. New glyphs, our own drawings: `Glyph::Mic` (capsule
@@ -933,6 +937,14 @@ one. Uid 101 is the only icon I could not name. It lives on the shell's system-i
 changes at runtime, which fits a status icon, but nothing in the log or registry says "microphone". Decision D7 needs
 the owner to hover that icon in the tray row of the bar (its tooltip) once, or WP6 to log tooltips at `debug` first. I
 did not guess a uid.
+
+**TODO (D7, found by WP6):** the tray model (`tray/model.rs`, `note_explorer_icon`) now logs every icon explorer owns at
+`debug` with its uid, window, callback message and tip, once for each tip. To find the microphone icon: run the shell with
+the `debug` log level, start a capture (a browser's microphone test) so that explorer shows its icon, and read the
+`tray: explorer icon … uid N … tip "…"` line whose tip names the microphone (the line comes when the icon is added or its
+tip changes; icons explorer already held at the start are told again by the tray host's `TaskbarCreated` broadcast). Then add the uid next to
+`EXPLORER_VOLUME_UID` and extend `is_explorer_volume` (or a twin rule) to hide it while `top_bar.microphone` is on. Until
+then the icon stays in the tray row, as before.
 
 ## 13. Credits to add to `CREDITS.md`
 

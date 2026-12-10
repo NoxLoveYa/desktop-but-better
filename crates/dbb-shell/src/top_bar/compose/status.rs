@@ -1,13 +1,15 @@
-//! The status items of the right group: bell, battery, network, volume and display, placed from the screen edge inwards.
+//! The status items of the right group: bell, battery, network, volume, microphone and display, placed from the screen edge
+//! inwards.
 
 use dbb_win::{glyph::Glyph, text::TextStyle};
 
 use super::fit::Cursor;
 use super::{
-    place, Area, Geo, Inputs, Item, Label, Measure, BATTERY_GAP, BATTERY_PX, BELL_PX, DISPLAY_PX,
-    NETWORK_PX, VOLUME_PX,
+    place, Area, Geo, Inputs, Item, Label, Measure, MicBoxes, BATTERY_GAP, BATTERY_PX, BELL_PX,
+    DISPLAY_PX, MIC_DOT_INSET, MIC_DOT_PX, MIC_PX, NETWORK_PX, VOLUME_PX,
 };
 use crate::bar::Rect;
+use crate::microphone::MicView;
 
 /// What the status items add to the frame (each `None` when it is off or did not fit).
 pub(super) struct StatusItems {
@@ -16,11 +18,14 @@ pub(super) struct StatusItems {
     pub(super) battery_text: Option<Label>,
     pub(super) network: Option<(Rect, Glyph)>,
     pub(super) volume: Option<(Rect, Glyph)>,
+    pub(super) microphone: Option<MicBoxes>,
     pub(super) display: Option<Rect>,
 }
 
-/// The right group, from the edge inwards: bell, battery, network, volume, display. It never reaches the clock (or the logo
-/// when there is no clock): an item that does not fit, and every item after it, is left out.
+/// The right group, from the edge inwards: bell, battery, network, volume, microphone, display. It never reaches the clock
+/// (or the logo when there is no clock): an item that does not fit, and every item after it, is left out. The microphone is
+/// next to the speaker, which does not move for it; on a narrow bar it goes after the display item and the tray row, before
+/// the speaker.
 pub(super) fn items(
     i: &Inputs,
     measure: &dyn Measure,
@@ -43,7 +48,9 @@ pub(super) fn items(
     let volume = i.volume.and_then(|glyph| {
         glyph_item(g, cur, areas, Item::Volume, VOLUME_PX).map(|rect| (rect, glyph))
     });
-    // After the volume item: on a narrow bar the display item is the first status item to go.
+    // Left of the speaker, which stays where it is: the item comes and goes with the call, and only what is left of it shifts.
+    let microphone = i.microphone.and_then(|view| mic_item(g, cur, areas, view));
+    // After the microphone: on a narrow bar the display item is the first status item to go.
     let display = i
         .display
         .then(|| glyph_item(g, cur, areas, Item::Display, DISPLAY_PX))
@@ -54,8 +61,31 @@ pub(super) fn items(
         battery_text,
         network,
         volume,
+        microphone,
         display,
     }
+}
+
+/// The microphone: a glyph in a plate, and while an app captures the dot at the glyph's top-right corner (its centre
+/// [`MIC_DOT_INSET`] in from both edges of the box).
+fn mic_item(g: &Geo, cur: &mut Cursor, areas: &mut Vec<Area>, view: MicView) -> Option<MicBoxes> {
+    let glyph = glyph_item(g, cur, areas, Item::Microphone, MIC_PX)?;
+    let d = g.s(MIC_DOT_PX);
+    let (cx, cy) = (
+        glyph.right - g.s(MIC_DOT_INSET),
+        glyph.top + g.s(MIC_DOT_INSET),
+    );
+    let dot = view.dot.then(|| Rect {
+        left: cx - d / 2,
+        top: cy - d / 2,
+        right: cx - d / 2 + d,
+        bottom: cy - d / 2 + d,
+    });
+    Some(MicBoxes {
+        glyph,
+        kind: view.glyph,
+        dot,
+    })
 }
 
 /// An item that is one glyph in a plate (`px` at 100 %): its glyph box, or `None` when it does not fit.

@@ -13,20 +13,20 @@ pub const SLIDER_ROW_H: i32 = 44;
 /// The mute button: a square plate with the speaker in it.
 pub const MUTE_BTN: i32 = 30;
 pub const MUTE_ICON: i32 = 20;
-const MUTE_INSET: i32 = 4;
-const GAP: i32 = 8;
+pub(in crate::popover) const MUTE_INSET: i32 = 4;
+pub(in crate::popover) const GAP: i32 = 8;
 /// The slider's least width when the other rows are narrow.
-const TRACK_MIN_W: i32 = 130;
+pub(in crate::popover) const TRACK_MIN_W: i32 = 130;
 const TRACK_H: i32 = 4;
 pub const THUMB: i32 = 16;
 /// The current output's row, and how far the other outputs are indented under it.
 pub const CURRENT_H: i32 = 32;
-const INDENT: i32 = 12;
+pub(in crate::popover) const INDENT: i32 = 12;
 /// The hide button of a device row: its side and its distance from the row's right end.
-const HIDE_BTN: i32 = 20;
-const HIDE_INSET: i32 = 4;
+pub(in crate::popover) const HIDE_BTN: i32 = 20;
+pub(in crate::popover) const HIDE_INSET: i32 = 4;
 /// The chevron's box (the glyph is `CHEVRON_ICON` in it).
-const CHEVRON_BOX: i32 = 24;
+pub(in crate::popover) const CHEVRON_BOX: i32 = 24;
 pub const CHEVRON_ICON: i32 = 12;
 /// An app row: its first line, the "on <device>" line, the icon's plate and icon, the name column, the least track.
 pub const APP_H: i32 = 32;
@@ -138,14 +138,14 @@ pub struct Layout {
 }
 
 /// Rows stacked down the inside of the padding.
-struct Stack {
-    x: i32,
-    w: i32,
-    y: i32,
+pub(in crate::popover) struct Stack {
+    pub x: i32,
+    pub w: i32,
+    pub y: i32,
 }
 
 impl Stack {
-    fn next(&mut self, h: i32) -> IRect {
+    pub(in crate::popover) fn next(&mut self, h: i32) -> IRect {
         let r = IRect {
             x: self.x,
             y: self.y,
@@ -198,7 +198,7 @@ fn width(dpi: u32, widths: Widths) -> i32 {
     wanted.min(px(MAX_W, dpi).max(slider_min).max(apps_min))
 }
 
-fn square(r: IRect, side: i32, x: i32) -> IRect {
+pub(in crate::popover) fn square(r: IRect, side: i32, x: i32) -> IRect {
     IRect {
         x,
         y: r.y + (r.h - side) / 2,
@@ -271,7 +271,11 @@ impl Layout {
 }
 
 /// The master row: the mute button, the slider's band and track, the level's box and the pin.
-fn master(dpi: u32, widths: Widths, row: IRect) -> (IRect, IRect, IRect, IRect, IRect) {
+pub(in crate::popover) fn master(
+    dpi: u32,
+    widths: Widths,
+    row: IRect,
+) -> (IRect, IRect, IRect, IRect, IRect) {
     let (btn, gap, thumb) = (px(MUTE_BTN, dpi), px(GAP, dpi), px(THUMB, dpi));
     let mute = IRect {
         x: row.x + px(MUTE_INSET, dpi),
@@ -295,7 +299,7 @@ fn master(dpi: u32, widths: Widths, row: IRect) -> (IRect, IRect, IRect, IRect, 
     (mute, band, track_of(band, thumb, dpi), percent, pin)
 }
 
-fn track_of(band: IRect, thumb: i32, dpi: u32) -> IRect {
+pub(in crate::popover) fn track_of(band: IRect, thumb: i32, dpi: u32) -> IRect {
     let h = px(TRACK_H, dpi).max(1);
     IRect {
         x: band.x + thumb / 2,
@@ -305,7 +309,7 @@ fn track_of(band: IRect, thumb: i32, dpi: u32) -> IRect {
     }
 }
 
-fn list_box(dpi: u32, kind: RowKind, row: IRect) -> ListBox {
+pub(in crate::popover) fn list_box(dpi: u32, kind: RowKind, row: IRect) -> ListBox {
     let inset = px(style::ROW_PAD_X, dpi);
     let side = px(style::ICON, dpi);
     let btn = px(HIDE_BTN, dpi);

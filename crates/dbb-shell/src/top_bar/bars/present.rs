@@ -114,6 +114,7 @@ fn compose_frame(
         bell: settings.top_bar.notification_icon,
         volume: status.volume,
         display: status.display,
+        microphone: status.microphone,
         network: status.network,
         battery: status.battery.clone(),
         tray: status.tray.as_ref().map(|t| TrayRow {
