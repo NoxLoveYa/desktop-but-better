@@ -188,6 +188,8 @@ impl Session {
             Kind::Calc => self.answer.iter().map(|a| copy_item(&a.text)).collect(),
             // A power row acts through Enter (the "anyway" twin must never run plain): no menu.
             Kind::Action => Vec::new(),
+            // Menus of windows and command rows come with the session integration (E4).
+            Kind::Window | Kind::Command | Kind::Process | Kind::Web => Vec::new(),
         }
     }
 

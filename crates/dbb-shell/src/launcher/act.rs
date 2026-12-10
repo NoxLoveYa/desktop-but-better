@@ -166,6 +166,15 @@ pub(super) fn run(cx: &mut Ctx, intent: Intent) -> Option<AppRequest> {
                 .record(&fold_text(&query).text, &key, cx.day, cx.now);
         }
         Intent::FileQuery { generation, sql } => file_query(cx, generation, sql),
+        // The window and command intents are wired by the shell packages (E5, E6); the model does not send them yet.
+        Intent::Switch { .. }
+        | Intent::CloseWindow { .. }
+        | Intent::Run { .. }
+        | Intent::ForgetRun { .. }
+        | Intent::EndProcesses { .. }
+        | Intent::EndElevated { .. }
+        | Intent::OpenUrl { .. }
+        | Intent::Need(_) => log::debug!("launcher: an intent without a runner was dropped"),
     }
     None
 }

@@ -20,8 +20,16 @@ const fn kind_bonus(kind: Kind) -> i32 {
     match kind {
         Kind::App => 30,
         Kind::ControlPanel | Kind::Place => -20,
+        Kind::Window => -30,
         Kind::Action => -50,
-        Kind::Setting | Kind::Recent | Kind::File | Kind::Calc => 0,
+        // Command rows are not ranked against the catalog.
+        Kind::Setting
+        | Kind::Recent
+        | Kind::File
+        | Kind::Calc
+        | Kind::Command
+        | Kind::Process
+        | Kind::Web => 0,
     }
 }
 

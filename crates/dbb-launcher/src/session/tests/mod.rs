@@ -30,6 +30,7 @@ pub(super) fn facts() -> Facts {
         decimal: '.',
         now_day: 100,
         apps_loaded: true,
+        ..Facts::default()
     }
 }
 

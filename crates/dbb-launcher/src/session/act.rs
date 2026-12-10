@@ -97,6 +97,8 @@ impl Session {
                     launch: Target::Path(path.to_owned()),
                 });
             }
+            // Built by the window and command packages (E4); no row of these kinds exists yet.
+            Kind::Window | Kind::Command | Kind::Process | Kind::Web => return,
         }
         o.close = true;
     }

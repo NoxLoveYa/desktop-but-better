@@ -357,6 +357,7 @@ impl Launcher {
             decimal: self.decimal,
             now_day: self.os.today(),
             apps_loaded: self.apps_list.is_some(),
+            ..Facts::default()
         }
     }
 

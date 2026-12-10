@@ -18,7 +18,8 @@ fn section_of(kind: Kind) -> Option<Section> {
         Kind::Setting | Kind::ControlPanel => Some(Section::Settings),
         Kind::Place => Some(Section::Places),
         Kind::Action => Some(Section::Actions),
-        Kind::Recent | Kind::File | Kind::Calc => None,
+        Kind::Window => Some(Section::Windows),
+        Kind::Recent | Kind::File | Kind::Calc | Kind::Command | Kind::Process | Kind::Web => None,
     }
 }
 
