@@ -25,7 +25,8 @@ impl TopBars {
             .microphone
             .then(|| microphone::view(settings.top_bar.microphone_show, &state))
             .flatten();
-        if self.mic_tip.changed(|| Some(microphone::tip_line(&state))) {
+        let tip = || Some(microphone::tip_line(&state, mic::level_wanted()));
+        if self.mic_tip.changed(tip) {
             tip::hide(HWND(msgs::app_hwnd() as *mut _));
         }
         if view != self.status.microphone {
@@ -75,7 +76,7 @@ impl TopBars {
             .get(device)
             .and_then(|s| s.geometry)
             .map_or(96, |g| g.dpi);
-        let text = microphone::tip_line(&mic::state());
+        let text = microphone::tip_line(&mic::state(), mic::level_wanted());
         let (cx, y) = tray_row::anchor_of(plate);
         tip::show(
             HWND(msgs::app_hwnd() as *mut _),

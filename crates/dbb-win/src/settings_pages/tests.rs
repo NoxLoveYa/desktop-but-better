@@ -96,6 +96,41 @@ fn vet_refuses_files_outside_the_windows_directory() {
 }
 
 #[test]
+fn an_untrusted_name_may_be_a_package_reference_or_a_file_under_system32() {
+    let pkg = format!("@{{windows?{REF}}}");
+    assert_eq!(vet_untrusted(&pkg, WIN), Some(pkg.clone()));
+    for ok in [
+        r"@C:\Windows\System32\shell32.dll,-21770",
+        r"@c:/windows/system32/x.dll,-1",
+        r"@%SystemRoot%\System32\AudioSes.dll,-203",
+        r"@%windir%\SYSTEM32\x.dll,-3",
+    ] {
+        assert!(vet_untrusted(ok, WIN).is_some(), "{ok}");
+    }
+}
+
+#[test]
+fn an_untrusted_name_is_refused_for_a_bare_file_or_a_folder_users_can_write_to() {
+    for bad in [
+        "@foo.dll,-1",
+        "@shell32.dll,-5",
+        r"@C:\Windows\Temp\x.dll,-1",
+        r"@C:\Windows\x.dll,-1",
+        r"@C:\Windows\System32x\x.dll,-1",
+        r"@C:\Windows\System32\..\Temp\x.dll,-1",
+        r"@C:\Users\me\evil.dll,-1",
+        r"@sub\x.dll,-1",
+        r"@..\x.dll,-1",
+        r"@%TEMP%\System32\x.dll,-1",
+        r"@@C:\Windows\System32\a.dll,-1@b.dll,-2",
+        "ms-resource:Name",
+        "Display",
+    ] {
+        assert_eq!(vet_untrusted(bad, WIN), None, "{bad}");
+    }
+}
+
+#[test]
 fn vet_refuses_multi_reference_strings() {
     assert_eq!(vet(r"@@C:\Windows\a.dll,-1@C:\Windows\b.dll,-2", WIN), None);
     assert_eq!(vet(r"@a.dll,-1@b.dll,-2", WIN), None);

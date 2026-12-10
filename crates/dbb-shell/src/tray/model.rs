@@ -201,9 +201,13 @@ impl Model {
 
     /// Logs an icon explorer owns (its uid, window, callback and tip) at `debug`, once for each tip it carries. The uid of
     /// explorer's microphone icon is not known yet (`docs/audio-items.md` 12.7, D7): hovering the microphone while an app
-    /// captures puts its tip in the log, and the uid next to it is the one to hide. Nothing is logged for other owners.
+    /// captures puts its tip in the log, and the uid next to it is the one to hide. Nothing is logged for other owners,
+    /// and nothing is done (no lock, no copy of the tip) unless debug logging is on.
     fn note_explorer_icon(&self, i: &Icon) {
-        if self.explorer_pid == 0 || i.owner_pid != self.explorer_pid {
+        if self.explorer_pid == 0
+            || i.owner_pid != self.explorer_pid
+            || !log::log_enabled!(log::Level::Debug)
+        {
             return;
         }
         let Ok(mut seen) = self.explorer_tips.lock() else {

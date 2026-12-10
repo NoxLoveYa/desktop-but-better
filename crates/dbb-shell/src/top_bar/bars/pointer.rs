@@ -149,6 +149,13 @@ impl TopBars {
         Some((rect, g.monitor))
     }
 
+    /// The horizontal screen span `(left, right)` of an item's slot on bar `device`, where the layout put it now; `None`
+    /// when the bar does not show the item. For the dev popover anchors (`--open-popover`).
+    pub(crate) fn item_span(&self, device: &str, item: Item) -> Option<(i32, i32)> {
+        self.plate_on_screen(device, item)
+            .map(|(r, _)| (r.left, r.right))
+    }
+
     /// The screen `y` of the bottom edge of bar `device`'s strip.
     fn bar_bottom(&self, device: &str) -> Option<i32> {
         let g = self.states.get(device)?.geometry?;

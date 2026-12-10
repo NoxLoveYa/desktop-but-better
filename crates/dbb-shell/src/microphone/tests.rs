@@ -91,16 +91,26 @@ fn no_capture_endpoint_shows_nothing_whatever_the_mode() {
 
 #[test]
 fn the_tip_says_muted_or_the_level_and_who_uses_the_mic() {
-    assert_eq!(tip_text(true, 80, &[]), "Microphone · Muted");
-    assert_eq!(tip_text(false, 80, &[]), "Microphone · 80 %");
+    assert_eq!(tip_text(true, Some(80), &[]), "Microphone · Muted");
+    assert_eq!(tip_text(false, Some(80), &[]), "Microphone · 80 %");
     let apps = ["Discord".to_string(), "OBS Studio".to_string()];
     assert_eq!(
-        tip_text(false, 5, &apps),
+        tip_text(false, Some(5), &apps),
         "Microphone · 5 % · in use by Discord, OBS Studio"
     );
     assert_eq!(
-        tip_text(true, 5, &apps[..1]),
+        tip_text(true, Some(5), &apps[..1]),
         "Microphone · Muted · in use by Discord"
+    );
+}
+
+#[test]
+fn the_tip_leaves_the_level_out_when_it_is_not_live() {
+    assert_eq!(tip_text(false, None, &[]), "Microphone");
+    assert_eq!(tip_text(true, None, &[]), "Microphone · Muted");
+    assert_eq!(
+        tip_text(false, None, &["Discord".to_string()]),
+        "Microphone · in use by Discord"
     );
 }
 
@@ -119,7 +129,15 @@ fn the_tip_line_names_each_app_once_and_leaves_the_ignored_out() {
         ],
     );
     assert_eq!(unique_users(&s).len(), 3, "one row per app");
-    assert_eq!(tip_line(&s), "Microphone · 80 % · in use by Discord, Obs");
+    assert_eq!(
+        tip_line(&s, true),
+        "Microphone · 80 % · in use by Discord, Obs"
+    );
+    assert_eq!(
+        tip_line(&s, false),
+        "Microphone · in use by Discord, Obs",
+        "the popover is closed: the level is an old one"
+    );
 }
 
 #[test]
@@ -155,6 +173,24 @@ fn ignoring_adds_the_image_name_once_and_restoring_takes_it_out() {
         "not on the list"
     );
     assert!(ignore_with(&none, "", true).is_empty(), "no name, no entry");
+}
+
+#[test]
+fn a_failed_registration_is_reported_once_for_each_text() {
+    let mut reported = None;
+    assert!(warn_once(&mut reported, "Ctrl+Alt+M"), "the first failure");
+    assert!(
+        !warn_once(&mut reported, "Ctrl+Alt+M"),
+        "a retry of the same text"
+    );
+    assert!(!warn_once(&mut reported, "Ctrl+Alt+M"));
+    assert!(warn_once(&mut reported, "Pause"), "another text");
+    assert!(!warn_once(&mut reported, "Pause"));
+    reported = None;
+    assert!(
+        warn_once(&mut reported, "Pause"),
+        "after a text that worked"
+    );
 }
 
 #[test]

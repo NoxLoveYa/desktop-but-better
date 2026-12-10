@@ -29,5 +29,36 @@ pub fn roles_to_set(old_console: Option<&str>, old_comms: Option<&str>) -> Roles
     }
 }
 
+/// One role a switch moves and the device that held it before (`None`: it had none).
+pub type Step = (ERole, Option<String>);
+
+impl Roles {
+    /// The roles in the order they are set, each with its default before the switch (`previous` reads it).
+    pub fn steps(self, previous: impl Fn(ERole) -> Option<String>) -> Vec<Step> {
+        self.list().into_iter().map(|r| (r, previous(r))).collect()
+    }
+}
+
+/// Gives `id` every role of `steps` through `set`, in order, all or nothing: when a role fails, the roles already moved
+/// go back to their previous device (`set` again; a role that had none stays, and an error of the undo is ignored),
+/// and the error of the failed role is the result. So a failed switch never leaves the roles split between two devices.
+pub fn apply<E>(
+    id: &str,
+    steps: &[Step],
+    mut set: impl FnMut(&str, ERole) -> Result<(), E>,
+) -> Result<(), E> {
+    for (done, (role, _)) in steps.iter().enumerate() {
+        if let Err(e) = set(id, *role) {
+            for (role, before) in &steps[..done] {
+                if let Some(before) = before.as_deref().filter(|b| *b != id) {
+                    let _ = set(before, *role);
+                }
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

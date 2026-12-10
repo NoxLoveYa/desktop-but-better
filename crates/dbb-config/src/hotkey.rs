@@ -29,7 +29,8 @@ fn modifier(word: &str) -> Option<u32> {
     }
 }
 
-/// The virtual-key code of a key word (lower case): `a`-`z`, `0`-`9`, `f1`-`f24` and the named keys.
+/// The virtual-key code of a key word (lower case): `a`-`z`, `0`-`9`, `f1`-`f24` and the named keys. Whether the key
+/// may stand alone is [`needs_no_modifier`].
 fn key(word: &str) -> Option<u32> {
     let named = match word {
         "pause" => Some(0x13),
@@ -58,8 +59,15 @@ fn key(word: &str) -> Option<u32> {
     }
 }
 
+/// Whether a key may be registered with no modifier: Pause, ScrollLock and F13-F24 are keys nobody types with. Any
+/// other key alone would be taken from every program (`M` could not be typed anywhere).
+fn needs_no_modifier(vk: u32) -> bool {
+    matches!(vk, 0x13 | 0x91 | 0x7C..=0x87)
+}
+
 /// Parses a shortcut. `None` for the empty text (no shortcut) and for anything that is not the grammar: an unknown key
-/// or modifier, a repeated modifier, an empty part (`Ctrl++M`, `Ctrl+`), a text with only modifiers.
+/// or modifier, a repeated modifier, an empty part (`Ctrl++M`, `Ctrl+`), a text with only modifiers, a key without a
+/// modifier that is not Pause, ScrollLock or F13-F24.
 pub fn parse(text: &str) -> Option<Hotkey> {
     let lower = text.trim().to_ascii_lowercase();
     let mut parts: Vec<&str> = lower.split('+').map(str::trim).collect();
@@ -72,7 +80,7 @@ pub fn parse(text: &str) -> Option<Hotkey> {
         }
         mods |= bit;
     }
-    Some(Hotkey { mods, vk })
+    (mods != 0 || needs_no_modifier(vk)).then_some(Hotkey { mods, vk })
 }
 
 /// Whether `text` is a value of the key: no shortcut (empty) or a shortcut [`parse`] takes.
