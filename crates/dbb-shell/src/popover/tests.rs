@@ -125,6 +125,7 @@ fn a_request_hands_out_its_anchor() {
     assert_eq!(Request::Volume { anchor: a }.anchor(), a);
     assert_eq!(Request::Network { anchor: a }.anchor(), a);
     assert_eq!(Request::Battery { anchor: a }.anchor(), a);
+    assert_eq!(Request::Display { anchor: a }.anchor(), a);
     assert_eq!(Request::Tray { anchor: a }.anchor(), a);
     assert_eq!(Request::Media { anchor: a }.anchor(), a);
 }
@@ -151,6 +152,8 @@ fn each_widget_has_its_own_pin_id_and_the_dev_flag_names_them() {
             "--pin-popover {id}"
         );
     }
+    // The display popover joins the dev flag's list with the app wiring (WP6).
+    assert_eq!(Request::Display { anchor: a }.id(), "display");
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! volume.rs     Volume      the volume item's popover: mute, slider, output devices, link to the sound settings
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
+//! display/      DisplayPopover  the display item's popover: brightness, HDR, display mode; `confirm.rs` keeps or reverts a change
 //! tray.rs       Tray        the tray chevron's popover: the icons of the background apps (`top_bar.tray`, `crate::tray`)
 //! media.rs      Media       the media item's popover: what is playing and its controls (`crate::media`)
 //! window_list/  WindowList  the dock's window list: the windows of an app as cards with live thumbnails (not pinnable)
@@ -33,6 +34,7 @@
 pub mod about;
 pub mod battery;
 pub mod calendar;
+pub mod display;
 pub mod media;
 pub mod network;
 pub mod pin;
@@ -98,6 +100,8 @@ pub enum Request {
     Network { anchor: Anchor },
     /// The level, the time left and the power mode, under the battery item.
     Battery { anchor: Anchor },
+    /// Brightness, HDR and the display mode, under the display item.
+    Display { anchor: Anchor },
     /// The icons of the background apps, under the tray chevron.
     Tray { anchor: Anchor },
     /// What is playing, its cover and its controls, under the media item.
@@ -117,6 +121,7 @@ impl Request {
             | Request::Volume { anchor }
             | Request::Network { anchor }
             | Request::Battery { anchor }
+            | Request::Display { anchor }
             | Request::Tray { anchor }
             | Request::Media { anchor }
             | Request::Windows { anchor }
@@ -132,6 +137,7 @@ impl Request {
             Request::Volume { .. } => "volume",
             Request::Network { .. } => "network",
             Request::Battery { .. } => "battery",
+            Request::Display { .. } => "display",
             Request::Tray { .. } => "tray",
             Request::Media { .. } => "media",
             Request::Windows { .. } => "windows",
@@ -331,6 +337,7 @@ fn open_as(
                 battery::Battery::new(anchor, work, dpi),
                 pinned,
             )),
+            Request::Display { .. } => display::make(anchor, work, dpi, pinned),
             Request::Tray { .. } => {
                 Box::new(pin::Pin::new(tray::Tray::new(anchor, work, dpi), pinned))
             }

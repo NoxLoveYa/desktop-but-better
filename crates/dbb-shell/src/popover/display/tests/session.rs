@@ -1,0 +1,219 @@
+use super::*;
+use crate::popover::display::model::REMOTE_LINE;
+
+#[test]
+fn opening_reads_every_display_validates_and_watches_the_colour_events() {
+    let (mut p, w) = two_displays();
+    assert!(log(&w).is_empty(), "building the popover touches no worker");
+    p.opened();
+    assert_eq!(
+        log(&w),
+        [
+            "session true 2",
+            "read Dell U2723QE",
+            "read LG 27GL850",
+            "validate",
+            "watch 2"
+        ]
+    );
+    p.closed(CloseReason::Content);
+    assert_eq!(log(&w), ["session false 2"]);
+    // A second close does nothing.
+    p.closed(CloseReason::Dismissed);
+    assert!(log(&w).is_empty());
+}
+
+#[test]
+fn a_remote_session_shows_one_line_and_the_settings_row_and_starts_nothing() {
+    let w = world(vec![display(1, "A", Hdr::Off)]);
+    w.borrow_mut().remote = true;
+    let mut p = popover_in(&w);
+    assert_eq!(p.model.intro, Some(REMOTE_LINE));
+    assert!(p.model.displays.is_empty() && p.model.modes.is_empty());
+    assert_eq!(focus_order(&p.model), [Target::Settings]);
+    p.opened();
+    p.closed(CloseReason::Content);
+    assert!(log(&w).is_empty(), "no worker starts");
+    // The wheel does nothing; the settings row still opens the page.
+    let (x, y) = screen(&p, p.layout.title);
+    assert!(!p.event(Event::Wheel { x, y, delta: 120 }).redraw);
+    assert!(click(&mut p, p.layout.settings).close);
+    assert_eq!(log(&w), ["settings"]);
+}
+
+#[test]
+fn the_mode_block_is_hidden_until_two_modes_validate() {
+    let w = world(vec![display(1, "Only", Hdr::Unsupported)]);
+    let mut p = popover_in(&w);
+    assert!(p.model.modes.is_empty() && p.layout.modes.is_empty());
+    w.borrow_mut().modes = Some(modes(&[Topology::Internal]));
+    assert!(!p.external_changed().redraw, "one mode is no choice");
+    assert!(p.model.modes.is_empty());
+    let before = p.layout.h;
+    w.borrow_mut().modes = Some(modes(&[Topology::Internal, Topology::Extend]));
+    assert!(p.external_changed().redraw);
+    assert_eq!(p.model.modes.len(), 4);
+    assert!(p.layout.h > before, "the popover grew and was placed again");
+    assert_eq!(p.glass.bottom - p.glass.top, p.layout.h);
+}
+
+#[test]
+fn the_current_mode_has_the_check_and_dimmed_rows_are_marked() {
+    let (p, _) = two_displays();
+    let labels: Vec<_> = p.model.modes.iter().map(|m| m.label).collect();
+    assert_eq!(
+        labels,
+        ["PC screen only", "Duplicate", "Extend", "Second screen only"]
+    );
+    let current: Vec<_> = p.model.modes.iter().map(|m| m.current).collect();
+    assert_eq!(current, [false, false, true, false]);
+}
+
+#[test]
+fn unsupported_and_failing_monitors_show_their_rows() {
+    let w = world(vec![
+        display(1, "A", Hdr::Unsupported),
+        display(2, "B", Hdr::Unsupported),
+        display(3, "C", Hdr::Unsupported),
+    ]);
+    {
+        let mut w = w.borrow_mut();
+        w.brightness[0].1 = Brightness::Unsupported;
+        w.brightness[1].1 = Brightness::Checking { cached: None };
+        w.brightness[2].1 = Brightness::NotResponding;
+    }
+    let mut p = popover_in(&w);
+    assert_eq!(p.model.displays[0].slider, Slider::Unsupported);
+    assert!(p.layout.displays[0].band.is_none());
+    assert_eq!(
+        p.model.displays[1].slider,
+        Slider::Busy {
+            percent: 50,
+            label: "Checking…"
+        }
+    );
+    assert_eq!(
+        p.model.displays[2].slider,
+        Slider::Busy {
+            percent: 50,
+            label: "No answer"
+        }
+    );
+    // A dimmed slider takes no input.
+    let (x, y) = screen(&p, p.layout.displays[1].row);
+    p.event(Event::MouseDown {
+        x,
+        y,
+        primary: true,
+    });
+    assert!(log(&w).is_empty() && p.dragging.is_none());
+    // The monitor answers: the slider comes alive at its level.
+    w.borrow_mut().brightness[1].1 = Brightness::Level { percent: 20 };
+    p.external_changed();
+    assert_eq!(p.model.displays[1].slider, Slider::Level(20));
+}
+
+#[test]
+fn a_monitor_that_stops_answering_keeps_the_level_the_user_put_there() {
+    let (mut p, w) = two_displays();
+    let (x, y) = at_slider(&p, 0, 70);
+    p.event(Event::MouseDown {
+        x,
+        y,
+        primary: true,
+    });
+    p.event(Event::MouseUp {
+        x,
+        y,
+        primary: true,
+    });
+    w.borrow_mut().brightness[0].1 = Brightness::NotResponding;
+    p.external_changed();
+    assert_eq!(
+        p.model.displays[0].slider,
+        Slider::Busy {
+            percent: 70,
+            label: "No answer"
+        }
+    );
+}
+
+fn at_slider(p: &DisplayPopover, i: usize, percent: i32) -> (i32, i32) {
+    let t = p.layout.displays[i].track;
+    (p.glass.left + t.x + t.w * percent / 100, p.glass.top + t.y)
+}
+
+#[test]
+fn the_bars_own_monitor_comes_first() {
+    let mut list = vec![
+        display(1, "Main", Hdr::Off),
+        display(2, "Other", Hdr::Off),
+        display(3, "Third", Hdr::Off),
+    ];
+    model::bar_first(&mut list, Some(0x20));
+    let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Other", "Main", "Third"]);
+    // No bar, or one that is no display: the order stays.
+    model::bar_first(&mut list, None);
+    model::bar_first(&mut list, Some(0x99));
+    assert_eq!(list[0].name, "Other");
+}
+
+#[test]
+fn a_hdr_failure_and_a_mode_failure_show_once() {
+    let (mut p, w) = two_displays();
+    let target = p.displays[0].target;
+    w.borrow_mut().news = News {
+        mode_error: Some((Topology::Extend, Win32Error(1610))),
+        hdr_failed: vec![target],
+    };
+    assert!(p.external_changed().redraw);
+    assert_eq!(p.model.displays[0].note, Some(model::NOTE_FAILED));
+    assert_eq!(
+        p.model.mode_line.as_deref(),
+        Some("Windows could not switch to Extend (error 1610)")
+    );
+    // A new switch attempt clears the HDR note.
+    let pill = p.layout.displays[0].pill.unwrap();
+    click(&mut p, pill);
+    assert_eq!(p.model.displays[0].note, None);
+}
+
+#[test]
+fn a_display_change_while_open_reads_the_new_displays() {
+    let (mut p, w) = two_displays();
+    p.opened();
+    log(&w);
+    w.borrow_mut().displays.push(display(3, "Third", Hdr::Off));
+    w.borrow_mut()
+        .brightness
+        .push(("path-3".into(), Brightness::Level { percent: 10 }));
+    assert!(p.external_changed().redraw);
+    assert_eq!(p.model.displays.len(), 3);
+    assert_eq!(
+        log(&w),
+        [
+            "session true 3",
+            "read Dell U2723QE",
+            "read LG 27GL850",
+            "read Third",
+            "validate",
+            "watch 3"
+        ]
+    );
+    // More displays than the popover fits are left out.
+    for n in 4..=6 {
+        w.borrow_mut().displays.push(display(n, "More", Hdr::Off));
+    }
+    p.external_changed();
+    assert_eq!(p.model.displays.len(), model::MAX_DISPLAYS);
+}
+
+#[test]
+fn the_popover_expects_the_changes_its_own_hdr_write_causes() {
+    let (mut p, w) = two_displays();
+    assert!(!p.expects_system_change(None));
+    w.borrow_mut().expects = true;
+    assert!(p.expects_system_change(None));
+    assert!(p.expects_system_change(Some(144)));
+}
