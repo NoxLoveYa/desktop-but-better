@@ -2,14 +2,15 @@
 //! (`crate::stats::Shown`, with the hysteresis) and what the GPU reports, the segments `compose` places.
 //!
 //! Text style: one segment per value in the order CPU, memory, GPU, GPU temperature, network, each with the widest text it can
-//! take (the cell's width, never the value's). The temperature is in °F when `top_bar.stats_temp_unit` says so. Graph
+//! take (the cell's width, never the value's); `compose` draws the glyph of each kind. The temperature is in °F when
+//! `top_bar.stats_temp_unit` says so. Graph
 //! style: the percentages become a row of [`SPARK_BARS`] small bars of the last samples; the temperature and the network stay
 //! text.
 
 use dbb_config::{StatsStyle, StatsTempUnit, TopBar};
 use dbb_win::stats::{Info, Sample, Support};
 
-use super::compose::{StatSegment, StatsInputs, SPARK_BARS};
+use super::compose::{StatKind, StatSegment, StatsInputs, SPARK_BARS};
 use crate::stats::{self, Shown};
 
 /// The text of a value that is not read yet.
@@ -39,29 +40,29 @@ fn segments(top: &TopBar, shown: &Shown, info: &Info, history: &[Sample]) -> Opt
     let graph = top.stats_style == StatsStyle::Graph;
     let gpu = info.gpu_load != Support::No;
     let temp = info.gpu_temp != Support::No;
-    let percent = |label: &str, value: Option<u8>, pick: fn(&Sample) -> Option<f32>| {
-        let mut s = percent_segment(label, value);
+    let percent = |kind: StatKind, value: Option<u8>, pick: fn(&Sample) -> Option<f32>| {
+        let mut s = percent_segment(kind, value);
         s.graph = graph.then(|| spark_bars(history, pick));
         s
     };
     let mut segments = Vec::new();
     if top.stats_cpu {
-        segments.push(percent("CPU", shown.cpu, |s| s.cpu));
+        segments.push(percent(StatKind::Cpu, shown.cpu, |s| s.cpu));
     }
     if top.stats_ram {
-        segments.push(percent("RAM", shown.ram, |s| {
+        segments.push(percent(StatKind::Ram, shown.ram, |s| {
             s.ram_used
                 .zip(s.ram_total)
                 .map(|(used, total)| stats::share(used, total))
         }));
     }
     if top.stats_gpu && gpu {
-        segments.push(percent("GPU", shown.gpu, |s| s.gpu));
+        segments.push(percent(StatKind::Gpu, shown.gpu, |s| s.gpu));
     }
     if top.stats_gpu_temp && temp {
         let text = shown.temp_c.map(|t| stats::temperature(t, fahrenheit));
         segments.push(segment(
-            "",
+            StatKind::GpuTemp,
             text,
             stats::temperature_widest(fahrenheit),
             None,
@@ -69,24 +70,24 @@ fn segments(top: &TopBar, shown: &Shown, info: &Info, history: &[Sample]) -> Opt
     }
     if top.stats_net {
         let speeds = shown.net.as_ref().map(|(d, u)| stats::network(d, u));
-        segments.push(segment("", speeds, WIDEST_NET, None));
+        segments.push(segment(StatKind::Net, speeds, WIDEST_NET, None));
     }
     (!segments.is_empty()).then_some(StatsInputs { segments })
 }
 
 /// A percentage: `12%`, the widest `100%`.
-fn percent_segment(label: &str, value: Option<u8>) -> StatSegment {
-    segment(label, value.map(stats::percent), WIDEST_PERCENT, None)
+fn percent_segment(kind: StatKind, value: Option<u8>) -> StatSegment {
+    segment(kind, value.map(stats::percent), WIDEST_PERCENT, None)
 }
 
 fn segment(
-    label: &str,
+    kind: StatKind,
     value: Option<String>,
     widest: &str,
     graph: Option<[u8; SPARK_BARS]>,
 ) -> StatSegment {
     StatSegment {
-        label: label.to_string(),
+        kind,
         value: value.unwrap_or_else(|| UNREAD.to_string()),
         widest: widest.to_string(),
         graph,

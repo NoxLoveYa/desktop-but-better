@@ -155,7 +155,7 @@ pub(super) fn paint(
     });
     let dot = dot_colour(hc_text);
     paint_labels(glass, frame, colours);
-    paint_stats(glass, frame, colours);
+    paint_stats(glass, frame, glyphs, colours);
     paint_plates(glass, frame, pointer, bar_ink);
     paint_glyphs(glass, frame, glyphs, colours, (moving, dot));
     tray_icon_quads(glass, frame, tray, colours.0);

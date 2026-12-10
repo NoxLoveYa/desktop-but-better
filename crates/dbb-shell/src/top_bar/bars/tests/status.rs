@@ -3,7 +3,7 @@
 use dbb_win::text::TextStyle;
 
 use super::*;
-use crate::top_bar::compose::{self, SparkBox, StatSegment, StatsInputs, SPARK_BARS};
+use crate::top_bar::compose::{self, SparkBox, StatKind, StatSegment, StatsInputs, SPARK_BARS};
 
 /// 7 px per character.
 struct Fake;
@@ -17,7 +17,7 @@ impl Measure for Fake {
 
 fn frame(stats: bool) -> Frame {
     let segment = StatSegment {
-        label: "CPU".into(),
+        kind: StatKind::Cpu,
         value: "1%".into(),
         widest: "100%".into(),
         graph: None,
@@ -85,7 +85,7 @@ fn a_text_that_did_not_change_draws_nothing_again() {
     assert!(bars.status.keyboard.is_none() && bars.status.bluetooth.is_none());
     let stats = Some(StatsInputs {
         segments: vec![StatSegment {
-            label: String::new(),
+            kind: StatKind::GpuTemp,
             value: "62°".into(),
             widest: "100°".into(),
             graph: None,

@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! [Windows] Finder  Documents - Projects…   Fri 4 Dec 21:42   [stats] [display] [speaker] [bluetooth] [network] [battery 83%] [FR] [bell]
-//!   logo    name    title (70 %, ellipsis)   clock, centred   CPU 12%  sun      volume    bluetooth   network    battery      keyboard bell
+//!   logo    name    title (70 %, ellipsis)   clock, centred   chip 12%  sun      volume    bluetooth   network    battery      keyboard bell
 //! ```
 //!
 //! The clock is centred on the bar. The status items (the tray row, stats, display, microphone, volume, Bluetooth, network,
@@ -36,7 +36,10 @@ mod tray;
 pub use background::{background, background_shown, strip_line};
 pub use left::left_text;
 pub use media::{MediaBoxes, SliderBoxes, COVER_PX as MEDIA_COVER_PX};
-pub use stats::{SparkBox, StatSegment, StatsInputs, StatsPlaced, SPARK_BARS};
+pub use stats::{
+    SparkBox, StatKind, StatSegment, StatsInputs, StatsPlaced, DIVIDER_OPACITY, MAX_STAT_GLYPHS,
+    SPARK_BARS,
+};
 
 use fit::Cursor;
 use left::{centre_clock, left_texts};

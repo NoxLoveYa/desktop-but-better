@@ -12,6 +12,7 @@ mod audio;
 mod battery;
 mod display;
 mod peripherals;
+mod stats;
 
 use battery::{battery, Mark};
 use display::brightness;
@@ -492,6 +493,7 @@ impl Glyph {
             | Self::EyeSlash
             | Self::Ignore
             | Self::Restore => audio::ops(self),
+            Self::StatCpu | Self::StatGpu | Self::StatMemory | Self::StatTemp => stats::ops(self),
             // The Bluetooth rune and the device kinds: `peripherals::ops` names them all.
             _ => peripherals::ops(self),
         }

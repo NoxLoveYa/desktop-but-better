@@ -53,7 +53,7 @@ use media_state::MediaDraw;
 use slots::*;
 use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
 
-use super::compose::{Frame, Inputs, Item, Measure, StatsInputs};
+use super::compose::{Frame, Inputs, Item, Measure, StatsInputs, MAX_STAT_GLYPHS};
 use super::input::{self, Button};
 use super::style::Ink;
 use super::tray_motion::live;
@@ -297,6 +297,9 @@ struct GlyphPx {
     /// image, 0: none).
     media_cover: (u64, u32),
     media_icon: usize,
+    /// The stats item's glyph images (0: none) and the glyph each holds: the glyph of a slot changes with the settings.
+    stats: [u32; MAX_STAT_GLYPHS],
+    stats_glyph: [Option<Glyph>; MAX_STAT_GLYPHS],
 }
 
 /// The tray row as the bars show it: the icons (the model's visible ones, in the order apps added them). Whether a bar shows
