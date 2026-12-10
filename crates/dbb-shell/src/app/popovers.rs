@@ -170,6 +170,10 @@ impl App {
             DevPopover::Tray => (strip.right - 296, strip.right - 264),
             // The display item is left of the speaker; the tray row and the media item are left of it.
             DevPopover::Display => (strip.right - 328, strip.right - 296),
+            // Rough places for the debugging flags only: the keyboard, Bluetooth and stats items are somewhere in the right group.
+            DevPopover::Keyboard => (strip.right - 360, strip.right - 328),
+            DevPopover::Bluetooth => (strip.right - 392, strip.right - 360),
+            DevPopover::Stats => (strip.right - 456, strip.right - 392),
             // The media item is the innermost of the right group, left of the tray row.
             DevPopover::Media => (strip.right - 452, strip.right - 336),
         };
@@ -192,6 +196,9 @@ impl App {
                 DevPopover::Battery => crate::popover::Request::Battery { anchor: centred },
                 DevPopover::Tray => crate::popover::Request::Tray { anchor: centred },
                 DevPopover::Display => crate::popover::Request::Display { anchor: centred },
+                DevPopover::Keyboard => crate::popover::Request::Keyboard { anchor: centred },
+                DevPopover::Bluetooth => crate::popover::Request::Bluetooth { anchor: centred },
+                DevPopover::Stats => crate::popover::Request::Stats { anchor: centred },
                 DevPopover::Media => crate::popover::Request::Media { anchor: centred },
             },
             pinned,

@@ -6,6 +6,7 @@ mod media;
 mod motion;
 mod plates;
 mod slider;
+mod status;
 mod tray;
 mod wallpaper;
 
@@ -27,6 +28,16 @@ fn the_click_table() {
     assert_eq!(action(Right, Item::Display), None);
     assert_eq!(action(Left, Item::Network), Some(Action::NetworkPopover));
     assert_eq!(action(Right, Item::Network), None);
+    // The keyboard language, the Bluetooth rune and the stats open their popovers with a left click; a right click does nothing.
+    assert_eq!(action(Left, Item::Keyboard), Some(Action::KeyboardPopover));
+    assert_eq!(action(Right, Item::Keyboard), None);
+    assert_eq!(
+        action(Left, Item::Bluetooth),
+        Some(Action::BluetoothPopover)
+    );
+    assert_eq!(action(Right, Item::Bluetooth), None);
+    assert_eq!(action(Left, Item::Stats), Some(Action::StatsPopover));
+    assert_eq!(action(Right, Item::Stats), None);
     assert_eq!(action(Left, Item::Battery), Some(Action::BatteryPopover));
     assert_eq!(action(Right, Item::Battery), None);
     // The chevron shows or hides the icons; the popover with all of them is behind a right click and the "more" item.
@@ -47,7 +58,45 @@ fn the_status_items_start_hidden() {
     let s = Status::default();
     assert!(s.volume.is_none() && s.network.is_none() && s.battery.is_none() && s.tray.is_none());
     assert!(!s.display);
+    assert!(s.bluetooth.is_none() && s.keyboard.is_none() && s.stats.is_none());
     assert!(TopBars::new().status == s);
+}
+
+#[test]
+fn the_keyboard_bluetooth_and_stats_items_have_slots_of_their_own() {
+    // None of the three has a wheel, and none has a plate among the first eight (`ITEMS` is full).
+    for item in [Item::Keyboard, Item::Bluetooth, Item::Stats] {
+        assert!(!ITEMS.contains(&item), "{item:?}");
+    }
+    use crate::top_bar::compose::SPARK_BARS;
+    let plates = [QUAD_KEYBOARD_PLATE, QUAD_BLUETOOTH_PLATE, QUAD_STATS_PLATE];
+    let quads = plates
+        .into_iter()
+        .chain([QUAD_BLUETOOTH, QUAD_BLUETOOTH_SHADOW]);
+    let sparks = (0..MAX_SPARKS * SPARK_BARS).map(|n| QUAD_SPARK + n);
+    let mut all: Vec<usize> = quads.chain(sparks).collect();
+    for slot in &all {
+        assert!(
+            *slot > QUAD_DISPLAY_SHADOW && *slot < QUAD_TRAY_PLATE,
+            "quad {slot} is free"
+        );
+    }
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(
+        all.len(),
+        5 + MAX_SPARKS * SPARK_BARS,
+        "no slot is used twice"
+    );
+    const { assert!(IMAGE_BLUETOOTH > IMAGE_DISPLAY && IMAGE_BLUETOOTH < IMAGE_TRAY_ICON) };
+    // The texts: the keyboard's, then the stats' labels and values, after the bar's own six.
+    const { assert!(TEXT_KEYBOARD > TEXT_MEDIA_ARTIST && TEXT_STATS > TEXT_KEYBOARD) };
+    const {
+        assert!(
+            MAX_STATS_TEXTS >= 2 * 5,
+            "five values, each a label and a text"
+        )
+    };
 }
 
 #[test]

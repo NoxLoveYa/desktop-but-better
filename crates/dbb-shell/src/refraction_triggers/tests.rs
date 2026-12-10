@@ -36,6 +36,46 @@ fn the_energy_saver_value_comes_from_the_notification_data() {
 }
 
 #[test]
+fn the_displays_state_comes_from_the_notification_data() {
+    let g = GUID_CONSOLE_DISPLAY_STATE;
+    // 0 off, 1 on, 2 dimmed: only a dark display is off.
+    for (value, on) in [(0u32, false), (1, true), (2, true)] {
+        assert_eq!(
+            displays_on_from(&g, &value.to_le_bytes()),
+            Some(on),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        displays_on_from(&g, &[1]),
+        None,
+        "a payload that is too short"
+    );
+    assert_eq!(
+        displays_on_from(&GUID_POWER_SAVING_STATUS, &1u32.to_le_bytes()),
+        None,
+        "another setting"
+    );
+    assert_eq!(
+        energy_saver_from(&g, &1u32.to_le_bytes()),
+        None,
+        "the displays are not the energy saver"
+    );
+    assert!(!is_battery_setting(&g));
+    // SAFETY: a null pointer is allowed by the contract.
+    assert_eq!(unsafe { displays_on_of(0) }, None);
+    assert_eq!(
+        (g.data1, g.data2, g.data3, g.data4),
+        (
+            0x6FE69556,
+            0x704A,
+            0x47A0,
+            [0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47]
+        )
+    );
+}
+
+#[test]
 fn the_battery_settings_are_the_level_and_the_source_and_nothing_else() {
     assert!(
         is_battery_setting(&GUID_BATTERY_PERCENTAGE_REMAINING)

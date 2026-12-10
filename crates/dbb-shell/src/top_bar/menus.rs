@@ -109,6 +109,42 @@ pub fn open_network(anchor: Anchor) {
     });
 }
 
+/// Click on the Bluetooth item: the Bluetooth popover, centred under the rune. Opens on the app's next turn of the loop.
+pub fn open_bluetooth(anchor: Anchor) {
+    log::debug!(
+        "bluetooth popover requested under {:?} on {}",
+        anchor.rect,
+        anchor.device
+    );
+    popover::submit(popover::Request::Bluetooth {
+        anchor: centred(&anchor),
+    });
+}
+
+/// Click on the keyboard item: the keyboard popover, centred under the language. Opens on the app's next turn of the loop.
+pub fn open_keyboard(anchor: Anchor) {
+    log::debug!(
+        "keyboard popover requested under {:?} on {}",
+        anchor.rect,
+        anchor.device
+    );
+    popover::submit(popover::Request::Keyboard {
+        anchor: centred(&anchor),
+    });
+}
+
+/// Click on the stats item: the stats popover, centred under the item. Opens on the app's next turn of the loop.
+pub fn open_stats(anchor: Anchor) {
+    log::debug!(
+        "stats popover requested under {:?} on {}",
+        anchor.rect,
+        anchor.device
+    );
+    popover::submit(popover::Request::Stats {
+        anchor: centred(&anchor),
+    });
+}
+
 /// Click on the battery item: the battery popover, centred under the item. Opens on the app's next turn of the loop.
 pub fn open_battery(anchor: Anchor) {
     log::debug!(

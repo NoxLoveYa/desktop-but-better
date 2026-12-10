@@ -28,6 +28,10 @@ impl App {
         self.monitors = new;
         // A display change ends the DDC workers; a mode that waits for its answer shows its question on a monitor that exists.
         self.display_monitors_changed(display_changed || !changes.is_empty());
+        if display_changed {
+            // The GPU the stats read is picked again (a display on another adapter, an eGPU).
+            self.status_display_changed();
+        }
         // A display change is a long stall for the system: the Alt+Tab hook may have been dropped. A scale or work-area
         // change that moves no monitor (`WM_APP_MONITORS` also comes from a DPI change of one bar) leaves it alone.
         if display_changed || !changes.is_empty() {
@@ -130,6 +134,8 @@ impl App {
         }
         self.sync_start_open(reading.start());
         self.read_foreground(&reading);
+        // The keyboard item shows the layout of the app now in front.
+        self.keyboard_foreground();
         // A maximise or snap (shell hook): the rectangle may not be final yet, read once more shortly. One-shot, set
         // only by those messages.
         if msgs::take_foreground_settle() {
@@ -382,6 +388,8 @@ impl App {
         if keys.iter().any(|k| k == "top_bar.display") {
             self.sync_display();
         }
+        // The keyboard layout, Bluetooth and stats items: their workers and what they show.
+        self.apply_status_settings(keys);
         if keys.iter().any(|k| k == "top_bar.tray") {
             self.sync_tray();
         } else if keys.iter().any(|k| k == "top_bar.tray_expanded") {

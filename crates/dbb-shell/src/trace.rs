@@ -48,6 +48,25 @@ pub fn media_tick() {
     count("media-ticks", 0);
 }
 
+/// One `WM_APP_KEYBOARD` was queued (`msgs::post_keyboard`): the idle check of `docs/status-items-extra.md` 9.1 reads
+/// `keyboard-posts`.
+#[inline]
+pub fn keyboard_post() {
+    count("keyboard-posts", 0);
+}
+
+/// One `WM_APP_BLUETOOTH` was queued (`msgs::post_bluetooth`): `bluetooth-posts`.
+#[inline]
+pub fn bluetooth_post() {
+    count("bluetooth-posts", 0);
+}
+
+/// One sample of the stats worker (`stats::start`'s notify, before the filter): `stats-ticks`.
+#[inline]
+pub fn stats_tick() {
+    count("stats-ticks", 0);
+}
+
 /// Logs `what` with the time since the start, when tracing is on (the steps of the startup).
 pub fn mark(what: &str) {
     if enabled() {

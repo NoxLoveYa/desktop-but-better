@@ -9,6 +9,9 @@
 //! network.rs    Network     the network item's popover: the connection, the Wi-Fi networks in range, link to the settings
 //! battery.rs    Battery     the battery item's popover: level, time left, power mode, energy saver, link to the settings
 //! display/      DisplayPopover  the display item's popover: brightness, HDR, display mode; `confirm.rs` keeps or reverts a change
+//! keyboard/     Keyboard    the keyboard item's popover: the input methods, a pick switches the app the user came from
+//! bluetooth/    Bluetooth   the Bluetooth item's popover: the radio's switch, the paired devices with their battery
+//! stats/        Stats       the stats item's popover: CPU, memory, GPU, temperature and network, each with a graph
 //! tray.rs       Tray        the tray chevron's popover: the icons of the background apps (`top_bar.tray`, `crate::tray`)
 //! media.rs      Media       the media item's popover: what is playing and its controls (`crate::media`)
 //! window_list/  WindowList  the dock's window list: the windows of an app as cards with live thumbnails (not pinnable)
@@ -33,11 +36,14 @@
 
 pub mod about;
 pub mod battery;
+pub mod bluetooth;
 pub mod calendar;
 pub mod display;
+pub mod keyboard;
 pub mod media;
 pub mod network;
 pub mod pin;
+pub mod stats;
 pub mod tray;
 pub mod volume;
 pub mod window_list;
@@ -108,6 +114,12 @@ pub enum Request {
     Media { anchor: Anchor },
     /// Brightness, HDR and the display mode, under the display item (`display::Display`).
     Display { anchor: Anchor },
+    /// Every input method, and a pick switches the app the user came from, under the keyboard item (`keyboard::Keyboard`).
+    Keyboard { anchor: Anchor },
+    /// The radio's switch and the paired devices, under the Bluetooth item (`bluetooth::Bluetooth`).
+    Bluetooth { anchor: Anchor },
+    /// CPU, memory, GPU, temperature and network graphs, under the stats item (`stats::Stats`).
+    Stats { anchor: Anchor },
     /// "Keep these display settings?", opened by the app (`App::open_confirm`) at the centre of the primary monitor, active,
     /// then pinned after an outside click (`display::Confirm`; `pin_id` = `crate::display::CONFIRM_ID`).
     DisplayConfirm { anchor: Anchor },
@@ -129,6 +141,9 @@ impl Request {
             | Request::Tray { anchor }
             | Request::Media { anchor }
             | Request::Display { anchor }
+            | Request::Keyboard { anchor }
+            | Request::Bluetooth { anchor }
+            | Request::Stats { anchor }
             | Request::DisplayConfirm { anchor }
             | Request::Windows { anchor }
             | Request::Preview { anchor } => anchor,
@@ -146,6 +161,9 @@ impl Request {
             Request::Tray { .. } => "tray",
             Request::Media { .. } => "media",
             Request::Display { .. } => "display",
+            Request::Keyboard { .. } => "keyboard",
+            Request::Bluetooth { .. } => "bluetooth",
+            Request::Stats { .. } => "stats",
             Request::DisplayConfirm { .. } => crate::display::CONFIRM_ID,
             Request::Windows { .. } => "windows",
             Request::Preview { .. } => window_list::preview::ID,

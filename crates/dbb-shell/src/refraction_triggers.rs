@@ -11,6 +11,9 @@
 //!   shares it, so nothing is registered twice. The two battery settings are registered only while the item is on
 //!   ([`Triggers::set_battery`]); the effective power mode has its own callback (`dbb_win::power`).
 //!
+//! * **Displays on or off** (`top_bar.stats`): `GUID_CONSOLE_DISPLAY_STATE` arrives as the same `PBT_POWERSETTINGCHANGE`; the
+//!   stats item stops reading while every display sleeps. Registered only while the item is on ([`Triggers::set_screen`]).
+//!
 //! No polling: all are notifications the OS posts to our window, registered once.
 
 use windows::{
@@ -65,6 +68,9 @@ const GUID_BATTERY_PERCENTAGE_REMAINING: GUID =
 /// `GUID_ACDC_POWER_SOURCE`: mains, battery or short-term power (`{5D3E9A59-E9D5-4B00-A6BD-FF34FF516548}`).
 const GUID_ACDC_POWER_SOURCE: GUID = GUID::from_u128(0x5D3E9A59_E9D5_4B00_A6BD_FF34FF516548);
 
+/// `GUID_CONSOLE_DISPLAY_STATE`: the displays are on, off or dimmed (`{6FE69556-704A-47A0-8F24-C28D936FDA47}`).
+const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6FE69556_704A_47A0_8F24_C28D936FDA47);
+
 /// The power setting and its payload a `WM_POWERBROADCAST` / `PBT_POWERSETTINGCHANGE` message carries.
 ///
 /// # Safety
@@ -114,6 +120,26 @@ fn is_battery_setting(guid: &GUID) -> bool {
     *guid == GUID_BATTERY_PERCENTAGE_REMAINING || *guid == GUID_ACDC_POWER_SOURCE
 }
 
+/// Whether the message says the displays are on (`Some(true)`: on or dimmed) or all asleep (`Some(false)`); `None` for another
+/// setting or an unreadable payload.
+///
+/// # Safety
+/// As [`energy_saver_of`].
+pub unsafe fn displays_on_of(lparam: isize) -> Option<bool> {
+    // SAFETY: per the contract.
+    let (guid, data) = unsafe { setting_of(lparam) }?;
+    displays_on_from(&guid, data)
+}
+
+/// `GUID_CONSOLE_DISPLAY_STATE` with a DWORD payload: 0 off, 1 on, 2 dimmed (still on).
+fn displays_on_from(guid: &GUID, data: &[u8]) -> Option<bool> {
+    if *guid != GUID_CONSOLE_DISPLAY_STATE {
+        return None;
+    }
+    let bytes: [u8; 4] = data.get(..4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes) != 0)
+}
+
 /// The value of the power setting `guid` with payload `data`, when it is the energy saver: a DWORD, 0 off and 1 on.
 fn energy_saver_from(guid: &GUID, data: &[u8]) -> Option<bool> {
     if *guid != GUID_POWER_SAVING_STATUS {
@@ -134,6 +160,8 @@ pub struct Triggers {
     power: Option<HPOWERNOTIFY>,
     /// The battery level and the power source, while `top_bar.battery` is on.
     battery: Vec<HPOWERNOTIFY>,
+    /// The displays' state, while `top_bar.stats` is on.
+    screen: Option<HPOWERNOTIFY>,
     session: bool,
 }
 
@@ -159,7 +187,31 @@ impl Triggers {
             hwnd,
             power,
             battery: Vec::new(),
+            screen: None,
             session,
+        }
+    }
+
+    /// Registers (`on`) or releases the notification of the displays going on and off. Registered already: nothing happens.
+    /// A registration that fails is logged: the stats item then reads while the displays sleep.
+    pub fn set_screen(&mut self, on: bool) {
+        if !on {
+            if let Some(h) = self.screen.take() {
+                // SAFETY: the handle came from `RegisterPowerSettingNotification` and is released once.
+                let _ = unsafe { UnregisterPowerSettingNotification(h) };
+            }
+        } else if self.screen.is_none() {
+            // SAFETY: `hwnd` is our live window; the GUID outlives the call; the handle is released above or in `Drop`.
+            match unsafe {
+                RegisterPowerSettingNotification(
+                    HANDLE(self.hwnd.0),
+                    &GUID_CONSOLE_DISPLAY_STATE,
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                )
+            } {
+                Ok(h) => self.screen = Some(h),
+                Err(e) => log::warn!("RegisterPowerSettingNotification (displays): {e}"),
+            }
         }
     }
 
@@ -196,6 +248,7 @@ impl Triggers {
 
 impl Drop for Triggers {
     fn drop(&mut self) {
+        self.set_screen(false);
         self.release_battery();
         if let Some(p) = self.power.take() {
             // SAFETY: the handle came from `RegisterPowerSettingNotification` and is released once.

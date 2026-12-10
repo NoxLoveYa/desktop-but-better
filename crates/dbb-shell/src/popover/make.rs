@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use dbb_win::backdrop::Rect;
 
 use super::{
-    about, battery, calendar, display, media, network, pin, tray, volume, window_list, Anchor,
-    Request,
+    about, battery, bluetooth, calendar, display, keyboard, media, network, pin, stats, tray,
+    volume, window_list, Anchor, Request,
 };
 use crate::popup;
 
@@ -49,6 +49,17 @@ pub(super) fn content(
             display::Display::new(anchor, work, dpi),
             pinned,
         )),
+        Request::Keyboard { .. } => Box::new(pin::Pin::new(
+            keyboard::Keyboard::new(anchor, work, dpi),
+            pinned,
+        )),
+        Request::Bluetooth { .. } => Box::new(pin::Pin::new(
+            bluetooth::Bluetooth::new(anchor, work, dpi),
+            pinned,
+        )),
+        Request::Stats { .. } => {
+            Box::new(pin::Pin::new(stats::Stats::new(anchor, work, dpi), pinned))
+        }
         // Not wrapped in the pin button: the app pins it itself after an outside click.
         Request::DisplayConfirm { .. } => Box::new(display::Confirm::new(work, dpi)),
         // Never pinned: a pick or a click elsewhere ends it, like a menu.
