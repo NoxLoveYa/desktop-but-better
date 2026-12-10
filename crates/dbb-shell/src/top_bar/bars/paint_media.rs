@@ -57,22 +57,20 @@ pub(super) fn paint_media(
     bar_ink: Ink,
     draw: Option<&MediaDraw>,
 ) {
-    let colours = |_: Item| {
-        let rgb = style::text_rgb(bar_ink);
-        (
-            [rgb[0], rgb[1], rgb[2], 1.0],
-            style::shadow_rgba(look, bar_ink),
-        )
-    };
+    let rgb = style::text_rgb(bar_ink);
+    let colours = (
+        [rgb[0], rgb[1], rgb[2], 1.0],
+        style::shadow_rgba(look, bar_ink),
+    );
     let (Some(boxes), Some(draw)) = (frame.media.as_ref(), draw) else {
         clear_media(glass, glyphs);
         return;
     };
     paint_plates(glass, frame, pointer, bar_ink);
-    paint_cover(glass, boxes, glyphs, draw, &colours);
-    paint_buttons(glass, boxes, glyphs, &colours);
-    paint_slider(glass, boxes, draw, pointer, bar_ink, &colours);
-    paint_divider(glass, boxes, &colours);
+    paint_cover(glass, boxes, glyphs, draw, colours);
+    paint_buttons(glass, boxes, glyphs, colours);
+    paint_slider(glass, boxes, draw, pointer, bar_ink, colours.0);
+    paint_divider(glass, boxes, colours.0);
 }
 
 /// Nothing of the item is on the bar: its quads and pictures go.
@@ -183,7 +181,7 @@ fn paint_cover(
     boxes: &MediaBoxes,
     glyphs: &mut GlyphPx,
     draw: &MediaDraw,
-    colours: &Colours<'_>,
+    colours: Colours,
 ) {
     let Some(rect) = boxes.cover else {
         // `top_bar.media_cover` is off.
@@ -211,7 +209,7 @@ fn paint_cover(
     // No cover: a plate in the element's ink, and on it the app's icon or a note.
     glass.clear_image(IMAGE_MEDIA_COVER);
     glyphs.media_cover = (0, 0);
-    let (c, _) = colours(Item::MediaInfo);
+    let c = colours.0;
     let plate = cover_quad(boxes, rect, None, [c[0], c[1], c[2], COVER_PLATE_ALPHA]);
     glass.set_quad(QUAD_MEDIA_COVER, plate);
     let picture = inset(rect, COVER_PICTURE);
@@ -254,8 +252,8 @@ fn paint_icon(glass: &mut GlassWindow, glyphs: &mut GlyphPx, icon: &Arc<IconImag
 }
 
 /// A music note in the element's ink on the cover's plate, for a session whose app has no icon.
-fn paint_note(glass: &mut GlassWindow, glyphs: &mut GlyphPx, at: RectF, colours: &Colours<'_>) {
-    let (colour, shadow) = glyph_colours(colours, Item::MediaInfo);
+fn paint_note(glass: &mut GlassWindow, glyphs: &mut GlyphPx, at: RectF, colours: Colours) {
+    let (colour, shadow) = glyph_colours(colours);
     let (left, top) = (at.x.round() as i32, at.y.round() as i32);
     let side = at.w.round() as i32;
     let rect = Rect {
@@ -307,7 +305,7 @@ fn paint_slider(
     draw: &MediaDraw,
     pointer: input::State,
     bar_ink: Ink,
-    colours: &Colours<'_>,
+    ink: [f32; 4],
 ) {
     let (Some(slider), Some(level)) = (boxes.slider, draw.volume) else {
         clear_slider(glass);
@@ -321,7 +319,6 @@ fn paint_slider(
     } else {
         glass.clear_quad(QUAD_MEDIA_VOLUME_PLATE);
     }
-    let (ink, _) = colours(item);
     let t = slider.track;
     let radius = t.height() as f32 / 2.0;
     glass.set_quad(
@@ -361,10 +358,9 @@ fn paint_slider(
 }
 
 /// The thin line between the item and the tray row, in the bar's ink, at the strength of the dock's divider.
-fn paint_divider(glass: &mut GlassWindow, boxes: &MediaBoxes, colours: &Colours<'_>) {
+fn paint_divider(glass: &mut GlassWindow, boxes: &MediaBoxes, ink: [f32; 4]) {
     match boxes.divider {
         Some(r) => {
-            let (ink, _) = colours(Item::TrayIcon(0));
             glass.set_quad(
                 QUAD_MEDIA_DIVIDER,
                 flat(rect_f(r), 0.0, ink, DIVIDER_ALPHA, Z_CONTENT),
@@ -379,7 +375,7 @@ fn paint_buttons(
     glass: &mut GlassWindow,
     boxes: &MediaBoxes,
     glyphs: &mut GlyphPx,
-    colours: &Colours<'_>,
+    colours: Colours,
 ) {
     // The middle button has a drawing per state: another one is rasterised again at the same size.
     if glyphs.media_play_glyph != Some(boxes.play_glyph) {
@@ -388,21 +384,18 @@ fn paint_buttons(
     }
     let buttons = [
         (
-            Item::MediaPrev,
             Glyph::MediaPrevious,
             boxes.prev,
             (IMAGE_MEDIA_PREV, QUAD_MEDIA_PREV, QUAD_MEDIA_PREV_SHADOW),
             boxes.on[0],
         ),
         (
-            Item::MediaPlay,
             boxes.play_glyph,
             Some(boxes.play),
             (IMAGE_MEDIA_PLAY, QUAD_MEDIA_PLAY, QUAD_MEDIA_PLAY_SHADOW),
             boxes.on[1],
         ),
         (
-            Item::MediaNext,
             Glyph::MediaNext,
             boxes.next,
             (IMAGE_MEDIA_NEXT, QUAD_MEDIA_NEXT, QUAD_MEDIA_NEXT_SHADOW),
@@ -414,8 +407,8 @@ fn paint_buttons(
         &mut glyphs.media_play,
         &mut glyphs.media_next,
     ];
-    for ((item, glyph, rect, ids, on), px_in_use) in buttons.into_iter().zip(px) {
-        let (colour, shadow) = glyph_colours(colours, item);
+    for ((glyph, rect, ids, on), px_in_use) in buttons.into_iter().zip(px) {
+        let (colour, shadow) = glyph_colours(colours);
         let place = rect.map(|r| GlyphBox {
             opacity: if on { 1.0 } else { DISABLED_OPACITY },
             ..GlyphBox::of(r)

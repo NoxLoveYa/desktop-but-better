@@ -14,8 +14,8 @@ use crate::{
 };
 use reader::Reader;
 
-pub(crate) use diff::apply_changes;
 pub use diff::changed_keys;
+pub(crate) use diff::{apply_changes, is_retired_key};
 pub use write::{to_json, to_value};
 
 type Obj = Map<String, Value>;

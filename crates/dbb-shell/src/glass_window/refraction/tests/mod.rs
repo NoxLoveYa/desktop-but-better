@@ -23,7 +23,6 @@ fn piece(w: f32, h: f32, bounds: Option<RectF>) -> PieceData {
         radius: h * 0.34,
         bounds,
         flat: false,
-        reads_backdrop: false,
     }
 }
 

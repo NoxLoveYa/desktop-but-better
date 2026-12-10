@@ -128,7 +128,7 @@ pub(super) fn glyph_quads_at(
 }
 
 /// The text colour and its soft shadow (straight RGBA) of one element.
-pub(super) type Colours<'a> = dyn Fn(Item) -> ([f32; 4], [f32; 4]) + 'a;
+pub(super) type Colours = ([f32; 4], [f32; 4]);
 
 /// Puts the content of `frame` into the window's model: text, hover plates, the glyphs, all in the colours of the bar's ink
 /// (`bar_ink`: the strip's glass when it is shown, the wallpaper otherwise). Labels are rasterised again only when their text or
@@ -142,14 +142,11 @@ pub(super) fn paint(
     bar_ink: Ink,
     tray: TrayPaint<'_>,
 ) {
-    // Text colour and its soft shadow (straight RGBA) of one element.
-    let colours = |_: Item| {
-        let rgb = style::text_rgb(bar_ink);
-        (
-            [rgb[0], rgb[1], rgb[2], 1.0],
-            style::shadow_rgba(look, bar_ink),
-        )
-    };
+    let rgb = style::text_rgb(bar_ink);
+    let colours = (
+        [rgb[0], rgb[1], rgb[2], 1.0],
+        style::shadow_rgba(look, bar_ink),
+    );
     let moving = tray.motion.as_ref().map(|m| m.drawn);
     // The in-use dot is orange; in high contrast it takes the theme's text colour (read only then).
     let hc_text = matches!(look.paint, Paint::HighContrast(_)).then(|| {
@@ -157,42 +154,41 @@ pub(super) fn paint(
         [r, g, b, 1.0]
     });
     let dot = dot_colour(hc_text);
-    paint_labels(glass, frame, &colours);
-    paint_stats(glass, frame, &colours);
+    paint_labels(glass, frame, colours);
+    paint_stats(glass, frame, colours);
     paint_plates(glass, frame, pointer, bar_ink);
-    paint_glyphs(glass, frame, glyphs, &colours, (moving, dot));
-    tray_icon_quads(glass, frame, tray, colours(Item::TrayIcon(0)).0);
+    paint_glyphs(glass, frame, glyphs, colours, (moving, dot));
+    tray_icon_quads(glass, frame, tray, colours.0);
 }
 
 /// The texts: name, title, clock, keyboard layout, battery percentage, and the media item's title and artist.
-fn paint_labels(glass: &mut GlassWindow, frame: &Frame, colours: &Colours<'_>) {
+fn paint_labels(glass: &mut GlassWindow, frame: &Frame, colours: Colours) {
     let labels = [
-        (TEXT_NAME, &frame.name, Item::AppName),
-        (TEXT_TITLE, &frame.title, Item::AppName),
-        (TEXT_CLOCK, &frame.clock, Item::Clock),
-        (TEXT_KEYBOARD, &frame.keyboard_text, Item::Keyboard),
-        (TEXT_BATTERY, &frame.battery_text, Item::Battery),
-        (TEXT_MEDIA_TITLE, &frame.media_title, Item::MediaInfo),
-        (TEXT_MEDIA_ARTIST, &frame.media_artist, Item::MediaInfo),
+        (TEXT_NAME, &frame.name),
+        (TEXT_TITLE, &frame.title),
+        (TEXT_CLOCK, &frame.clock),
+        (TEXT_KEYBOARD, &frame.keyboard_text),
+        (TEXT_BATTERY, &frame.battery_text),
+        (TEXT_MEDIA_TITLE, &frame.media_title),
+        (TEXT_MEDIA_ARTIST, &frame.media_artist),
     ];
-    for (slot, label, item) in labels {
-        paint_label(glass, slot, label.as_ref(), item, colours);
+    for (slot, label) in labels {
+        paint_label(glass, slot, label.as_ref(), colours);
     }
 }
 
-/// One text slot: `label` in the colours of `item`'s ink, or the slot cleared.
+/// One text slot: `label` in `colours`, or the slot cleared.
 pub(super) fn paint_label(
     glass: &mut GlassWindow,
     slot: usize,
     label: Option<&Label>,
-    item: Item,
-    colours: &Colours<'_>,
+    colours: Colours,
 ) {
     let Some(l) = label else {
         glass.clear_text(slot);
         return;
     };
-    let (colour, shadow) = colours(item);
+    let (colour, shadow) = colours;
     // No shadow in high contrast: the style without one is cheaper and sharper.
     let shadowed = shadow[3] > 0.0;
     let spec = TextSpec {
@@ -257,8 +253,8 @@ fn paint_plates(glass: &mut GlassWindow, frame: &Frame, pointer: input::State, b
 }
 
 /// The glyph shadow is a copy one pixel down, at the strength of the text's.
-pub(super) fn glyph_colours(colours: &Colours<'_>, item: Item) -> ([f32; 4], [f32; 4]) {
-    let (colour, shadow) = colours(item);
+pub(super) fn glyph_colours(colours: Colours) -> Colours {
+    let (colour, shadow) = colours;
     (colour, [shadow[0], shadow[1], shadow[2], shadow[3] * 0.6])
 }
 
@@ -268,10 +264,10 @@ fn paint_glyphs(
     glass: &mut GlassWindow,
     frame: &Frame,
     glyphs: &mut GlyphPx,
-    colours: &Colours<'_>,
+    colours: Colours,
     (moving, dot): (Option<&Drawn>, [f32; 4]),
 ) {
-    let (colour, glyph_shadow) = glyph_colours(colours, Item::Logo);
+    let (colour, glyph_shadow) = glyph_colours(colours);
     glyph_quads(
         glass,
         Glyph::Windows,
@@ -281,7 +277,7 @@ fn paint_glyphs(
         colour,
         glyph_shadow,
     );
-    let (colour, glyph_shadow) = glyph_colours(colours, Item::Bell);
+    let (colour, glyph_shadow) = glyph_colours(colours);
     glyph_quads(
         glass,
         Glyph::Bell,
@@ -302,9 +298,9 @@ fn paint_status_glyphs(
     glass: &mut GlassWindow,
     frame: &Frame,
     glyphs: &mut GlyphPx,
-    colours: &Colours<'_>,
+    colours: Colours,
 ) {
-    let (colour, glyph_shadow) = glyph_colours(colours, Item::Volume);
+    let (colour, glyph_shadow) = glyph_colours(colours);
     // The speaker has a drawing per level: another one is rasterised again even at the same size.
     let speaker = frame.volume.map(|(_, g)| g);
     if glyphs.volume_glyph != speaker {
@@ -324,7 +320,7 @@ fn paint_status_glyphs(
         glyph_shadow,
     );
     // The sun never changes: rasterised again only when its size does.
-    let (colour, glyph_shadow) = glyph_colours(colours, Item::Display);
+    let (colour, glyph_shadow) = glyph_colours(colours);
     glyph_quads(
         glass,
         Glyph::Brightness,
@@ -335,7 +331,7 @@ fn paint_status_glyphs(
         glyph_shadow,
     );
     // The network glyph changes with the connection and the signal, as the speaker does with the level.
-    let (colour, glyph_shadow) = glyph_colours(colours, Item::Network);
+    let (colour, glyph_shadow) = glyph_colours(colours);
     let connection = frame.network.map(|(_, g)| g);
     if glyphs.network_glyph != connection {
         glyphs.network = 0;
@@ -355,7 +351,7 @@ fn paint_status_glyphs(
     );
     paint_bluetooth(glass, frame, glyphs, colours);
     // The battery has a drawing per level, charging state and alert: another one is rasterised again at the same size.
-    let (colour, glyph_shadow) = glyph_colours(colours, Item::Battery);
+    let (colour, glyph_shadow) = glyph_colours(colours);
     let battery = frame.battery.map(|(_, g)| g);
     if glyphs.battery_glyph != battery {
         glyphs.battery = 0;

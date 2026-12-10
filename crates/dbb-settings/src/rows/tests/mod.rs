@@ -329,9 +329,10 @@ fn the_top_bar_background_rows_are_a_toggle_and_a_percent_slider_in_the_backgrou
         Some(Value::Bool(false)),
         "off by default"
     );
-    // The opacity never waits for the whole-bar switch.
-    assert!(is_enabled(toggle, &s) && is_enabled(slider, &s));
+    // The opacity waits for the glass background switch.
+    assert!(is_enabled(toggle, &s) && !is_enabled(slider, &s));
     assert!(set(&mut s, "top_bar.background", &Value::Bool(true)));
+    assert!(is_enabled(slider, &s));
     assert!(set(
         &mut s,
         "top_bar.background_opacity",

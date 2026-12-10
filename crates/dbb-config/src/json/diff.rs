@@ -15,6 +15,16 @@ const RETIRED_KEYS: [(&str, &str); 2] = [
     ("top_bar", "item_background"),
 ];
 
+/// Whether the dotted `key` is a retired key or lies under one (`top_bar.item_background.plate`).
+pub(crate) fn is_retired_key(key: &str) -> bool {
+    RETIRED_KEYS.iter().any(|(section, retired)| {
+        key.strip_prefix(section)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.strip_prefix(retired))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
+}
+
 /// Writes the keys that differ between `old` and `new` into `root` (a dotted key such as `dock.icon_px` makes its
 /// section when it is missing). Every other key of `root` stays as it is: keys the settings have at their default
 /// are not added, and keys this version does not know (or a newer one wrote) are kept, except [`RETIRED_KEYS`]. The

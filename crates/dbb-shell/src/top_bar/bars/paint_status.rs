@@ -9,7 +9,7 @@ use super::{
     QUAD_SPARK, TEXT_STATS, Z_CONTENT,
 };
 use crate::glass_window::{GlassWindow, QuadSpec};
-use crate::top_bar::compose::{Frame, Item, SparkBox, SPARK_BARS};
+use crate::top_bar::compose::{Frame, SparkBox, SPARK_BARS};
 
 /// The Bluetooth rune: a drawing per state (off, on, connected), so another one is rasterised again even at the same size, as
 /// the network glyph is.
@@ -17,9 +17,9 @@ pub(super) fn paint_bluetooth(
     glass: &mut GlassWindow,
     frame: &Frame,
     glyphs: &mut GlyphPx,
-    colours: &Colours<'_>,
+    colours: Colours,
 ) {
-    let (colour, shadow) = glyph_colours(colours, Item::Bluetooth);
+    let (colour, shadow) = glyph_colours(colours);
     let radio = frame.bluetooth.map(|(_, g)| g);
     if glyphs.bluetooth_glyph != radio {
         glyphs.bluetooth = 0;
@@ -45,13 +45,13 @@ const SPARK_OPACITY: f32 = 0.85;
 /// The stats item's texts (slots `TEXT_STATS` and up, in the order of the frame) and graph bars (quads `QUAD_SPARK` and up).
 /// Every slot the frame leaves unused is cleared, so a segment that went (the style changed, a value was switched off) leaves
 /// nothing behind.
-pub(super) fn paint_stats(glass: &mut GlassWindow, frame: &Frame, colours: &Colours<'_>) {
+pub(super) fn paint_stats(glass: &mut GlassWindow, frame: &Frame, colours: Colours) {
     let placed = frame.stats.as_ref();
     for n in 0..MAX_STATS_TEXTS {
         let label = placed.and_then(|p| p.texts.get(n));
-        paint_label(glass, TEXT_STATS + n, label, Item::Stats, colours);
+        paint_label(glass, TEXT_STATS + n, label, colours);
     }
-    let (colour, _) = colours(Item::Stats);
+    let colour = colours.0;
     for g in 0..MAX_SPARKS {
         let spark = placed.and_then(|p| p.sparks.get(g));
         for i in 0..SPARK_BARS {

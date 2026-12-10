@@ -187,13 +187,12 @@ pub fn set_pieces(window: &mut GlassWindow, pieces: &[Piece]) {
     window.truncate_glass(pieces.len());
 }
 
-/// The pieces of a top bar: the flat full-width strip (piece 0), or none. It blurs the plain backdrop, never a piece
-/// drawn before it: no dependent glass, no extra passes (the dock and popups keep the default).
+/// The pieces of a top bar: the flat full-width strip (piece 0), or none. It is the only glass piece, so it blurs the
+/// plain backdrop: no dependent glass, no extra passes.
 pub fn set_top_bar_pieces(window: &mut GlassWindow, strip: Option<Piece>) {
     set_pieces(window, strip.as_slice());
     if strip.is_some() {
         window.set_glass_flat(0, true);
-        window.set_glass_reads_backdrop(0, true);
     }
 }
 

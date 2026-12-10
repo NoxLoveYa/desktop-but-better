@@ -14,7 +14,7 @@ use super::{
     QUAD_TRAY_ICON, QUAD_TRAY_SHADOW, Z_CONTENT,
 };
 use crate::glass_window::{GlassWindow, QuadSpec};
-use crate::top_bar::compose::{Frame, Item};
+use crate::top_bar::compose::Frame;
 use crate::top_bar::tray_motion::{Drawn, Elem, Shown, MAX_SLOTS};
 use crate::top_bar::tray_row::MAX_INLINE;
 use crate::tray::model::Image;
@@ -189,13 +189,13 @@ pub(super) fn paint_tray_glyphs(
     glass: &mut GlassWindow,
     frame: &Frame,
     glyphs: &mut GlyphPx,
-    colours: &Colours<'_>,
+    colours: Colours,
     motion: Option<&Drawn>,
 ) {
     // The tray chevron points left while the icons are hidden ("show") and right while they are shown ("hide"): another
     // direction is rasterised again at the same size. While the row is shown or hidden it turns (see `turned`). The "more"
     // item is a chevron pointing down (the popover opens under it).
-    let (colour, glyph_shadow) = glyph_colours(colours, Item::Tray);
+    let (colour, glyph_shadow) = glyph_colours(colours);
     let (chevron, chevron_box) = match motion {
         None => (
             if frame.tray_open {
@@ -228,7 +228,7 @@ pub(super) fn paint_tray_glyphs(
         glyph_shadow,
     );
     // The "more" item takes the bar's ink like every item.
-    let (more_colour, more_shadow) = glyph_colours(colours, Item::TrayMore);
+    let (more_colour, more_shadow) = glyph_colours(colours);
     let more = match motion {
         None => frame.tray_more.map(GlyphBox::of),
         Some(d) => more_box(d),

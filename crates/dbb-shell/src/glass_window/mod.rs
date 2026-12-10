@@ -329,13 +329,6 @@ impl GlassWindow {
         self.dirty |= self.content.set_piece_flat(i, flat);
     }
 
-    /// Piece `i` reads the plain backdrop in refraction, whatever pieces lie under it: it is never a dependent glass (no
-    /// work texture, no blur of the composite), and its blur and refraction see the backdrop and not the pieces below.
-    /// For pieces that sit on a translucent strip or beside each other, like the top bar's strip.
-    pub fn set_glass_reads_backdrop(&mut self, i: usize, reads: bool) {
-        self.dirty |= self.content.set_piece_reads_backdrop(i, reads);
-    }
-
     /// Keeps the first `n` pieces.
     pub fn truncate_glass(&mut self, n: usize) {
         self.dirty |= self.content.truncate_pieces(n);

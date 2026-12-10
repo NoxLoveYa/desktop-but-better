@@ -7,7 +7,7 @@ use super::paint::{glyph_colours, glyph_quads, rect_f, Colours};
 use super::slots::{IMAGE_MIC, QUAD_MIC, QUAD_MIC_DOT, QUAD_MIC_SHADOW, Z_CONTENT};
 use super::GlyphPx;
 use crate::glass_window::{GlassWindow, QuadSpec};
-use crate::top_bar::compose::{Frame, Item};
+use crate::top_bar::compose::Frame;
 
 /// The in-use dot's colour, `#FF9F0A`, in both colour schemes: the one colour on an otherwise monochrome bar (the owner's
 /// decision D4).
@@ -25,10 +25,10 @@ pub(super) fn paint_mic(
     glass: &mut GlassWindow,
     frame: &Frame,
     glyphs: &mut GlyphPx,
-    colours: &Colours<'_>,
+    colours: Colours,
     dot_ink: [f32; 4],
 ) {
-    let (colour, shadow) = glyph_colours(colours, Item::Microphone);
+    let (colour, shadow) = glyph_colours(colours);
     let kind = frame.microphone.map(|m| m.kind);
     if glyphs.microphone_glyph != kind {
         glyphs.microphone = 0;

@@ -234,7 +234,6 @@ fn flat_piece(w: f32, h: f32) -> PieceData {
         radius: 0.0,
         bounds: None,
         flat: true,
-        reads_backdrop: true,
     }
 }
 
