@@ -119,3 +119,54 @@ fn a_nameless_entry_shows_its_code_under_the_name_label() {
         Some("FR")
     );
 }
+
+// --- the switch of a pick ----------------------------------------------------------------------------------------
+
+#[test]
+fn a_changed_layout_ends_the_follow_up() {
+    assert!(settled(Some(FR), Some(US)));
+    assert!(!settled(Some(FR), Some(FR)));
+    // The window is gone: nothing to judge, nothing more tried.
+    assert!(settled(Some(FR), None));
+}
+
+#[test]
+fn a_change_at_the_first_read_needs_no_second_one() {
+    for how in [
+        (Method::Post, false, false),
+        (Method::Post, false, true),
+        (Method::Tsf, false, true),
+    ] {
+        assert_eq!(after_reread(Stage::First, true, how), Followup::Done);
+        assert_eq!(after_reread(Stage::Second, true, how), Followup::Done);
+    }
+}
+
+#[test]
+fn no_change_at_the_first_read_waits_for_the_second() {
+    for how in [
+        (Method::Post, false, false),
+        (Method::Post, true, true),
+        (Method::Tsf, false, true),
+    ] {
+        assert_eq!(after_reread(Stage::First, false, how), Followup::Wait);
+    }
+}
+
+#[test]
+fn no_change_at_the_second_read_retries_only_an_elevated_post_in_global_mode() {
+    // A post to an elevated window in global mode: B once.
+    assert_eq!(
+        after_reread(Stage::Second, false, (Method::Post, false, true)),
+        Followup::Retry(Method::Tsf)
+    );
+    // Per-window mode, a normal window, a TIP, a local switch: nothing more.
+    for how in [
+        (Method::Post, true, true),
+        (Method::Post, false, false),
+        (Method::Tsf, false, true),
+        (Method::Local, false, false),
+    ] {
+        assert_eq!(after_reread(Stage::Second, false, how), Followup::GiveUp);
+    }
+}
