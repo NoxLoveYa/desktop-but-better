@@ -3,7 +3,7 @@ use windows::Win32::{
     UI::Shell::{
         FILEOPERATION_FLAGS, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
         FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, SHCNE_ALLEVENTS, SHCNE_ASSOCCHANGED, SHCNE_CREATE,
-        SHCNE_DELETE, SHCNE_UPDATEIMAGE,
+        SHCNE_DELETE, SHCNE_UPDATEDIR, SHCNE_UPDATEIMAGE,
     },
 };
 
@@ -73,11 +73,26 @@ fn bin_state_icon_choice() {
 #[test]
 fn event_mask_covers_the_bin_events_only() {
     let mask = event_mask() as u32;
-    for e in [SHCNE_CREATE, SHCNE_DELETE, SHCNE_UPDATEIMAGE] {
+    for e in [SHCNE_CREATE, SHCNE_DELETE] {
         assert_eq!(mask & e.0, e.0);
     }
     assert_eq!(mask & SHCNE_ASSOCCHANGED.0, 0);
     assert_ne!(mask, SHCNE_ALLEVENTS.0);
+}
+
+#[test]
+fn the_global_icon_update_is_not_a_bin_event() {
+    assert_eq!(event_mask() as u32 & SHCNE_UPDATEIMAGE.0, 0);
+    assert!(!is_bin_event(SHCNE_UPDATEIMAGE.0));
+    assert!(!is_bin_event(SHCNE_ASSOCCHANGED.0));
+    assert!(!is_bin_event(0));
+}
+
+#[test]
+fn the_registered_events_are_bin_events() {
+    for e in [SHCNE_CREATE, SHCNE_DELETE, SHCNE_UPDATEDIR] {
+        assert!(is_bin_event(e.0), "{e:?}");
+    }
 }
 
 #[test]

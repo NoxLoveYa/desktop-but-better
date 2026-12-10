@@ -20,7 +20,7 @@ use crate::top_bar;
 
 use super::launch::LAUNCHER_ENV_CHANGED;
 use super::{
-    arm_relayout, extras, post_clock, post_wallpaper_changed, setting_is, switch, wake_app,
+    arm_relayout, extras, post_clock, post_wallpaper_changed, setting_is, wake_app,
     with_app, Quit, END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST,
     SPI_SETSTICKYKEYS, SPI_SETTHREADLOCALINPUTSETTINGS, SPI_SETWORKAREA, TASKBAR_CREATED,
 };
@@ -248,10 +248,6 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
             with_app(tag, move |a| {
                 a.on_switch_session(change);
                 a.admin_environment_changed();
-                // The bin may have changed while the session was locked: one more query.
-                if switch::session_effect(change).locked == Some(false) {
-                    a.dock_ui.on_unlock();
-                }
                 // A locked or disconnected session reads no stats.
                 a.on_status_session(change);
             });

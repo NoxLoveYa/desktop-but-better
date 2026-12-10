@@ -13,7 +13,7 @@ use windows::Win32::{
         SHCNRF_ShellLevel, SHChangeNotification_Lock, SHChangeNotification_Unlock,
         SHChangeNotifyDeregister, SHChangeNotifyEntry, SHChangeNotifyRegister,
         SHGetKnownFolderIDList, SHCNE_CREATE, SHCNE_DELETE, SHCNE_MKDIR, SHCNE_RENAMEFOLDER,
-        SHCNE_RENAMEITEM, SHCNE_RMDIR, SHCNE_UPDATEDIR, SHCNE_UPDATEIMAGE, SHCNE_UPDATEITEM,
+        SHCNE_RENAMEITEM, SHCNE_RMDIR, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM,
     },
 };
 
@@ -28,7 +28,9 @@ impl Drop for Registration {
     }
 }
 
-/// The events that can mean "the bin changed".
+/// The events that can mean "the bin changed". `SHCNE_UPDATEIMAGE` is left out on purpose: the shell sends it for any
+/// icon update anywhere, so with it every icon refresh of the system would start a walk of all bins. Full to empty and
+/// back arrive as create and delete events inside the bin.
 pub(super) fn event_mask() -> i32 {
     [
         SHCNE_CREATE,
@@ -39,10 +41,15 @@ pub(super) fn event_mask() -> i32 {
         SHCNE_UPDATEITEM,
         SHCNE_RENAMEITEM,
         SHCNE_RENAMEFOLDER,
-        SHCNE_UPDATEIMAGE,
     ]
     .iter()
     .fold(0u32, |mask, e| mask | e.0) as i32
+}
+
+/// Whether `event` (an id [`notification_event`] read) is one the registration asked for. The shell can deliver others
+/// to the same window (a registration's mask is a request, not a guarantee), and none of them is worth a query.
+pub fn is_bin_event(event: u32) -> bool {
+    event & event_mask() as u32 != 0
 }
 
 /// Registers `hwnd` for bin notifications, delivered as the window message `msg`. The error text is for the log (the

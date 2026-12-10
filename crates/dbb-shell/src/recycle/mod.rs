@@ -12,6 +12,8 @@
 //! The shell posts `WM_APP_BIN_NOTIFY` when something in the bin changes ([`State::on_notify`] only arms
 //! `TIMER_BIN_SETTLE`, 300 ms); the timer asks the worker for one query ([`State::on_timer`]); the worker answers with
 //! `WM_APP_BIN` ([`State::on_events`]). Our own delete and empty end with a query of their own. No timer runs at rest.
+//! Only these start a query: the start, a bin event (`SHCNE_UPDATEIMAGE`, which the shell sends for any icon anywhere,
+//! is not registered), and our own delete or empty. Opening the bin's menu and unlocking the session ask for none.
 //!
 //! # The icon
 //!
@@ -42,6 +44,12 @@ pub fn location(icons: &BinIcons, full: bool) -> &IconLocation {
     }
 }
 
+/// Whether a shell event starts the settle timer: one of the registered ids, or one that could not be read (then the
+/// state is unknown, and a query is the safe answer).
+fn worth_a_query(event: Option<u32>) -> bool {
+    event.is_none_or(recycle_bin::is_bin_event)
+}
+
 /// What a batch of the worker's events changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Update {
@@ -58,8 +66,6 @@ pub struct State {
     machine: Machine,
     worker: Option<Worker>,
     icons: Option<BinIcons>,
-    /// The bin's menu was asked for and has not closed yet.
-    menu_asked: bool,
     /// `SHChangeNotifyRegister`; without it the state refreshes on the extra triggers only.
     _registration: Option<Registration>,
 }
@@ -82,24 +88,22 @@ impl State {
             machine: Machine::default(),
             worker,
             icons: None,
-            menu_asked: false,
             _registration: registration,
         };
-        state.ask();
+        let out = state.machine.ask();
+        state.apply(out);
         state
     }
 
-    /// A query out of turn: the bin's menu needs a current count, the session was unlocked.
-    pub fn ask(&mut self) {
-        let out = self.machine.ask();
-        self.apply(out);
-    }
-
-    /// `WM_APP_BIN_NOTIFY` (`wParam`, `lParam` as the shell posted them): whatever the event, the query is the truth, so
-    /// this only (re)starts the settle timer. The notification handle is taken and released.
+    /// `WM_APP_BIN_NOTIFY` (`wParam`, `lParam` as the shell posted them): whatever the bin event, the query is the truth,
+    /// so this only (re)starts the settle timer. The notification handle is taken and released. An event outside the
+    /// registered set starts nothing.
     pub fn on_notify(&mut self, wparam: usize, lparam: isize) {
         let event = recycle_bin::notification_event(WPARAM(wparam), LPARAM(lparam));
         log::trace!("recycle bin: shell event {event:?}");
+        if !worth_a_query(event) {
+            return;
+        }
         let out = self.machine.notified();
         self.apply(out);
     }
@@ -148,22 +152,11 @@ impl State {
         self.send(Job::Empty { owner: self.app });
     }
 
-    /// The bin's menu is opening: the last known item count for it ("Empty Recycle Bin" is off at 0). It never queries on
-    /// this thread (the walk of every bin can take long); the worker's query, asked here, brings the icon up to date. A
-    /// short while after the menu closes the state is read once more (`on_popup_closed`): "Empty" runs on its own
-    /// thread, and the shell's notification is not guaranteed to say it ended.
-    pub fn menu_opened(&mut self) -> i64 {
-        self.ask();
-        self.menu_asked = true;
+    /// The last known item count, for the bin's menu ("Empty Recycle Bin" is off at 0). Opening a menu asks for no query:
+    /// the count is kept current by the shell's notifications, and the walk of every bin is not free. The only action
+    /// that empties the bin ends with a query of its own ([`State::empty`]).
+    pub fn items(&self) -> i64 {
         self.machine.items()
-    }
-
-    /// A popup closed: when it was the bin's menu, the state is read again after the settle time.
-    pub fn on_popup_closed(&mut self) {
-        if std::mem::take(&mut self.menu_asked) {
-            let out = self.machine.notified();
-            self.apply(out);
-        }
     }
 
     /// The icon the dock draws now: `None` until the worker has read the locations.

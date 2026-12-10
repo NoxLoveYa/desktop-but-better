@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::names::Key;
-use super::{is_current, publish, read_list, tsf, Change, Entry};
+use super::{is_current, publish, read_list, shown, tsf, Change, Entry};
 
 /// The wait after the last registry change before the list is read again: Settings writes several values in a row.
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -149,6 +149,24 @@ pub(super) fn classify(code: u32, count: usize) -> Woken {
     }
 }
 
+/// What the language bar sink needs after the list was read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SinkStep {
+    Advise,
+    Unadvise,
+    Keep,
+}
+
+/// The sink is worth its wake-ups only while the item is shown (two entries or more: with one there is nothing to
+/// switch to, and every focus or layout event of every app would wake this thread for an item nobody sees).
+pub(super) fn sink_step(shown: bool, advised: bool) -> SinkStep {
+    match (shown, advised) {
+        (true, false) => SinkStep::Advise,
+        (false, true) => SinkStep::Unadvise,
+        _ => SinkStep::Keep,
+    }
+}
+
 // --- the system ---------------------------------------------------------------------------------------------------
 
 /// A registry key whose changes signal an event. It must be armed again after every signal.
@@ -237,11 +255,39 @@ fn wait(handles: &[HANDLE], timeout: u32) -> Woken {
 
 // --- the loop -----------------------------------------------------------------------------------------------------
 
-/// Reads and publishes the list. `false` when the thread was stopped meanwhile.
-fn relist(ctx: &Context) -> bool {
+/// The language bar sink: its window and, while the list has two entries or more, the advice.
+struct Bar {
+    window: Option<HWND>,
+    advice: Option<tsf::Advice>,
+}
+
+impl Bar {
+    /// Advises or unadvises the sink to match the published list. A failed advice is tried again at the next read.
+    fn follow(&mut self, ctx: &Context) {
+        match sink_step(shown(), self.advice.is_some()) {
+            SinkStep::Advise => {
+                let Some(window) = self.window else { return };
+                match tsf::advise(window, ctx.jobs.clone()) {
+                    Ok(advice) => self.advice = Some(advice),
+                    Err(e) => log::debug!("keyboard: no language bar sink: {e}"),
+                }
+            }
+            SinkStep::Unadvise => {
+                if let Some(advice) = self.advice.take() {
+                    advice.unadvise();
+                }
+            }
+            SinkStep::Keep => {}
+        }
+    }
+}
+
+/// Reads and publishes the list, and has the sink follow it. `false` when the thread was stopped meanwhile.
+fn relist(ctx: &Context, bar: &mut Bar) -> bool {
     match publish(ctx.generation, read_list()) {
         None => false,
         Some(changed) => {
+            bar.follow(ctx);
             if changed {
                 (ctx.notify)(Change::List);
             }
@@ -251,12 +297,12 @@ fn relist(ctx: &Context) -> bool {
 }
 
 /// Applies the queued jobs (a burst of sink calls is one `Layout` notice). `false` ends the thread.
-fn apply_jobs(ctx: &Context, debounce: &mut Debounce) -> bool {
+fn apply_jobs(ctx: &Context, bar: &mut Bar, debounce: &mut Debounce) -> bool {
     let mut layout = false;
     loop {
         match ctx.queue.try_recv() {
             Ok(Job::Relist) => {
-                if !relist(ctx) {
+                if !relist(ctx, bar) {
                     return false;
                 }
             }
@@ -271,30 +317,27 @@ fn apply_jobs(ctx: &Context, debounce: &mut Debounce) -> bool {
             Err(TryRecvError::Empty) => break,
         }
     }
-    if layout && is_current(ctx.generation) {
+    // A layout notice below two entries has nothing to redraw (the item is hidden).
+    if layout && is_current(ctx.generation) && shown() {
         (ctx.notify)(Change::Layout);
     }
     true
 }
 
 fn run(ctx: &Context) {
-    let window = create_window();
-    let advice = window.and_then(|w| match tsf::advise(w, ctx.jobs.clone()) {
-        Ok(advice) => Some(advice),
-        Err(e) => {
-            log::debug!("keyboard: no language bar sink: {e}");
-            None
-        }
-    });
+    let mut bar = Bar {
+        window: create_window(),
+        advice: None,
+    };
     let mut watches: Vec<RegWatch> = WATCHED.iter().filter_map(|p| RegWatch::open(p)).collect();
     let mut debounce = Debounce::default();
-    if relist(ctx) {
+    if relist(ctx, &mut bar) {
         loop {
             pump();
-            if !apply_jobs(ctx, &mut debounce) {
+            if !apply_jobs(ctx, &mut bar, &mut debounce) {
                 break;
             }
-            if debounce.take_due(Instant::now()) && !relist(ctx) {
+            if debounce.take_due(Instant::now()) && !relist(ctx, &mut bar) {
                 break;
             }
             let mut handles = vec![ctx.wake.0];
@@ -314,10 +357,10 @@ fn run(ctx: &Context) {
             }
         }
     }
-    if let Some(advice) = advice {
+    if let Some(advice) = bar.advice.take() {
         advice.unadvise();
     }
-    if let Some(window) = window {
+    if let Some(window) = bar.window {
         // SAFETY: destroys the window created above, on its own thread.
         let _ = unsafe { DestroyWindow(window) };
     }

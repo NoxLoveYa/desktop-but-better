@@ -21,6 +21,8 @@
 //! have changed, read it again with [`current`]. Whether the sink fires for a switch in another process on every
 //! build is unproven, so nothing depends on it: the UI also reads on every foreground change, on `HSHELL_LANGUAGE`
 //! and after its own pick (§4.3). The sink is allowed to be noisy; reading is cheap.
+//! It is advised only while the published list has two entries or more (the item is shown) and unadvised when the list
+//! drops below: with one layout every focus change of every app would otherwise wake the thread for nothing.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -205,6 +207,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The list as the worker last published it (empty before the first read).
 pub fn state() -> State {
     lock(&STATE).clone()
+}
+
+/// Whether the item is shown ([`State::shown`] of the published list), checked under the lock without a copy of the
+/// list: the UI asks this before it reads anything else.
+pub fn shown() -> bool {
+    shown_in(&STATE)
+}
+
+fn shown_in(shared: &Mutex<State>) -> bool {
+    lock(shared).shown()
 }
 
 /// `true` when the worker runs.

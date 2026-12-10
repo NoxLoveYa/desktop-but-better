@@ -122,13 +122,6 @@ impl DockUi {
         }
     }
 
-    /// The session was unlocked (`WM_WTSSESSION_CHANGE`): an extra trigger for the bin's state.
-    pub fn on_unlock(&mut self) {
-        if let Some(bin) = &mut self.shared.extras.bin {
-            bin.ask();
-        }
-    }
-
     /// Moves `paths` to the Recycle Bin (a drop on the bin, a stack's "Move to Recycle Bin" or Delete): Windows' own
     /// dialogs. With `dock.recycle_bin` on, the bin's worker does it and the icon follows; with it off, a [`recycle::Recycler`]
     /// started on the first request does it, so the actions work without the bin's icon.
@@ -206,12 +199,8 @@ impl DockUi {
         self.shared.extras.stacks.on_timer();
     }
 
-    /// A popup closed (`wm::POPUP_CLOSED`): a stack popover that was open is over, and its watch goes with it; the bin's
-    /// menu that closed has the state read again once.
+    /// A popup closed (`wm::POPUP_CLOSED`): a stack popover that was open is over, and its watch goes with it.
     pub(super) fn extras_popup_closed(&mut self) {
         self.shared.extras.stacks.observe(false);
-        if let Some(bin) = &mut self.shared.extras.bin {
-            bin.on_popup_closed();
-        }
     }
 }
