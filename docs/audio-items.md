@@ -960,6 +960,10 @@ Behaviour studied, no code read or copied:
 ## 14. Decisions for the owner
 
 **Answered (owner, 2026-12-10):** every recommendation below is taken (D1–D11; D3 as recommended, no setting).
+**D12 (owner, 2026-12-10, after WP0):** the mic ignore list defaults to `["nvcontainer.exe"]` (NVIDIA Broadcast holds the
+mic all the time); other always-on capturers (the owner's `better-mic.exe`) are added from the popover's Ignore button.
+**D7 follow-up:** explorer's microphone tray icon uid is unknown (WP0 found no candidate but uid 101); WP6 logs tray
+tooltips at `debug` and hides the icon only once its uid is confirmed.
 
 | # | Question | Recommended |
 |---|---|---|
