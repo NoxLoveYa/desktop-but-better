@@ -73,6 +73,28 @@ fn reset_restores_the_release_defaults_but_keeps_the_pins_and_the_signin_mirror(
 }
 
 #[test]
+fn reset_keeps_the_lists_the_user_curated_in_the_audio_popovers() {
+    let mut s = Settings::default();
+    s.top_bar.volume_hidden = vec!["{0.0.0.00000000}.{out}".into()];
+    s.top_bar.microphone_hidden = vec!["{0.0.1.00000000}.{in}".into()];
+    s.top_bar.microphone_ignore = vec!["better-mic.exe".into()];
+    s.top_bar.microphone = false;
+    s.top_bar.microphone_show = dbb_config::MicShow::Always;
+    reset(&mut s);
+    assert_eq!(s.top_bar.volume_hidden, ["{0.0.0.00000000}.{out}"]);
+    assert_eq!(s.top_bar.microphone_hidden, ["{0.0.1.00000000}.{in}"]);
+    assert_eq!(s.top_bar.microphone_ignore, ["better-mic.exe"]);
+    // Everything else of the audio keys is a preference and goes back.
+    assert!(s.top_bar.microphone);
+    assert_eq!(s.top_bar.microphone_show, dbb_config::MicShow::Active);
+    // A list that was empty is empty again, not the code default of the ignore list.
+    let mut s = Settings::default();
+    s.top_bar.microphone_ignore = Vec::new();
+    reset(&mut s);
+    assert!(s.top_bar.microphone_ignore.is_empty());
+}
+
+#[test]
 fn a_change_updates_the_working_copy_and_queues_the_clamped_value() {
     let mut m = Model::default();
     assert!(m.change("dock.icon_px", Value::Num(5000.0)));

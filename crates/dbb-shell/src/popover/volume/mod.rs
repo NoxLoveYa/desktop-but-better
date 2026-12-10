@@ -39,17 +39,20 @@ use crate::volume::{stepped, Wheel};
 
 mod act;
 mod apps;
-mod devices;
 mod hooks;
-mod images;
 mod input;
 mod keys;
-mod layout;
-mod paint;
 mod paint_rows;
-mod slider;
 mod slots;
-mod view;
+
+// What the microphone popover shares with this one (`super::microphone`): the output list's data, the glyph and icon
+// uploads, the slider maths, the row text split, the box helpers and the slider drawing.
+pub(super) mod devices;
+pub(super) mod images;
+pub(super) mod layout;
+pub(super) mod paint;
+pub(super) mod slider;
+pub(super) mod view;
 
 use apps::{AppRow, Names};
 use devices::{show_default, Optimistic, Outcome};

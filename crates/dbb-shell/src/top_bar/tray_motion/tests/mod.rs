@@ -381,6 +381,7 @@ fn inputs(tray: Option<TrayRow>) -> Inputs {
         bell: true,
         volume: None,
         display: false,
+        microphone: None,
         network: None,
         battery: None,
         tray,

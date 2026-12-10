@@ -11,11 +11,13 @@ use windows::Win32::{
 };
 
 mod display;
+mod mic;
 pub use display::post_confirm;
 pub use display::{
     post_display, take_confirms, take_display, wake_event, Confirm, TIMER_DISPLAY_REVERT,
     WM_APP_DISPLAY,
 };
+pub use mic::{post_mic, take_mic, MIC_HOTKEY_ID, WM_APP_MIC};
 
 /// `uCallbackMessage` of every bar's app-bar registration: explorer sends it to the bar window. `wParam` is the
 /// `ABN_*` code, `lParam` the notification's own value (1 = a fullscreen app opened).
@@ -113,7 +115,7 @@ pub const TIMER_LAUNCHER: usize = 14;
 /// How long after the shell hook's message the second read is made: the window may not have its final rectangle yet.
 pub const FOREGROUND_SETTLE_MS: u32 = 50;
 
-/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x19` (room up to `0x27`),
+/// Every `WM_APP + n` message of the app window and its bars, by block: this file `1..=0x1A` (room up to `0x27`),
 /// `menu` `0x28`, the dock (`dock::wm`) `0x40..=0x4C`, `apps::icons` `0x42`, the top bars, `apps::names` and `apps::tab_title` `0x60..=0x64`,
 /// `menus` and `popover` `0x70..=0x73`, the switcher `0x80..=0x81`, the launcher `0x82..=0x83` (`0x82` the Win key machine's
 /// command, `0x83` a worker's data; its Start click is `WM_APP_LAUNCHER_START` in this file). A new id is added here and to
@@ -146,6 +148,7 @@ pub(crate) const APP_MESSAGES: &[(&str, u32)] = &[
     ("WM_APP_EXPLORER_ANSWERED", WM_APP_EXPLORER_ANSWERED),
     ("WM_APP_MEDIA", WM_APP_MEDIA),
     ("WM_APP_DISPLAY", WM_APP_DISPLAY),
+    ("WM_APP_MIC", WM_APP_MIC),
     ("menu::WM_APP_MENU", crate::menu::WM_APP_MENU),
     ("dock::wm::FRAME", crate::dock::wm::FRAME),
     ("dock::wm::APPS", crate::dock::wm::APPS),
