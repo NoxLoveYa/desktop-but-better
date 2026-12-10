@@ -69,6 +69,28 @@ fn failures_stay_failed() {
     );
 }
 
+#[test]
+fn get_key_returns_the_cached_pixels_of_a_key_of_any_kind() {
+    let mut c = IconCache::new(Notify { hwnd: 0, msg: 0 });
+    let keys = [
+        key("a.exe", 32),
+        IconKey::for_type("docx", 32).unwrap(),
+        IconKey::resource(r"c:\w\imageres.dll", -55, 32),
+        IconKey::thumb(Path::new(r"c:\w\a.png"), 32, SystemTime::UNIX_EPOCH),
+    ];
+    for (i, k) in keys.iter().enumerate() {
+        // Seen before (as the shared cache has them once a dock or a popover asked): the worker is never involved.
+        assert!(matches!(c.cache.lookup(k, Asker::Other), Lookup::Request));
+        assert!(c.cache.finish(k, Some(img(i as u8 + 1))));
+        assert_eq!(c.get_key(k).unwrap().rgba, vec![i as u8 + 1; 4]);
+    }
+    // Another size of the same type is another key.
+    assert!(c
+        .cache
+        .ready(&IconKey::for_type("docx", 64).unwrap())
+        .is_none());
+}
+
 fn job(retried: bool) -> Job {
     Job {
         key: key("a.exe", 56),

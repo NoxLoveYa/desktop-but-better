@@ -34,7 +34,6 @@ const MAILBOX: usize = 4;
 
 /// What the menu asks for at the right click.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub struct JumpRequest {
     pub ticket: u64,
     /// The AppID candidates (`candidates::candidates`), most likely first.
@@ -50,7 +49,6 @@ pub struct JumpRequest {
 
 /// What comes back.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // first caller: JL3
 pub struct Answer {
     pub ticket: u64,
     /// The AppID that had a jump list file; `None`: no candidate had one (the menu is as before). The removal call takes it.
@@ -60,7 +58,6 @@ pub struct Answer {
 
 /// Which task opens a new window: the app's AUMID, its image, the tasks in order → the index of that task. The real one
 /// is `actions::jumplist::pick_new_window` (JL3 hands it in).
-#[allow(dead_code)] // first caller: JL3
 pub type PickNewWindow =
     Box<dyn Fn(Option<&str>, Option<&str>, &[Destination]) -> Option<usize> + Send>;
 
@@ -248,7 +245,6 @@ enum Job {
 }
 
 /// The `dbb-jump` thread.
-#[allow(dead_code)] // first caller: JL3
 pub struct Worker {
     jobs: mpsc::Sender<Job>,
     mailbox: Arc<Mutex<Mailbox>>,
@@ -275,7 +271,6 @@ impl Drop for Sta {
     }
 }
 
-#[allow(dead_code)] // first caller: JL3
 impl Worker {
     /// Starts the thread. `notify(ticket)` runs on it after the answer is in the mailbox (post `WM_APP_JUMP` with the
     /// ticket in `wParam`). `None` when the thread cannot start (the menu then has no jump list).

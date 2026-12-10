@@ -65,6 +65,28 @@ fn jump_list_dir() -> Option<PathBuf> {
     Some(PathBuf::from(appdata).join(r"Microsoft\Windows\Recent\CustomDestinations"))
 }
 
+/// The index, among `tasks`, of the task that opens a new window of the app with this AUMID or image path: the task
+/// [`find_new_window`] would run. The jump list worker of the dock menu asks it to leave that task out of the menu (its
+/// own "New window" row already runs it). Pure: the labels of `dbb_win::jumplist` are already resolved.
+pub(crate) fn new_window_index(
+    aumid: Option<&str>,
+    image: Option<&str>,
+    tasks: &[dbb_win::jumplist::Destination],
+) -> Option<usize> {
+    let tasks: Vec<Task> = tasks
+        .iter()
+        .map(|d| Task {
+            title: d.label.clone(),
+            path: Some(d.parsing_name.clone()).filter(|p| !p.is_empty()),
+            args: d.args.clone(),
+            dir: d.dir.clone(),
+            aumid: d.aumid.clone(),
+        })
+        .collect();
+    let picked = pick::pick_new_window(&tasks, aumid, image, read::load_indirect)?;
+    tasks.iter().position(|t| std::ptr::eq(t, picked))
+}
+
 /// The "new window" task of the app with this AUMID or image path, read now from the jump list files. COM must be
 /// initialised on the calling thread. `None`: no task matches (the caller starts the app the old way).
 pub(super) fn find_new_window(aumid: Option<&str>, image: Option<&str>) -> Option<Task> {

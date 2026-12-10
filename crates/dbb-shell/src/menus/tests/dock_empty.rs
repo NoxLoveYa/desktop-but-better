@@ -20,6 +20,8 @@ fn the_empty_dock_menu_shows_the_current_settings() {
             "Light/dark",
             "Hide automatically",
             "Start button",
+            "Recycle Bin",
+            "Add folder to dock…",
             "-",
             "Dock settings…"
         ]

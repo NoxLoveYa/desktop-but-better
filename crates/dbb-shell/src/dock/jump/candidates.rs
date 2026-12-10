@@ -6,7 +6,6 @@ use windows::core::GUID;
 
 /// What is known about the app the menu is for. Every field is read by the caller, none here.
 #[derive(Clone, Copy, Debug, Default)]
-#[allow(dead_code)] // first caller: JL3
 pub struct Facts<'a> {
     /// File Explorer: its AppID is fixed.
     pub explorer: bool,
@@ -24,7 +23,6 @@ pub struct Facts<'a> {
 
 /// The candidates, most likely first: the explicit AUMIDs, the implicit AppID of the exe, the Apps folder's parsing name,
 /// the raw exe path. Empty strings and repeats (compared without case) are left out.
-#[allow(dead_code)] // first caller: JL3
 pub fn candidates(facts: &Facts, folders: &[(GUID, String)]) -> Vec<String> {
     if facts.explorer {
         return vec![appid::EXPLORER.to_string()];
