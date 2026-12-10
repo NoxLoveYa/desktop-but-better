@@ -3,8 +3,8 @@
 
 use dbb_config::{
     check_date_format, AccentColor, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
-    IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Scheme,
-    Settings,
+    IndicatorColor, IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, Monitors,
+    MultiWindowClick, Scheme, Settings, StatsStyle,
 };
 
 use super::{choice, name, num_of, Value};
@@ -72,6 +72,17 @@ fn get_top_bar(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.volume" => Value::Bool(t.volume),
         "top_bar.network" => Value::Bool(t.network),
         "top_bar.battery" => Value::Bool(t.battery),
+        "top_bar.keyboard" => Value::Bool(t.keyboard),
+        "top_bar.keyboard_label" => name(t.keyboard_label),
+        "top_bar.bluetooth" => Value::Bool(t.bluetooth),
+        "top_bar.stats" => Value::Bool(t.stats),
+        "top_bar.stats_cpu" => Value::Bool(t.stats_cpu),
+        "top_bar.stats_ram" => Value::Bool(t.stats_ram),
+        "top_bar.stats_gpu" => Value::Bool(t.stats_gpu),
+        "top_bar.stats_gpu_temp" => Value::Bool(t.stats_gpu_temp),
+        "top_bar.stats_net" => Value::Bool(t.stats_net),
+        "top_bar.stats_style" => name(t.stats_style),
+        "top_bar.stats_interval" => Value::Num(f64::from(t.stats_interval)),
         "top_bar.tray" => Value::Bool(t.tray),
         "top_bar.background" => Value::Bool(t.background),
         "top_bar.background_opacity" => Value::Num(f64::from(t.background_opacity)),
@@ -84,6 +95,9 @@ fn get_top_bar(s: &Settings, key: &str) -> Option<Value> {
         "top_bar.item_background.battery" => Value::Bool(i.battery),
         "top_bar.item_background.bell" => Value::Bool(i.bell),
         "top_bar.item_background.media" => Value::Bool(i.media),
+        "top_bar.item_background.keyboard" => Value::Bool(i.keyboard),
+        "top_bar.item_background.bluetooth" => Value::Bool(i.bluetooth),
+        "top_bar.item_background.stats" => Value::Bool(i.stats),
         _ => return None,
     })
 }
@@ -214,6 +228,17 @@ fn set_top_bar(s: &mut Settings, key: &str, v: &Value) -> Option<bool> {
         "top_bar.volume" => done(flag(v).map(|b| t.volume = b)),
         "top_bar.network" => done(flag(v).map(|b| t.network = b)),
         "top_bar.battery" => done(flag(v).map(|b| t.battery = b)),
+        "top_bar.keyboard" => done(flag(v).map(|b| t.keyboard = b)),
+        "top_bar.keyboard_label" => done(choice::<KeyboardLabel>(v).map(|c| t.keyboard_label = c)),
+        "top_bar.bluetooth" => done(flag(v).map(|b| t.bluetooth = b)),
+        "top_bar.stats" => done(flag(v).map(|b| t.stats = b)),
+        "top_bar.stats_cpu" => done(flag(v).map(|b| t.stats_cpu = b)),
+        "top_bar.stats_ram" => done(flag(v).map(|b| t.stats_ram = b)),
+        "top_bar.stats_gpu" => done(flag(v).map(|b| t.stats_gpu = b)),
+        "top_bar.stats_gpu_temp" => done(flag(v).map(|b| t.stats_gpu_temp = b)),
+        "top_bar.stats_net" => done(flag(v).map(|b| t.stats_net = b)),
+        "top_bar.stats_style" => done(choice::<StatsStyle>(v).map(|c| t.stats_style = c)),
+        "top_bar.stats_interval" => done(num_of(key, v).map(|n| t.stats_interval = n as u32)),
         "top_bar.tray" => done(flag(v).map(|b| t.tray = b)),
         "top_bar.background" => done(flag(v).map(|b| t.background = b)),
         "top_bar.background_opacity" => {
@@ -234,6 +259,9 @@ fn set_item_background(i: &mut dbb_config::ItemBackground, key: &str, v: &Value)
         "top_bar.item_background.battery" => done(flag(v).map(|b| i.battery = b)),
         "top_bar.item_background.bell" => done(flag(v).map(|b| i.bell = b)),
         "top_bar.item_background.media" => done(flag(v).map(|b| i.media = b)),
+        "top_bar.item_background.keyboard" => done(flag(v).map(|b| i.keyboard = b)),
+        "top_bar.item_background.bluetooth" => done(flag(v).map(|b| i.bluetooth = b)),
+        "top_bar.item_background.stats" => done(flag(v).map(|b| i.stats = b)),
         _ => None,
     }
 }
