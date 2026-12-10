@@ -16,7 +16,7 @@ use windows::{
     },
 };
 
-use crate::audio::device::{describe, device_id};
+use crate::audio::device::{describe, device_id, DeviceFlow};
 use crate::audio::policy::PolicyConfig;
 use crate::audio::roles::roles_to_set;
 use crate::audio::service::is_service_error;
@@ -157,7 +157,7 @@ impl Core {
             let count = all.GetCount().unwrap_or(0);
             (0..count)
                 .filter_map(|i| all.Item(i).ok())
-                .filter_map(|d| device_id(&d).map(|id| describe(&d, id)))
+                .filter_map(|d| device_id(&d).map(|id| describe(&d, id, DeviceFlow::Render)))
                 .collect()
         }
     }

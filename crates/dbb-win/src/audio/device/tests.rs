@@ -1,16 +1,21 @@
 use super::*;
 
+use DeviceFlow::{Capture, Render};
+
+fn kinds_of(flow: DeviceFlow) -> Vec<DeviceKind> {
+    (0..=10).map(|f| kind_of(flow, Some(f), None)).collect()
+}
+
 #[test]
-fn every_form_factor_has_its_kind() {
-    let kinds: Vec<DeviceKind> = (0..=10).map(|f| kind_of(Some(f), None)).collect();
+fn every_render_form_factor_has_its_kind() {
     assert_eq!(
-        kinds,
+        kinds_of(Render),
         [
             DeviceKind::Remote,     // 0 RemoteNetworkDevice
             DeviceKind::Speakers,   // 1 Speakers
             DeviceKind::Speakers,   // 2 LineLevel
             DeviceKind::Headphones, // 3 Headphones
-            DeviceKind::Unknown,    // 4 Microphone: no variant
+            DeviceKind::Unknown,    // 4 Microphone: not a render factor
             DeviceKind::Headset,    // 5 Headset
             DeviceKind::Headset,    // 6 Handset
             DeviceKind::Digital,    // 7 UnknownDigitalPassthrough
@@ -19,24 +24,81 @@ fn every_form_factor_has_its_kind() {
             DeviceKind::Unknown,    // 10 UnknownFormFactor
         ]
     );
-    assert_eq!(kind_of(None, None), DeviceKind::Unknown);
-    assert_eq!(kind_of(Some(11), None), DeviceKind::Unknown);
+    assert_eq!(kind_of(Render, None, None), DeviceKind::Unknown);
+    assert_eq!(kind_of(Render, Some(11), None), DeviceKind::Unknown);
 }
 
 #[test]
-fn a_root_enumerated_device_is_virtual_whatever_its_form_factor() {
-    for f in [None, Some(1), Some(3), Some(5), Some(9), Some(10)] {
-        assert_eq!(kind_of(f, Some("ROOT")), DeviceKind::Virtual, "{f:?}");
+fn every_capture_form_factor_has_its_kind() {
+    assert_eq!(
+        kinds_of(Capture),
+        [
+            DeviceKind::Remote,     // 0 RemoteNetworkDevice
+            DeviceKind::Unknown,    // 1 Speakers: not a capture factor
+            DeviceKind::Unknown,    // 2 LineLevel: a "Line In" is not a speaker
+            DeviceKind::Unknown,    // 3 Headphones: not a capture factor
+            DeviceKind::Microphone, // 4 Microphone
+            DeviceKind::Headset,    // 5 Headset
+            DeviceKind::Headset,    // 6 Handset
+            DeviceKind::Digital,    // 7 UnknownDigitalPassthrough
+            DeviceKind::Digital,    // 8 SPDIF
+            DeviceKind::Unknown,    // 9 DigitalAudioDisplayDevice: not a capture factor
+            DeviceKind::Unknown,    // 10 UnknownFormFactor ("Stereo Mix")
+        ]
+    );
+    assert_eq!(kind_of(Capture, None, None), DeviceKind::Unknown);
+    assert_eq!(kind_of(Capture, Some(11), None), DeviceKind::Unknown);
+}
+
+#[test]
+fn a_root_or_swd_enumerated_device_is_virtual_whatever_its_form_factor() {
+    for flow in [Render, Capture] {
+        for e in ["ROOT", " root ", "SWD", "swd"] {
+            for f in [
+                None,
+                Some(1),
+                Some(2),
+                Some(3),
+                Some(4),
+                Some(5),
+                Some(9),
+                Some(10),
+            ] {
+                assert_eq!(
+                    kind_of(flow, f, Some(e)),
+                    DeviceKind::Virtual,
+                    "{flow:?} {f:?} {e}"
+                );
+            }
+        }
     }
-    assert_eq!(kind_of(Some(1), Some(" root ")), DeviceKind::Virtual);
 }
 
 #[test]
 fn the_other_enumerators_keep_the_form_factor() {
     for e in ["BTHENUM", "BTHHFENUM", "BTHLEDEVICE", "USB", "HDAUDIO", ""] {
-        assert_eq!(kind_of(Some(5), Some(e)), DeviceKind::Headset, "{e}");
-        assert_eq!(kind_of(Some(9), Some(e)), DeviceKind::Display, "{e}");
-        assert_eq!(kind_of(None, Some(e)), DeviceKind::Unknown, "{e}");
+        assert_eq!(
+            kind_of(Render, Some(5), Some(e)),
+            DeviceKind::Headset,
+            "{e}"
+        );
+        assert_eq!(
+            kind_of(Render, Some(9), Some(e)),
+            DeviceKind::Display,
+            "{e}"
+        );
+        assert_eq!(
+            kind_of(Capture, Some(4), Some(e)),
+            DeviceKind::Microphone,
+            "{e}"
+        );
+        assert_eq!(
+            kind_of(Capture, Some(5), Some(e)),
+            DeviceKind::Headset,
+            "{e}"
+        );
+        assert_eq!(kind_of(Render, None, Some(e)), DeviceKind::Unknown, "{e}");
+        assert_eq!(kind_of(Capture, None, Some(e)), DeviceKind::Unknown, "{e}");
     }
 }
 
@@ -50,11 +112,12 @@ fn the_kinds_sort_in_the_popover_order() {
         DeviceKind::Display,
         DeviceKind::Speakers,
         DeviceKind::Headphones,
+        DeviceKind::Microphone,
         DeviceKind::Headset,
     ];
     kinds.sort();
     assert_eq!(kinds.first(), Some(&DeviceKind::Headset));
-    assert_eq!(kinds.get(1), Some(&DeviceKind::Headphones));
+    assert_eq!(kinds.get(1), Some(&DeviceKind::Microphone));
     assert_eq!(kinds.last(), Some(&DeviceKind::Unknown));
 }
 

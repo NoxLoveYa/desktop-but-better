@@ -47,16 +47,61 @@ fn every_registered_callback_is_called() {
     );
 }
 
+const STOPPED_N: u32 = SERVICE_NOTIFY_STOPPED.0;
+const RUNNING_N: u32 = SERVICE_NOTIFY_RUNNING.0;
+
+/// Plays the notifications in order from the state a new subscription starts in; the result is the rebuild flags.
+fn play(notifications: &[u32]) -> Vec<bool> {
+    let mut stopped = false;
+    notifications
+        .iter()
+        .map(|&n| {
+            let (now, rebuild) = transition(stopped, n);
+            stopped = now;
+            rebuild
+        })
+        .collect()
+}
+
 #[test]
-fn only_stopped_and_running_rebuild() {
-    assert!(wants_rebuild(SERVICE_NOTIFY_STOPPED.0));
-    assert!(wants_rebuild(SERVICE_NOTIFY_RUNNING.0));
-    assert!(wants_rebuild(SERVICE_NOTIFY_STOPPED.0 | 0x10));
-    assert!(wants_rebuild(0));
-    // START_PENDING (2), STOP_PENDING (4), CONTINUE_PENDING (0x10) and PAUSE_PENDING (0x20) alone do not.
-    for pending in [0x2, 0x4, 0x10, 0x20, 0x2 | 0x4] {
-        assert!(!wants_rebuild(pending), "{pending:#x}");
-    }
+fn the_first_report_of_a_running_service_does_not_rebuild() {
+    assert_eq!(play(&[RUNNING_N]), [false]);
+    // A flagless first notification is no stop either.
+    assert_eq!(play(&[0]), [false]);
+    // Nor are the pending steps of a service that is already up.
+    assert_eq!(play(&[RUNNING_N, 0x2, 0x4 | 0x10, RUNNING_N]), [false; 4]);
+}
+
+#[test]
+fn a_rebuild_is_for_the_service_coming_back_after_a_stop() {
+    // Stop, the pending steps of the restart, then running: one rebuild, on the running report.
+    assert_eq!(
+        play(&[RUNNING_N, 0x4, STOPPED_N, 0x2, RUNNING_N]),
+        [false, false, false, false, true]
+    );
+    // A subscription made while the service is down: its first report is the stop.
+    assert_eq!(play(&[STOPPED_N, RUNNING_N]), [false, true]);
+    // A flagless notification after a stop counts as the service back.
+    assert_eq!(play(&[STOPPED_N, 0]), [false, true]);
+    // A second running report right after a rebuild changes nothing.
+    assert_eq!(
+        play(&[STOPPED_N, RUNNING_N, RUNNING_N]),
+        [false, true, false]
+    );
+    // Two restarts, two rebuilds.
+    assert_eq!(
+        play(&[RUNNING_N, STOPPED_N, RUNNING_N, STOPPED_N, RUNNING_N]),
+        [false, false, true, false, true]
+    );
+}
+
+#[test]
+fn a_stop_with_pending_bits_is_still_a_stop_and_running_wins_a_tie() {
+    assert_eq!(play(&[STOPPED_N | 0x10, RUNNING_N]), [false, true]);
+    assert_eq!(transition(true, STOPPED_N | RUNNING_N), (false, true));
+    // Pending steps keep the state they find.
+    assert_eq!(transition(true, 0x2), (true, false));
+    assert_eq!(transition(false, 0x4), (false, false));
 }
 
 #[test]

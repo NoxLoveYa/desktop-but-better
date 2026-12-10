@@ -4,6 +4,7 @@
 //! each worker's `rebuild` function, which only sends a job. Between events it costs nothing.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use windows::{
@@ -70,10 +71,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A status change that is worth a rebuild: the service stopped or is running again. The `*_PENDING` steps in between
-/// are not. A notification without flags is taken as a change.
-fn wants_rebuild(notify: u32) -> bool {
-    notify == 0 || notify & (SERVICE_NOTIFY_STOPPED.0 | SERVICE_NOTIFY_RUNNING.0) != 0
+/// Whether the service was last seen stopped. Cleared when a subscription is made: the first notification of a new
+/// subscription only reports the state the service is in (usually running), and that is no reason to rebuild.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// The rule for a status notification: `(stopped after it, rebuild)`. A rebuild is for the service coming back: the
+/// running state after a stop, or a notification without flags after a stop (taken as a change). A stop itself needs
+/// none (the workers cannot rebuild against a service that is down), the `*_PENDING` steps in between change nothing,
+/// and a running report with no stop before it (the first notification after subscribing) is only the current state.
+fn transition(stopped: bool, notify: u32) -> (bool, bool) {
+    let running = notify == 0 || notify & SERVICE_NOTIFY_RUNNING.0 != 0;
+    if running {
+        (false, stopped)
+    } else if notify & SERVICE_NOTIFY_STOPPED.0 != 0 {
+        (true, false)
+    } else {
+        (stopped, false)
+    }
 }
 
 /// The `HRESULT`s that say the audio service is not there (stopped, restarted, or its RPC connection died): a call that
@@ -90,7 +104,13 @@ pub fn is_service_error(hr: i32) -> bool {
 }
 
 unsafe extern "system" fn on_change(notify: u32, _: *const c_void) {
-    if !wants_rebuild(notify) {
+    let mut rebuild = false;
+    let _ = STOPPED.try_update(Ordering::SeqCst, Ordering::SeqCst, |stopped| {
+        let (now, wanted) = transition(stopped, notify);
+        rebuild = wanted;
+        Some(now)
+    });
+    if !rebuild {
         return;
     }
     // The callbacks run outside the lock: they only send a job, but a slow one must not hold up the registry.
@@ -104,6 +124,7 @@ fn subscribe() -> Option<Subscription> {
     // SAFETY: plain service control calls; the manager handle is closed at once, the service handle stays open until
     // `unsubscribe`.
     unsafe {
+        STOPPED.store(false, Ordering::SeqCst);
         let manager = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).ok()?;
         let service = OpenServiceW(manager, w!("Audiosrv"), SERVICE_QUERY_STATUS);
         let _ = CloseServiceHandle(manager);
@@ -139,8 +160,8 @@ fn unsubscribe(s: Subscription) {
 /// A worker's interest in the audio service. Dropping it ends the interest; the last one ends the subscription.
 pub struct Watch(u64);
 
-/// Calls `rebuild` (from a thread-pool thread; it must only send a job) each time the audio service stopped or is
-/// running again. The first watch subscribes; a failed subscription is logged and the watch stays harmless.
+/// Calls `rebuild` (from a thread-pool thread; it must only send a job) each time the audio service is running again
+/// after a stop (not for the state it is in when the watch starts). The first watch subscribes; a failed subscription is logged and the watch stays harmless.
 pub fn watch(rebuild: impl Fn() + Send + Sync + 'static) -> Watch {
     let mut subscription = lock(&SUBSCRIPTION);
     let (id, first) = lock(&REGISTRY).add(Arc::new(rebuild));

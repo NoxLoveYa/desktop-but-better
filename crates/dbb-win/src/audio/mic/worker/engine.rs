@@ -18,7 +18,7 @@ use windows::{
 };
 
 use super::sessions::{device_by_id, Sessions};
-use crate::audio::device::{describe, device_id};
+use crate::audio::device::{describe, device_id, DeviceFlow};
 use crate::audio::mic::events::{DeviceEvents, LevelEvents};
 use crate::audio::mic::users::{mute_targets, muted_of, toggle_of, users_of};
 use crate::audio::mic::{Job, MicState, EVENT_CONTEXT};
@@ -133,7 +133,7 @@ impl Core {
                 .filter_map(|i| all.Item(i).ok())
                 .filter_map(|d| {
                     let id = device_id(&d)?;
-                    let device = describe(&d, id);
+                    let device = describe(&d, id, DeviceFlow::Capture);
                     Some((d, device))
                 })
                 .collect()
