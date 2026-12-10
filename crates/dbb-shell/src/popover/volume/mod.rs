@@ -1,96 +1,92 @@
-//! The volume popover (docs/visual-design.md 4, M3): a mute button, a slider with the level in percent, the list of
-//! output devices (the default one checked) and a "Sound settings…" row.
+//! The Sound popover (docs/visual-design.md 4, docs/audio-items.md 3): a mute button, a slider with the level in percent,
+//! the current output (it opens a short list of the other outputs and switches the default), one slider per app that
+//! plays sound, and the links to Windows' volume mixer and Sound settings.
 //!
-//! Windows lets a program switch the default output device only through the undocumented `IPolicyConfig`; we do not use
-//! it. The list shows what the system has and which device is the default, and "Sound settings…" opens
-//! `ms-settings:sound`, where the user switches.
+//! ```text
+//! devices.rs  the outputs: sort, cap, hidden, the list's rows, the optimistic switch, fit_rows (pure)
+//! apps.rs     the app rows: names, the "on <device>" tag, the order they keep, which fit (pure)
+//! view.rs     what is shown, as data, and the widths it needs (pure)
+//! layout.rs   the boxes, what lies under a point, the controls Tab walks (pure); slider.rs the slider maths (pure)
+//! hooks.rs    what the popover reads and does outside itself (the audio services, the settings, the pages it opens)
+//! input.rs    pointer; keys.rs keys; act.rs what a click or Enter does
+//! paint.rs    the master row, the plates and the current output; paint_rows.rs the list, the apps and the links
+//! slots.rs    the numbers of the window's quads, images and texts; images.rs what each image slot holds
+//! ```
 //!
-//! The slider answers a press anywhere on its band and a drag (the popup host captures the mouse, so the drag goes on
-//! outside the popover too), and the keys: arrows 2 %, Page Up and Down 10 %, Home 0 %, End 100 %. M mutes. Tab walks
-//! the slider, the mute button and the settings row; Enter or Space presses the one that has the focus. The wheel over
-//! the popover moves the slider by 2 % a notch (as over the bar item). The state comes
-//! from `dbb_win::audio` (read when the popover opens and again on every `external_changed`, which the app calls when
-//! the audio worker reports a change); what the popover changes goes through the injected `set_volume` and `set_muted`.
+//! The state comes from `dbb_win::audio` (read when the popover opens and again on every `external_changed`, which the
+//! app calls when the audio worker or the mixer reports a change); what the popover changes goes through [`Hooks`].
+//! Switching the default output is `audio::set_default`; the clicked output shows as the current one at once and the
+//! list folds; a failed switch puts the old one back with a message row. The popover is always made folded.
 //!
-//! The boxes ([`Layout`]), the slider maths and the answers to input are pure and unit-tested; the state, the setters and
-//! the opener of the settings page are injected.
+//! The mixer (`audio::mixer`) runs only while the popover is on screen and `top_bar.volume_apps` is on. The app rows
+//! keep their order while the popover is open (`apps::merge`): a new app goes last, an app that ended leaves its row
+//! until the pointer is off the section, so no row moves under the pointer.
 
-use dbb_glass::{Alpha, RectF};
+use dbb_glass::RectF;
 use dbb_win::{
-    audio::{self, State},
+    audio::{mixer::RowKey, Device, State},
     backdrop::Rect,
-    glyph::{self, Glyph},
-    text::TextStyle,
 };
 
 use super::{
     accent, measure, pin::Pinnable, plan as plan_of, IRect, Measurer, VK_DOWN, VK_END, VK_ESCAPE,
     VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
-use crate::glass_window::{GlassWindow, Look, QuadSpec};
+use crate::glass_window::{GlassWindow, Look};
 use crate::menu::style::{self, faded, px, Hc};
 use crate::popup::{place, Anchor, CloseReason, Content, Event, Plan, Reply, TimerRequest};
-use crate::volume::{glyph_for, stepped, Wheel};
+use crate::volume::{stepped, Wheel};
 
-/// What the "Sound settings…" row opens: the Sound page of the Settings app.
-pub const SOUND_SETTINGS: &str = "ms-settings:sound";
+mod act;
+mod apps;
+mod devices;
+mod hooks;
+mod images;
+mod input;
+mod keys;
+mod layout;
+mod paint;
+mod paint_rows;
+mod slider;
+mod slots;
+mod view;
+
+use apps::{AppRow, Names};
+use devices::{show_default, Optimistic, Outcome};
+use hooks::{Hooks, Prefs};
+use images::Pics;
+use layout::{Layout, Shape, Target, Widths};
+use view::{Inputs, View};
+
 const SETTINGS_LABEL: &str = "Sound settings…";
-const HEADER: &str = "Output";
-const NO_DEVICE: &str = "No output device";
+const APPS_HEADER: &str = "Apps";
 /// The widest text the percent box has to hold.
 const PERCENT_WIDEST: &str = "100%";
 
-// Sizes at 100 % scale, in device pixels [U: taste]; the glass, its radius, its film, the row height and the text
-// sizes are the menus'.
-const MIN_W: i32 = 280;
-const MAX_W: i32 = 380;
-const SLIDER_ROW_H: i32 = 44;
-/// The mute button: a square plate with the speaker in it.
-const MUTE_BTN: i32 = 30;
-const MUTE_ICON: i32 = 20;
-const MUTE_INSET: i32 = 4;
-const GAP: i32 = 8;
-/// The slider's least width when the other rows are narrow.
-const TRACK_MIN_W: i32 = 130;
-const TRACK_H: i32 = 4;
-const THUMB: i32 = 16;
-/// More devices than this are left out (the popover would not fit a small screen).
-pub const MAX_DEVICES: usize = 8;
-const KEY_STEP: i32 = 2;
-const PAGE_STEP: i32 = 10;
-
-mod layout;
-mod paint;
-
-use layout::next_focus;
-pub use layout::{key_target, volume_at, Layout, Target, Widths};
-
-// Slots of the window's content model.
-const QUAD_PLATE: usize = 0;
-const QUAD_TRACK: usize = 1;
-const QUAD_FILL: usize = 2;
-const QUAD_THUMB: usize = 3;
-const QUAD_MUTE: usize = 4;
-const QUAD_SEP: usize = 5; // and the next
-const QUAD_CHECK: usize = 10; // MAX_DEVICES slots
-const IMAGE_MUTE: usize = 0;
-const IMAGE_CHECK: usize = 1;
-const TEXT_PERCENT: usize = 0;
-const TEXT_HEADER: usize = 1;
-const TEXT_SETTINGS: usize = 2;
-const TEXT_DEVICE: usize = 3; // MAX_DEVICES slots
-
-/// What the popover reads and does outside itself.
-#[derive(Clone, Copy)]
-struct Hooks {
-    read: fn() -> State,
-    set_volume: fn(f32),
-    set_muted: fn(bool),
-    open_settings: fn(),
+/// What a drag on a slider holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Drag {
+    Master,
+    App(RowKey),
 }
 
 pub struct Volume {
     state: State,
+    /// The outputs as shown: `state.devices` with the optimistic switch applied.
+    devices: Vec<Device>,
+    prefs: Prefs,
+    /// The list under the current output is open, and the hidden outputs are shown in it.
+    expanded: bool,
+    reveal: bool,
+    /// A switch asked for and not answered yet, and the output the last switch of ours failed to reach.
+    optimistic: Option<Optimistic>,
+    failed: Option<String>,
+    /// The app rows in the order they keep (all of them, not only the ones that fit).
+    mixer: Vec<AppRow>,
+    names: Names,
+    /// The pointer is in the Apps section (a row that ended stays while it is).
+    in_apps: bool,
+    view: View,
     layout: Layout,
     anchor: Anchor,
     work: Rect,
@@ -100,42 +96,63 @@ pub struct Volume {
     hc: Hc,
     hover: Option<Target>,
     focus: Option<Target>,
-    /// The slider is held: moves set the volume.
-    dragging: bool,
+    /// A slider is held: moves set its volume.
+    dragging: Option<Drag>,
     /// The target a press went down on (a click needs the release on it).
     pressed: Option<Target>,
-    /// The glyph and size the mute button's image holds.
-    uploaded: Option<(Glyph, u32)>,
-    check_uploaded: bool,
-    /// The wheel's added-up delta (the part of a notch that was turned).
+    /// The wheel's added-up delta (the part of a notch that was turned), for the master slider and for one app.
     wheel: Wheel,
+    app_wheel: (Wheel, Option<RowKey>),
+    pics: Pics,
+    /// Between `opened` and `closed`.
+    open: bool,
     hooks: Hooks,
     measure: Measurer,
+}
+
+fn closing() -> Reply {
+    Reply {
+        redraw: false,
+        close: true,
+        timer: TimerRequest::Keep,
+    }
+}
+
+fn redraw(changed: bool) -> Reply {
+    Reply {
+        redraw: changed,
+        close: false,
+        timer: TimerRequest::Keep,
+    }
 }
 
 impl Volume {
     /// The popover under `anchor` on the monitor with work area `work`, showing the system's state now.
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
-        let hooks = Hooks {
-            read: audio::state,
-            set_volume: audio::set_volume,
-            set_muted: audio::set_muted,
-            open_settings: open_sound_settings,
-        };
-        Self::with(anchor, work, dpi, hooks, measure)
+        Self::with(anchor, work, dpi, Hooks::live(), measure)
     }
 
     fn with(anchor: Anchor, work: Rect, dpi: u32, hooks: Hooks, measure: Measurer) -> Self {
-        let state = capped((hooks.read)());
-        let layout = layout_of(&state, dpi, measure);
+        let state = (hooks.read)();
+        let layout = Layout::new(dpi, Widths::default(), &Shape::default());
         let glass = place::place(
             anchor,
             (layout.w, layout.h),
             work,
             px(style::ANCHOR_GAP, dpi),
         );
-        Self {
+        let mut v = Self {
+            devices: state.devices.clone(),
             state,
+            prefs: (hooks.prefs)(),
+            expanded: false,
+            reveal: false,
+            optimistic: None,
+            failed: None,
+            mixer: Vec::new(),
+            names: Names::new(hooks.indirect),
+            in_apps: false,
+            view: View::default(),
             layout,
             anchor,
             work,
@@ -144,142 +161,139 @@ impl Volume {
             hc: style::system_hc(),
             hover: None,
             focus: None,
-            dragging: false,
+            dragging: None,
             pressed: None,
-            uploaded: None,
-            check_uploaded: false,
             wheel: Wheel::default(),
+            app_wheel: (Wheel::default(), None),
+            pics: Pics::default(),
+            open: false,
             hooks,
             measure,
-        }
+        };
+        v.refresh_mixer();
+        v.rebuild();
+        v
     }
 
-    fn target_at(&self, x: i32, y: i32) -> Option<Target> {
-        // The placeholder row of "No output device" is no device.
-        self.layout
-            .target_at(x - self.glass.left, y - self.glass.top)
-            .filter(|t| !matches!(t, Target::Device(i) if *i >= self.state.devices.len()))
+    /// The switch is possible: `IPolicyConfig` is there and `top_bar.volume_switch` is on.
+    fn can_switch(&self) -> bool {
+        self.state.can_switch && self.prefs.switch
     }
 
-    /// Sets the volume to `volume` (0.0 to 1.0): the system through the setter, the popover's copy at once. `true` when
-    /// the shown state changed.
-    fn set_volume(&mut self, volume: f32) -> bool {
-        let percent = (volume.clamp(0.0, 1.0) * 100.0).round() as u32;
-        let unmutes = volume > 0.0 && self.state.muted;
-        if percent == self.state.percent() && !unmutes {
-            return false;
-        }
-        (self.hooks.set_volume)(volume);
-        self.state.volume = volume;
-        if volume > 0.0 {
-            self.state.muted = false;
-        }
-        true
+    /// The id of the current output.
+    fn current_id(&self) -> Option<&str> {
+        self.devices
+            .iter()
+            .find(|d| d.is_default)
+            .map(|d| d.id.as_str())
     }
 
-    fn toggle_mute(&mut self) -> bool {
-        self.state.muted = !self.state.muted;
-        (self.hooks.set_muted)(self.state.muted);
-        true
+    /// The view and the layout for the state in hand, with as many rows as fit the work area.
+    fn compose(&self) -> (View, Layout) {
+        let failed = self.failed.as_deref().map(|id| {
+            let name = self.devices.iter().find(|d| d.id == id);
+            devices::failed_text(name.map(apps::short_name).as_deref())
+        });
+        let inputs = Inputs {
+            devices: &self.devices,
+            hidden: &self.prefs.hidden,
+            can_switch: self.can_switch(),
+            failed: failed.as_deref(),
+            expanded: self.expanded,
+            reveal: self.reveal,
+            apps: self.prefs.apps.then_some(&self.mixer[..]),
+        };
+        let full = view::view_of(&inputs, usize::MAX, usize::MAX);
+        let widths = view::widths_of(&full, self.measure, self.dpi);
+        let layout_of = |v: &View| Layout::new(self.dpi, widths, &view::shape_of(v));
+        let budget = self.work.height() - px(style::ANCHOR_GAP, self.dpi);
+        let (d, a) = devices::fit_rows(
+            budget,
+            view::listed(&inputs),
+            self.mixer.len().min(apps::MAX_APPS),
+            |d, a| layout_of(&view::view_of(&inputs, d, a)).h,
+        );
+        let view = view::view_of(&inputs, d, a);
+        let layout = layout_of(&view);
+        (view, layout)
     }
 
-    fn press_track(&mut self, x: i32) -> bool {
-        let t = self.layout.track;
-        self.set_volume(volume_at(x - self.glass.left, t.x, t.w))
-    }
-
-    /// Reads the system again; `Some(reply)` for what to do. The list of devices changing makes the popover another size.
-    fn reread(&mut self) -> Reply {
-        let new = capped((self.hooks.read)());
-        if !new.available {
-            // The last output device went away: there is nothing left to control.
-            return Reply {
-                redraw: false,
-                close: true,
-                timer: TimerRequest::Keep,
-            };
-        }
-        if new == self.state {
-            return Reply::IDLE;
-        }
-        let devices_changed = new.devices != self.state.devices;
-        self.state = new;
-        if devices_changed {
-            self.layout = layout_of(&self.state, self.dpi, self.measure);
-            self.glass = place::place(
-                self.anchor,
-                (self.layout.w, self.layout.h),
-                self.work,
-                px(style::ANCHOR_GAP, self.dpi),
-            );
+    /// Makes the view, the layout and the glass rectangle again (something shown changed size or content).
+    fn rebuild(&mut self) {
+        let (view, layout) = self.compose();
+        let moved = layout != self.layout;
+        self.view = view;
+        self.layout = layout;
+        self.glass = place::place(
+            self.anchor,
+            (self.layout.w, self.layout.h),
+            self.work,
+            px(style::ANCHOR_GAP, self.dpi),
+        );
+        if moved && self.dragging.is_none() {
             self.hover = None;
             self.pressed = None;
         }
-        Reply {
-            redraw: true,
-            close: false,
-            timer: TimerRequest::Keep,
+        let ring = self.layout.ring();
+        if self.focus.is_some_and(|f| !ring.contains(&f)) {
+            // The focused row went (an output unplugged, hidden): the focus goes to the current output.
+            let in_list = matches!(self.focus, Some(Target::List(_) | Target::ListButton(_)));
+            self.focus = (in_list && ring.contains(&Target::Current)).then_some(Target::Current);
         }
     }
 
-    /// Uploads the speaker for the level (when it changed) and the check mark (once per window).
-    fn set_glyphs(&mut self, win: &mut GlassWindow) {
-        let want = (
-            glyph_for(self.state.percent(), self.state.muted),
-            px(MUTE_ICON, self.dpi).max(1) as u32,
-        );
-        if self.uploaded != Some(want) {
-            if let Some(img) = glyph::rasterize(want.0, want.1) {
-                match win.set_image(IMAGE_MUTE, &img.rgba, want.1, want.1, Alpha::Straight) {
-                    Ok(()) => self.uploaded = Some(want),
-                    Err(e) => log::warn!("volume popover: glyph {:?}: {e}", want.0),
-                }
-            }
+    /// Reads the mixer again into the rows (keeping their order). `true` when they changed.
+    fn refresh_mixer(&mut self) -> bool {
+        if !self.prefs.apps {
+            return false;
         }
-        if !self.check_uploaded {
-            let size = px(style::ICON, self.dpi).max(1) as u32;
-            if let Some(img) = glyph::rasterize(Glyph::Check, size) {
-                match win.set_image(IMAGE_CHECK, &img.rgba, size, size, Alpha::Straight) {
-                    Ok(()) => self.check_uploaded = true,
-                    Err(e) => log::warn!("volume popover: check mark: {e}"),
-                }
-            }
-        }
+        let rows = (self.hooks.mixer_read)().rows;
+        let current = self.current_id().map(str::to_string);
+        let fresh = apps::rows_of(&rows, current.as_deref(), &self.devices, &mut self.names);
+        let keys = |v: &[AppRow]| v.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+        let held = self.in_apps || self.dragging.is_some();
+        let order = apps::merge(&keys(&self.mixer), &keys(&fresh), held);
+        let next = apps::freeze(&order, &fresh, &self.mixer);
+        std::mem::replace(&mut self.mixer, next) != self.mixer
     }
-}
 
-/// Only the first [`MAX_DEVICES`] devices are shown.
-fn capped(mut state: State) -> State {
-    state.devices.truncate(MAX_DEVICES);
-    state
-}
-
-/// The text styles of the popover: the rows' label and the section header.
-fn styles(dpi: u32) -> (TextStyle, TextStyle) {
-    let s = style::styles(dpi);
-    (s.label, s.header)
-}
-
-fn layout_of(state: &State, dpi: u32, measure: Measurer) -> Layout {
-    let (label, header) = styles(dpi);
-    let widths = Widths {
-        percent: measure(PERCENT_WIDEST, &label).0,
-        device: state
-            .devices
-            .iter()
-            .map(|d| measure(&d.name, &label).0)
-            .chain([measure(NO_DEVICE, &label).0])
-            .max()
-            .unwrap_or(0),
-        action: measure(SETTINGS_LABEL, &label)
-            .0
-            .max(measure(HEADER, &header).0),
-    };
-    Layout::new(dpi, widths, state.devices.len())
-}
-
-fn open_sound_settings() {
-    crate::actions::open_target(SOUND_SETTINGS);
+    /// Reads the system again; the reply says what to do. The list of devices or apps changing makes the popover
+    /// another size.
+    fn reread(&mut self) -> Reply {
+        let new = (self.hooks.read)();
+        if !new.available {
+            // The last output device went away: there is nothing left to control.
+            return closing();
+        }
+        let mut changed = new != self.state;
+        let default_moved = new.devices.iter().find(|d| d.is_default).map(|d| &d.id)
+            != self
+                .state
+                .devices
+                .iter()
+                .find(|d| d.is_default)
+                .map(|d| &d.id);
+        match devices::settle(&mut self.optimistic, &new) {
+            Outcome::Failed(id) => {
+                self.failed = Some(id);
+                changed = true;
+            }
+            Outcome::Done => changed |= self.failed.take().is_some(),
+            Outcome::None | Outcome::Waiting => {
+                if default_moved {
+                    changed |= self.failed.take().is_some();
+                }
+            }
+        }
+        self.state = new;
+        let to = self.optimistic.as_ref().map(|o| o.to.as_str());
+        self.devices = show_default(&self.state.devices, to);
+        changed |= self.refresh_mixer();
+        if changed {
+            self.rebuild();
+        }
+        redraw(changed)
+    }
 }
 
 impl Content for Volume {
@@ -292,113 +306,78 @@ impl Content for Volume {
     }
 
     fn paint(&mut self, level: usize, win: &mut GlassWindow, glass: RectF, look: &Look) {
-        if level != 0 {
-            return;
+        if level == 0 {
+            self.paint_all(win, glass, look);
         }
-        let dpi = self.dpi;
-        let pal = style::palette(look, &self.hc);
-        let (accent, _) = accent(look, &self.hc);
-        let origin = [glass.x, glass.y];
-        win.set_glass(0, glass, px(style::RADIUS, dpi) as f32);
-        self.set_glyphs(win);
-        let plated = self.paint_plate(win, origin, &pal);
-        self.paint_mute(win, origin, &pal, plated);
-        self.paint_track(win, origin, &pal, accent);
-        self.paint_level(win, origin, &pal);
-        self.paint_separators(win, origin, &pal);
-        self.paint_devices(win, origin, &pal);
-        self.paint_settings(win, origin, &pal, plated);
     }
 
     fn event(&mut self, event: Event) -> Reply {
-        let mut changed = false;
-        match event {
-            Event::MouseMove { x, y } => {
-                if self.dragging {
-                    changed |= self.press_track(x);
-                }
-                let hit = self.target_at(x, y);
-                if hit != self.hover {
-                    self.hover = hit;
-                    changed = true;
-                }
-            }
-            Event::MouseDown { x, y, primary } => {
-                let before = self.pressed;
-                // A device row does nothing on a click: it keeps its hover plate, with no pressed colour.
-                self.pressed = self
-                    .target_at(x, y)
-                    .filter(|t| primary && !matches!(t, Target::Device(_)));
-                // The plate takes its pressed colour (or goes back to the hover one: another button went down).
-                changed |= self.pressed.is_some() || before.is_some();
-                if self.pressed == Some(Target::Track) {
-                    self.dragging = true;
-                    self.focus = Some(Target::Track);
-                    self.press_track(x);
-                    // The thumb takes the accent while the slider is held, even when the value did not move.
-                    changed = true;
-                }
-            }
-            Event::MouseUp { x, y, primary } => {
-                if primary && self.dragging {
-                    self.dragging = false;
-                    changed = true;
-                }
-                if let Some(pressed) = self.pressed.take() {
-                    // The pressed plate goes back to the hover one, whatever the button.
-                    changed = true;
-                    if primary && self.target_at(x, y) == Some(pressed) {
-                        match pressed {
-                            Target::Mute => changed |= self.toggle_mute(),
-                            Target::Settings => return self.open_settings(),
-                            Target::Track | Target::Device(_) => {}
-                        }
-                    }
-                }
-            }
-            // Nobody will release the button: the press and the slider drag end here.
-            Event::CaptureLost => {
-                changed |= self.pressed.take().is_some() | std::mem::take(&mut self.dragging);
-            }
-            Event::Key(vk) => match self.key(vk) {
-                Ok(moved) => changed |= moved,
+        let changed = match event {
+            Event::MouseMove { x, y } => self.on_move(x, y),
+            Event::MouseDown { x, y, primary } => self.on_down(x, y, primary),
+            Event::MouseUp { x, y, primary } => match self.on_up(x, y, primary) {
+                Ok(changed) => changed,
                 Err(reply) => return reply,
             },
-            // The wheel over the popover moves the slider like the wheel over the bar item does: whole notches of
-            // `WHEEL_STEP_PERCENT`, a precision wheel adds up.
-            Event::Wheel { delta, .. } => {
-                let notches = self.wheel.push(delta);
-                if notches != 0 {
-                    let target = stepped(self.state.percent(), notches);
-                    changed |= self.set_volume(target as f32 / 100.0);
-                }
-            }
-            Event::Char('m' | 'M') => changed |= self.toggle_mute(),
+            // Nobody will release the button: the press and the slider drag end here.
+            Event::CaptureLost => self.pressed.take().is_some() | self.dragging.take().is_some(),
+            Event::Key(vk) => match self.key(vk) {
+                Ok(changed) => changed,
+                Err(reply) => return reply,
+            },
+            Event::Wheel { x, y, delta } => self.on_wheel(x, y, delta),
+            Event::Char(c) => self.on_char(c),
             // The middle button arrives as a non-primary press and Alt is not asked for: nothing else comes.
-            Event::Char(_)
-            | Event::Timer
+            Event::Timer
             | Event::MiddleDown { .. }
             | Event::MiddleUp { .. }
             | Event::AltUp
             | Event::Frame { .. }
-            | Event::KeyRepeat(_) => {}
-        }
-        Reply {
-            redraw: changed,
-            close: false,
-            timer: TimerRequest::Keep,
-        }
+            | Event::KeyRepeat(_) => false,
+        };
+        redraw(changed)
     }
 
     fn external_changed(&mut self) -> Reply {
         // A drag owns the value while it lasts: the echo of our own change would only make the thumb jitter.
-        if self.dragging {
+        if self.dragging.is_some() {
             return Reply::IDLE;
         }
         self.reread()
     }
 
-    fn closed(&mut self, _: CloseReason) {}
+    /// The app pumped the shared icon cache: the icons that arrived are drawn.
+    fn time_changed(&mut self) -> Reply {
+        redraw(true)
+    }
+
+    /// On screen: the mixer runs from now on (when the Apps section is on).
+    fn opened(&mut self) -> TimerRequest {
+        self.open = true;
+        if self.prefs.apps {
+            (self.hooks.mixer_start)();
+        }
+        TimerRequest::Keep
+    }
+
+    /// Off the screen under a fullscreen app (pinned): the mixer stops; back on screen, it runs again.
+    fn visibility(&mut self, shown: bool) -> TimerRequest {
+        if self.open && self.prefs.apps {
+            if shown {
+                (self.hooks.mixer_start)();
+            } else {
+                (self.hooks.mixer_stop)();
+            }
+        }
+        TimerRequest::Keep
+    }
+
+    fn closed(&mut self, _: CloseReason) {
+        if std::mem::take(&mut self.open) && self.prefs.apps {
+            (self.hooks.mixer_stop)();
+        }
+        self.dragging = None;
+    }
 }
 
 impl Pinnable for Volume {
@@ -408,46 +387,6 @@ impl Pinnable for Volume {
 
     fn pin_rect(&self) -> IRect {
         self.layout.pin
-    }
-}
-
-impl Volume {
-    /// A key: `Ok(changed)` to go on with the reply built from it, `Err(reply)` to answer at once (close, open settings).
-    fn key(&mut self, vk: u32) -> Result<bool, Reply> {
-        let mut changed = false;
-        match vk {
-            VK_ESCAPE => {
-                return Err(Reply {
-                    redraw: false,
-                    close: true,
-                    timer: TimerRequest::Keep,
-                })
-            }
-            VK_TAB => {
-                self.focus = Some(next_focus(self.focus));
-                changed = true;
-            }
-            VK_RETURN | VK_SPACE => match self.focus {
-                Some(Target::Mute) => changed |= self.toggle_mute(),
-                Some(Target::Settings) => return Err(self.open_settings()),
-                _ => {}
-            },
-            _ => {
-                if let Some(percent) = key_target(vk, self.state.percent()) {
-                    changed |= self.set_volume(percent as f32 / 100.0);
-                }
-            }
-        }
-        Ok(changed)
-    }
-
-    fn open_settings(&mut self) -> Reply {
-        (self.hooks.open_settings)();
-        Reply {
-            redraw: false,
-            close: true,
-            timer: TimerRequest::Keep,
-        }
     }
 }
 
