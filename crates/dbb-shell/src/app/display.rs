@@ -194,10 +194,13 @@ impl App {
             return;
         }
         // Made before the first look at the outcomes: a notification after it sets the event, one before it is in them.
-        let Some(wake) = msgs::wake_event() else {
-            log::warn!("display: no event to wait on; the display mode is not reverted");
-            return;
-        };
+        // Without it the wait below hears only sent messages and ends at the limit: slower, but the mode still goes back.
+        let wake = msgs::wake_event();
+        if wake.is_none() {
+            log::warn!(
+                "display: no event to wait on; the quit waits for sent messages and the limit"
+            );
+        }
         let end = Instant::now() + QUIT_WAIT;
         loop {
             match display::pending().quit_step() {
@@ -234,16 +237,18 @@ impl App {
     }
 }
 
-/// Blocks until the worker's wake-up event is set, a message is sent to this thread or `timeout` passes. `false` when the
-/// wait itself failed. The messages sent to the thread (explorer's, other windows') are handled here so the senders do
-/// not stall for the length of the wait; posted ones stay in the queue, where nothing reads them any more.
-fn wait_for_news(wake: HANDLE, timeout: Duration) -> bool {
+/// Blocks until the worker's wake-up event is set (`None`: there is none, only the other two ends count), a message is
+/// sent to this thread or `timeout` passes. `false` when the wait itself failed. The messages sent to the thread
+/// (explorer's, other windows') are handled here so the senders do not stall for the length of the wait; posted ones
+/// stay in the queue, where nothing reads them any more.
+fn wait_for_news(wake: Option<HANDLE>, timeout: Duration) -> bool {
     let ms = u32::try_from(timeout.as_millis())
         .unwrap_or(u32::MAX)
         .max(1);
+    let handles = wake.as_ref().map(std::slice::from_ref);
     // SAFETY: plain calls; `wake` is an event that is never closed, `msg` a local the call fills.
     unsafe {
-        let r = MsgWaitForMultipleObjects(Some(&[wake]), false, ms, QS_SENDMESSAGE);
+        let r = MsgWaitForMultipleObjects(handles, false, ms, QS_SENDMESSAGE);
         if r == WAIT_FAILED {
             return false;
         }

@@ -318,6 +318,53 @@ fn a_stale_snapshot_during_a_drag_waits_for_the_release() {
 }
 
 #[test]
+fn a_display_change_during_a_drag_is_read_when_the_button_is_released() {
+    let (mut p, w) = two_displays();
+    p.opened();
+    let (x, y) = at_slider(&p, 0, 80);
+    p.event(Event::MouseDown {
+        x,
+        y,
+        primary: true,
+    });
+    log(&w);
+    // The change ended the DDC workers while the thumb was held: the news is skipped, not read.
+    w.borrow_mut().display_change();
+    assert_eq!(p.external_changed(), Reply::IDLE);
+    assert!(log(&w).is_empty());
+    p.event(Event::MouseUp {
+        x,
+        y,
+        primary: true,
+    });
+    assert_eq!(log(&w), ["read Dell U2723QE", "read LG 27GL850"]);
+    // A drag nobody interrupted reads nothing at its end, and a lost capture ends a drag the same way.
+    p.event(Event::MouseDown {
+        x,
+        y,
+        primary: true,
+    });
+    log(&w);
+    p.event(Event::MouseUp {
+        x,
+        y,
+        primary: true,
+    });
+    assert!(log(&w).is_empty());
+    p.event(Event::MouseDown {
+        x,
+        y,
+        primary: true,
+    });
+    log(&w);
+    w.borrow_mut().display_change();
+    p.external_changed();
+    p.event(Event::CaptureLost);
+    assert_eq!(p.dragging, None);
+    assert_eq!(log(&w), ["read Dell U2723QE", "read LG 27GL850"]);
+}
+
+#[test]
 fn the_popover_expects_the_changes_its_own_hdr_write_causes() {
     let (mut p, w) = two_displays();
     assert!(!p.expects_system_change(None));

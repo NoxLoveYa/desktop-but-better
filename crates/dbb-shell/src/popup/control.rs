@@ -85,15 +85,12 @@ pub fn dismiss() {
 }
 
 /// Closes the active popup when it is the one of widget `id` (a question the app asked, `display-confirm`), and never
-/// another one the user opened since. `true` when it was closed.
-pub fn dismiss_widget(id: &str) -> bool {
-    let is = HOSTS
-        .try_with(|h| h.try_borrow().is_ok_and(|h| h.active_is(id)))
-        .unwrap_or(false);
-    if is {
-        dispatch(Raw::DismissActive);
+/// another one the user opened since. Queued like [`dismiss`]: when a handler is on the stack the close waits for it,
+/// and the check is made when the message is taken, not now.
+pub fn dismiss_widget(id: &'static str) {
+    if is_open() {
+        dispatch(Raw::DismissWidget(id));
     }
-    is
 }
 
 /// Closes every popup, pinned ones too: the app ends. The pool of parked windows goes with them.

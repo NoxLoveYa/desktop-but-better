@@ -144,8 +144,10 @@ impl Host {
                 self.after_backdrop();
                 Err(Outcome::Stay)
             }
-            // Answered by `closing` before.
-            Raw::Dismiss | Raw::DismissActive | Raw::System(_) => Err(Outcome::Stay),
+            // Answered by `closing` before (`DismissWidget`: by `step`, which never hands it to a host).
+            Raw::Dismiss | Raw::DismissActive | Raw::DismissWidget(_) | Raw::System(_) => {
+                Err(Outcome::Stay)
+            }
         }
     }
 

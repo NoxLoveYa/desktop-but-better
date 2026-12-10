@@ -56,14 +56,17 @@ fn the_echo_of_our_own_write_does_not_move_the_thumb_while_it_is_held() {
     w.borrow_mut().brightness[0].1 = Brightness::Level { percent: 55 };
     assert_eq!(p.external_changed(), Reply::IDLE);
     assert_eq!(p.model.displays[0].slider, Slider::Level(80));
-    // Once released the monitor's own value wins.
-    p.event(Event::MouseUp {
-        x,
-        y,
-        primary: true,
-    });
-    assert!(p.external_changed().redraw);
+    // Once released the monitor's own value wins: the release reads the news that was skipped.
+    assert!(
+        p.event(Event::MouseUp {
+            x,
+            y,
+            primary: true,
+        })
+        .redraw
+    );
     assert_eq!(p.model.displays[0].slider, Slider::Level(55));
+    assert_eq!(p.external_changed(), Reply::IDLE, "nothing is read twice");
 }
 
 #[test]
