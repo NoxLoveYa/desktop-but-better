@@ -25,7 +25,7 @@ pub(super) fn render(names: &[String], px: u32) -> Option<IconImage> {
     for name in names {
         match render_one(name, px, SIIGBF_ICONONLY) {
             Ok(i) => return Some(i),
-            Err(e) => log::debug!("icon {name} at {px} px: {e}"),
+            Err(e) => log::debug!("icon at {px} px: {e}"),
         }
     }
     None
@@ -54,7 +54,7 @@ pub(super) fn render_thumb(path: &str, px: u32, placeholder: bool) -> Option<Ico
     match first {
         Ok(i) => Some(i),
         Err(e) => {
-            log::debug!("thumbnail {path} at {px} px: {e}");
+            log::debug!("thumbnail at {px} px: {e}");
             if icon_fallback_allowed(placeholder) {
                 render(&[path.to_string()], px)
             } else {
@@ -74,7 +74,7 @@ pub(super) fn render_resource(path: &str, index: i32, px: u32) -> Option<IconIma
     let got =
         unsafe { SHDefExtractIconW(PCWSTR(wide.as_ptr()), index, 0, Some(&mut icon), None, px) };
     if got.is_err() || icon.is_invalid() {
-        log::debug!("resource icon {path},{index} at {px} px: {got:?}");
+        log::debug!("resource icon {index} at {px} px: {got:?}");
         return None;
     }
     let image = read_icon(icon);

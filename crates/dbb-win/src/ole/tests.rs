@@ -105,8 +105,13 @@ fn effect_raw_round_trip_and_priority() {
 #[test]
 fn fit_follows_what_the_source_allows() {
     assert_eq!(DropEffect::Move.fit(1 | 2 | 4), DropEffect::Move);
-    assert_eq!(DropEffect::Move.fit(1), DropEffect::Copy);
+    // A copy-only source gets no cursor over the bin: no Move to Copy fallback.
+    assert_eq!(DropEffect::Move.fit(1), DropEffect::None);
     assert_eq!(DropEffect::Move.fit(4), DropEffect::None);
+    assert_eq!(DropEffect::Move.fit(1 | 4), DropEffect::None);
+    assert_eq!(DropEffect::Copy.fit(1), DropEffect::Copy);
+    assert_eq!(DropEffect::Copy.fit(2), DropEffect::None);
+    assert_eq!(DropEffect::Link.fit(4), DropEffect::Link);
     assert_eq!(DropEffect::None.fit(7), DropEffect::None);
     assert_eq!(DropEffect::Link.fit(1), DropEffect::None);
 }

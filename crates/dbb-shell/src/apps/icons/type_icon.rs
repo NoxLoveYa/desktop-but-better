@@ -7,7 +7,9 @@ use windows::{
     Win32::{
         Foundation::E_FAIL,
         Graphics::Gdi::{DeleteObject, HGDIOBJ},
-        Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+        Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES,
+        },
         UI::{
             Controls::{IImageList, ILD_TRANSPARENT},
             Shell::{
@@ -62,7 +64,7 @@ pub(super) fn mask_to_alpha(bgra: &mut [u8], mask: &[u8]) {
 /// The picture of the extension `ext` (`.docx`, already checked by `IconKey::for_type`) at the size of the image list
 /// [`list_for`] picks for `px`. `None` when the shell has nothing for it.
 pub(super) fn render_type(ext: &str, px: u32) -> Option<IconImage> {
-    match render_type_inner(ext, px) {
+    match render_type_inner(ext, FILE_ATTRIBUTE_NORMAL, px) {
         Ok(image) => Some(image),
         Err(e) => {
             log::debug!("type icon {ext} at {px} px: {e}");
@@ -71,15 +73,31 @@ pub(super) fn render_type(ext: &str, px: u32) -> Option<IconImage> {
     }
 }
 
-fn render_type_inner(ext: &str, px: u32) -> windows::core::Result<IconImage> {
-    let wide: Vec<u16> = ext.encode_utf16().chain(Some(0)).collect();
+/// The generic folder icon at the size of the image list [`list_for`] picks for `px`: the shell's picture of a
+/// directory, looked up by attribute alone (the name is a stand-in; no folder is touched). `None` when the shell has none.
+pub(super) fn render_folder(px: u32) -> Option<IconImage> {
+    match render_type_inner("folder", FILE_ATTRIBUTE_DIRECTORY, px) {
+        Ok(image) => Some(image),
+        Err(e) => {
+            log::debug!("folder icon at {px} px: {e}");
+            None
+        }
+    }
+}
+
+fn render_type_inner(
+    name: &str,
+    attributes: FILE_FLAGS_AND_ATTRIBUTES,
+    px: u32,
+) -> windows::core::Result<IconImage> {
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut info = SHFILEINFOW::default();
     // SAFETY: `wide` is NUL-terminated and outlives the call; `info` is the size passed. USEFILEATTRIBUTES: the name is
-    // only looked at for its extension, the file system is never asked.
+    // only looked at for its extension (or, for a directory, not at all), the file system is never asked.
     let got = unsafe {
         SHGetFileInfoW(
             PCWSTR(wide.as_ptr()),
-            FILE_ATTRIBUTE_NORMAL,
+            attributes,
             Some(&mut info),
             size_of::<SHFILEINFOW>() as u32,
             SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,

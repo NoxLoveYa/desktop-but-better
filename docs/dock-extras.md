@@ -110,7 +110,9 @@ pub fn drag_paths(owner: HWND, paths: &[PathBuf]) -> Result<DropEffect, String>;
 
 - **Drop target** (`#[implement(IDropTarget)]`): `DragEnter` checks the data object once for file-system items
   (`CF_HDROP`, else `SHCreateShellItemArrayFromDataObject` and every item has `SFGAO_FILESYSTEM`); `DragOver` looks the
-  point up in `DropZones` and answers `DROPEFFECT_MOVE` over `Bin` with files, `DROPEFFECT_NONE` elsewhere; it posts
+  point up in `DropZones` and answers `DROPEFFECT_MOVE` over `Bin` with files **when the source allows a move**,
+  `DROPEFFECT_NONE` elsewhere and for a copy-only or link-only source (`DropEffect::fit` has no Move-to-Copy fallback, the
+  same rule as `drop_kind`, so the cursor never promises a copy that would be a deletion); it posts
   `Over` only when the zone under the point changed. `Drop` copies the paths out (`DragQueryFileW` or the item array,
   `SIGDN_FILESYSPATH`) and posts them **only when the source allows a move** (`drop_kind`: a copy-only or link-only
   source gets no drop, because it keeps its files and we would recycle them); paths inside a `$Recycle.Bin` folder are

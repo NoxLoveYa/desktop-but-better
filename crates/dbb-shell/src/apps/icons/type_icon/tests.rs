@@ -191,3 +191,12 @@ fn the_shell_has_icons_for_common_extensions() {
         unsafe { windows::Win32::System::Com::CoUninitialize() };
     }
 }
+
+#[test]
+fn the_folder_key_is_one_key_per_size_and_never_a_type_a_path_or_an_app() {
+    let f = IconKey::folder(32);
+    assert_eq!(f, IconKey::folder(32));
+    assert_ne!(f, IconKey::folder(48));
+    assert_ne!(Some(f.clone()), IconKey::for_type("folder", 32));
+    assert_eq!(f.type_ext(), None);
+}

@@ -288,7 +288,7 @@ pub(super) fn open_with(path: PathBuf) {
 /// "Copy" of a stack item: the shell's data object goes on the clipboard (OLE is up on the UI thread, where this runs).
 pub(super) fn copy_item(path: &std::path::Path) {
     if let Err(e) = dbb_win::shell_item::copy_to_clipboard(path) {
-        log::warn!("menu: cannot copy {}: {e}", path.display());
+        log::warn!("menu: cannot copy a stack item: {e}");
     }
 }
 

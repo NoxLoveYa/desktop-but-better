@@ -74,6 +74,14 @@ pub fn recycle(owner: Option<HWND>, paths: &[PathBuf]) -> Result<RecycleOutcome,
     if paths.is_empty() {
         return Ok(RecycleOutcome::Done);
     }
+    // An item already in a bin is dropped before anything is created: nothing is queued for it.
+    let todo: Vec<&PathBuf> = paths.iter().filter(|p| !is_in_bin(p)).collect();
+    for _ in 0..paths.len() - todo.len() {
+        log::info!("recycle bin: an item already in the bin is skipped");
+    }
+    if todo.is_empty() {
+        return Err(format!("none of {} item(s) could be queued", paths.len()));
+    }
     // SAFETY: plain COM activation of the shell's file operation object.
     let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
         .map_err(|e| format!("CoCreateInstance(FileOperation): {e}"))?;
@@ -85,11 +93,7 @@ pub fn recycle(owner: Option<HWND>, paths: &[PathBuf]) -> Result<RecycleOutcome,
         unsafe { op.SetOwnerWindow(owner) }.map_err(|e| format!("SetOwnerWindow: {e}"))?;
     }
     let mut queued = 0usize;
-    for path in paths {
-        if is_in_bin(path) {
-            log::info!("recycle bin: an item already in the bin is skipped");
-            continue;
-        }
+    for path in todo {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is NUL-terminated and outlives the call.
         let item: windows::core::Result<IShellItem> =

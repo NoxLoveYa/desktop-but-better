@@ -105,6 +105,28 @@ fn stack_edits_change_only_dock_stacks_and_ignore_a_stack_that_is_gone() {
 }
 
 #[test]
+fn removing_a_stack_removes_the_first_match_only() {
+    let mut s = Settings::default();
+    s.dock.stacks = vec![
+        Stack::of_known(KnownFolder::Downloads),
+        Stack::of_known(KnownFolder::Music),
+        Stack::of_known(KnownFolder::Downloads),
+    ];
+    apply_edit(
+        &Edit::RemoveStack(Stack::of_known(KnownFolder::Downloads)),
+        &mut s,
+    );
+    // Two equal stacks are two icons: the other Downloads stays, in its place.
+    assert_eq!(
+        s.dock.stacks,
+        [
+            Stack::of_known(KnownFolder::Music),
+            Stack::of_known(KnownFolder::Downloads)
+        ]
+    );
+}
+
+#[test]
 fn a_stack_is_named_by_its_folder_not_by_its_place_in_the_list() {
     let path = |p: &str| Stack {
         known: None,

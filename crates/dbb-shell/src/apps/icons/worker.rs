@@ -18,7 +18,7 @@ use windows::Win32::{
 
 use super::{
     render::{render, render_resource, render_thumb},
-    type_icon::render_type,
+    type_icon::{render_folder, render_type},
     IconImage, IconKey, Kind, Notify,
 };
 
@@ -154,6 +154,7 @@ fn render_job(job: &Job) -> Option<IconImage> {
     match job.key.kind {
         Kind::Icon => render(&job.names, px),
         Kind::Type => render_type(job.key.type_ext()?, px),
+        Kind::Folder => render_folder(px),
         Kind::Thumb { .. } => render_thumb(name, px, job.placeholder),
         Kind::Resource { index } => render_resource(name, index, px),
     }

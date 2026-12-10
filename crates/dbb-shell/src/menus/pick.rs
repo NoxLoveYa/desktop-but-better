@@ -227,10 +227,11 @@ pub fn apply_edit(edit: &Edit, settings: &mut Settings) {
             }
         }
         Edit::RemoveStack(target) => {
-            settings
-                .dock
-                .stacks
-                .retain(|s| !special::same_stack(s, target));
+            // The first match only: two equal stacks are two icons, and the menu was opened on one of them.
+            let stacks = &mut settings.dock.stacks;
+            if let Some(at) = stacks.iter().position(|s| special::same_stack(s, target)) {
+                stacks.remove(at);
+            }
         }
     }
 }
@@ -303,9 +304,9 @@ pub fn open_path(path: &Path) {
 pub(super) fn launch_windows(what: impl Into<String>) {
     let what: String = what.into();
     allow_foreground();
-    launch(Target::from_path(what.clone()), move |result| {
+    launch(Target::from_path(what), move |result| {
         if let Err(e) = result {
-            log::warn!("menu: cannot open {what}: {e}");
+            log::warn!("menu: cannot open an item: {e}");
         }
     });
 }

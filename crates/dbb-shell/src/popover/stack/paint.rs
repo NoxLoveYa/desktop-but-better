@@ -27,6 +27,28 @@ const TEXT_MORE: usize = 2;
 const TEXT_BODY: usize = 3;
 const TEXT_NAME: usize = 4; // two per item
 
+/// What a cell shows when its item has no thumbnail of its own.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Fallback<'a> {
+    /// The shell's generic folder icon.
+    Folder,
+    /// The icon of the file type `ext`.
+    Type(&'a str),
+    /// A file with no extension: nothing.
+    Blank,
+}
+
+/// The fallback of an item without a thumbnail. A directory gets the generic folder icon, never one read from the item
+/// (a cloud folder has no cached thumbnail and its icon is not fetched, which left a blank cell); a file gets its
+/// type's icon.
+pub(super) fn fallback_icon(dir: bool, ext: Option<&str>) -> Fallback<'_> {
+    match (dir, ext) {
+        (true, _) => Fallback::Folder,
+        (false, Some(ext)) => Fallback::Type(ext),
+        (false, None) => Fallback::Blank,
+    }
+}
+
 /// "N more" for the items the grid does not show: `shown` of `total` are on it. `None` when the folder holds no more
 /// (or its size is not known).
 pub fn more_text(shown: usize, total: Option<usize>) -> Option<String> {
@@ -245,11 +267,15 @@ impl Stack {
             e.is_dir,
         );
         let own = self.cache.as_mut()?.get_thumb(&path, side, modified, cloud);
-        if own.is_some() || dir {
+        if own.is_some() {
             return own;
         }
-        let ext = path.extension()?.to_str()?;
-        icons::shared().borrow_mut().get_type(ext, side)
+        let ext = path.extension().and_then(|e| e.to_str());
+        match fallback_icon(dir, ext) {
+            Fallback::Folder => icons::shared().borrow_mut().get_folder(side),
+            Fallback::Type(ext) => icons::shared().borrow_mut().get_type(ext, side),
+            Fallback::Blank => None,
+        }
     }
 
     /// Item `i`'s picture (or none) in its image slot and quad.

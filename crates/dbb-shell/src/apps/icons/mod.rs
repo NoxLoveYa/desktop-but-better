@@ -60,6 +60,8 @@ enum Kind {
     /// An app or a file, as its icon.
     Icon,
     Type,
+    /// The shell's generic folder icon (`type:folder`): no folder is opened or read, so it never asks a cloud provider.
+    Folder,
     /// The content thumbnail of a file, as it was last written: a changed file is another key.
     Thumb {
         modified: SystemTime,
@@ -118,6 +120,15 @@ impl IconKey {
             px,
             kind: Kind::Type,
         })
+    }
+
+    /// The key of the generic folder icon at `px`: the same for every folder.
+    pub fn folder(px: u32) -> Self {
+        Self {
+            id: "type:folder".to_string(),
+            px,
+            kind: Kind::Folder,
+        }
     }
 
     /// The extension of a type key (`.docx`); `None` for any other key.
@@ -332,6 +343,12 @@ impl IconCache {
         let key = IconKey::for_type(ext, px)?;
         let name = key.type_ext()?.to_string();
         self.fetch(Asker::Other, key, || vec![name], false)
+    }
+
+    /// The generic folder icon at `px`, as the shell shows it for any folder (nothing is read from a folder, so a cloud
+    /// folder never makes its provider work). `None` while it is not ready or on failure.
+    pub fn get_folder(&mut self, px: u32) -> Option<Arc<IconImage>> {
+        self.fetch(Asker::Other, IconKey::folder(px), Vec::new, false)
     }
 
     /// The content thumbnail of the file `path` at `px` (its icon when the shell has no thumbnail), for the version

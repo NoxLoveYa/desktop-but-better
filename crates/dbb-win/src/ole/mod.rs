@@ -102,15 +102,19 @@ impl DropEffect {
         }
     }
 
-    /// The wanted effect, or the nearest one the source allows (a move falls back to a copy); `None` when the source
-    /// allows neither.
+    /// The wanted effect when the source allows it, else `None`. No fallback: a move the source does not allow is not
+    /// shown as a copy (the cursor would promise a copy that is a deletion).
     pub fn fit(self, allowed: u32) -> Self {
-        match self {
-            Self::None => Self::None,
-            Self::Move if allowed & Self::MOVE != 0 => Self::Move,
-            Self::Move | Self::Copy if allowed & Self::COPY != 0 => Self::Copy,
-            Self::Link if allowed & Self::LINK != 0 => Self::Link,
-            _ => Self::None,
+        let bit = match self {
+            Self::None => return Self::None,
+            Self::Copy => Self::COPY,
+            Self::Move => Self::MOVE,
+            Self::Link => Self::LINK,
+        };
+        if allowed & bit != 0 {
+            self
+        } else {
+            Self::None
         }
     }
 }

@@ -1,4 +1,4 @@
-use super::super::paint::{footer_of, more_text, split_name};
+use super::super::paint::{fallback_icon, footer_of, more_text, split_name, Fallback};
 use super::*;
 
 #[test]
@@ -88,4 +88,17 @@ fn the_names_are_split_to_the_width_of_the_name_box() {
     );
     assert_eq!(s.names[0], ["file1.txt".to_owned(), String::new()]);
     assert!(!s.names[1][1].is_empty(), "a long name takes two lines");
+}
+
+#[test]
+fn a_folder_without_a_thumbnail_gets_the_generic_folder_icon_never_a_blank_cell() {
+    // A cloud folder has no cached thumbnail; with or without a dotted name it is still a folder.
+    assert_eq!(fallback_icon(true, None), Fallback::Folder);
+    assert_eq!(fallback_icon(true, Some("d")), Fallback::Folder);
+}
+
+#[test]
+fn a_file_without_a_thumbnail_gets_its_type_icon_and_one_without_an_extension_none() {
+    assert_eq!(fallback_icon(false, Some("docx")), Fallback::Type("docx"));
+    assert_eq!(fallback_icon(false, None), Fallback::Blank);
 }

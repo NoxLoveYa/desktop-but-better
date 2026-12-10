@@ -89,7 +89,7 @@ fn owner() -> HWND {
 /// The drag of one file, the button still held. Blocks in OLE's loop until the drop.
 fn drag_out(path: PathBuf) {
     if let Err(e) = dbb_win::ole::drag_paths(owner(), std::slice::from_ref(&path)) {
-        log::warn!("folder stack: cannot drag {}: {e}", path.display());
+        log::warn!("folder stack: cannot drag an item: {e}");
     }
 }
 

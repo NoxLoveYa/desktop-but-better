@@ -250,7 +250,7 @@ fn launch_blocking(target: &Target, elevated: bool) -> Result<(), String> {
                 result = Ok(());
                 break;
             }
-            Err(e) => last = format!("{}: {e}", a.file),
+            Err(e) => last = e.to_string(),
         }
     }
     if com {
