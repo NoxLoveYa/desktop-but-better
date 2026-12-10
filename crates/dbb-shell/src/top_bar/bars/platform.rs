@@ -32,11 +32,11 @@ pub fn set_launcher_start(on: bool) {
     LAUNCHER_START.store(on, Ordering::Release);
 }
 
-/// The press of the click being made was passed on by the launcher's panel, which that very press closed
-/// ([`set_press_through`]). Only the app's input handler sets it, around the one click.
+/// The press of the click being made closed the launcher's panel ([`set_press_through`]). Only the app's input handler sets
+/// it, around the one click.
 static PRESS_THROUGH: AtomicBool = AtomicBool::new(false);
 
-/// The app tells whether the click now being made began as a press the panel passed on (`on`), or that no such click is
+/// The app tells whether the click now being made began as a press that closed the panel (`on`), or that no such click is
 /// being made. A click on Start that began that way only closes the panel: it must not open it again.
 pub fn set_press_through(on: bool) {
     PRESS_THROUGH.store(on, Ordering::Release);

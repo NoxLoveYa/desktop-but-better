@@ -84,6 +84,24 @@ pub fn dismiss() {
     }
 }
 
+/// A press landed on a bar (the top bar, the dock): closes the active popup when it does not hold the mouse
+/// (`Content::holds_mouse`; the launcher's panel), which would otherwise stay open under a click it never heard. `true`
+/// when it did, so the bar knows its click is the one that closed the popup. A popup that holds the mouse closes by the
+/// press it hears itself (its capture delivers it), so nothing happens for it. Not from inside a message of a popup window.
+pub fn dismiss_unheld() -> bool {
+    let closes = HOSTS
+        .try_with(|h| {
+            h.try_borrow().is_ok_and(|hosts| {
+                pin::press_on_bar_closes(hosts.active.as_ref().map(Host::holds_mouse))
+            })
+        })
+        .unwrap_or(false);
+    if closes {
+        dispatch(Raw::DismissActive);
+    }
+    closes
+}
+
 /// Closes the active popup when it is the one of widget `id` (a question the app asked, `display-confirm`), and never
 /// another one the user opened since. Queued like [`dismiss`]: when a handler is on the stack the close waits for it,
 /// and the check is made when the message is taken, not now.

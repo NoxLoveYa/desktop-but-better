@@ -222,9 +222,12 @@ fn the_app_is_told_where_the_panel_went() {
 }
 
 #[test]
-fn a_click_on_the_bars_goes_through_the_panel() {
+fn the_panel_leaves_the_mouse_to_the_bars() {
     let f = Fixture::new(Spec::default());
-    assert!(f.panel.outside_press_reaches_bars());
+    assert!(
+        !f.panel.holds_mouse(),
+        "no capture at rest: the bars hear the cursor"
+    );
 }
 
 #[test]

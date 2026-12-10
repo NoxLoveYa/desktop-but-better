@@ -4,18 +4,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_CANCEL, TME_LEAVE, TRACKMOUSEEVENT,
 };
 
-use super::{
-    dispatch::hwnd, input::press_for_bar, pin::Lost, CloseReason, Event, Host, Outcome, Raw, Reply,
-    FAR, QUEUE,
-};
+use super::{dispatch::hwnd, pin::Lost, CloseReason, Event, Host, Outcome, Raw, Reply, FAR, QUEUE};
 use crate::glass_window::Look;
 
 impl Host {
     /// What the popup asks the list for: `Close` when it is over, `Pin` or `Unpin` when the user asked to move it.
     /// `user_window`: for a press on a pinned popup, the window the user had (see `Hosts::user_window`), else 0.
     pub(super) fn handle(&mut self, raw: Raw, user_window: isize) -> Outcome {
-        // The press as the window got it: a press passed on to a bar keeps its own button.
-        let original = raw;
         // Everything below sees the middle button as the content asked for it (`Content::wants_middle`).
         let raw = match raw {
             Raw::Event(event) if !self.content.wants_middle() => Raw::Event(event.without_middle()),
@@ -24,7 +19,7 @@ impl Host {
         if let Some(outcome) = self.closing(raw) {
             return outcome;
         }
-        let reply = match self.reply_to(raw, original, user_window) {
+        let reply = match self.reply_to(raw, user_window) {
             Ok(reply) => reply,
             Err(outcome) => return outcome,
         };
@@ -71,15 +66,16 @@ impl Host {
     }
 
     /// The reply of the content to `raw`, or (`Err`) the answer of the host when the content hears nothing: the
-    /// messages for the windows and the refraction sources never reach it. `original`: `raw` before the middle button was
-    /// turned into another one for the content.
-    fn reply_to(&mut self, raw: Raw, original: Raw, user_window: isize) -> Result<Reply, Outcome> {
+    /// messages for the windows and the refraction sources never reach it.
+    fn reply_to(&mut self, raw: Raw, user_window: isize) -> Result<Reply, Outcome> {
         match raw {
             Raw::Lost => self.lost(),
             Raw::Leave => {
                 self.tracking = false;
                 Ok(self.content.event(Event::MouseMove { x: FAR, y: FAR }))
             }
+            // A press of another button while one holds the capture (a popup that does not hold the mouse at rest has
+            // it only for a press): outside the glass it closes the popup.
             Raw::Event(event)
                 if event.is_press()
                     && self.mode.outside_press_closes()
@@ -87,10 +83,16 @@ impl Host {
                         .button_position()
                         .is_some_and(|(x, y)| !self.over_glass(x, y)) =>
             {
-                if let Raw::Event(first) = original {
-                    self.pass_press_on(first);
-                }
                 Err(Outcome::Close(CloseReason::Dismissed))
+            }
+            // The wheel over a bar belongs to the bar (the system gives it to the foreground window when it does not
+            // follow the pointer).
+            Raw::Event(Event::Wheel { x, y, .. })
+                if !self
+                    .mode
+                    .hears_wheel(self.content.holds_mouse(), self.over_glass(x, y)) =>
+            {
+                Err(Outcome::Stay)
             }
             Raw::ToActive(event) => Ok(self.content.event(event)),
             Raw::Activated => {
@@ -98,16 +100,7 @@ impl Host {
                 self.follow_content();
                 Err(Outcome::Stay)
             }
-            Raw::Event(event) => {
-                if event == Event::Timer {
-                    let window = self.timer_window();
-                    self.timer.fired(window);
-                }
-                if self.mode.is_pinned() {
-                    self.pinned_pointer(event, user_window);
-                }
-                Ok(self.content.event(event))
-            }
+            Raw::Event(event) => Ok(self.event_for_content(event, user_window)),
             Raw::Frame { wp, lp } => self.frame(wp, lp),
             Raw::TimeChanged => Ok(self.content.time_changed()),
             Raw::External => Ok(self.content.external_changed()),
@@ -151,16 +144,19 @@ impl Host {
         }
     }
 
-    /// A press outside the glass that closes the popup: when the content asks for it (`Content::outside_press_reaches_bars`)
-    /// and a bar is under the pointer, the bar gets the press too. The mouse is still captured here, which is why the bar
-    /// would never hear it; the release that follows the close reaches the bar by itself.
-    fn pass_press_on(&self, press: Event) {
-        if !self.content.outside_press_reaches_bars() {
-            return;
+    /// An event of the window for the content, after what the host does with it: the timer is over, a pinned popup learns
+    /// about the pointer, any other popup that does not hold the mouse holds it for a press.
+    fn event_for_content(&mut self, event: Event, user_window: isize) -> Reply {
+        if event == Event::Timer {
+            let window = self.timer_window();
+            self.timer.fired(window);
         }
-        if let (Some((x, y)), Some((msg, mk))) = (press.button_position(), press_for_bar(press)) {
-            crate::glass_window::press_to_bar(x, y, msg, mk);
+        if self.mode.is_pinned() {
+            self.pinned_pointer(event, user_window);
+        } else {
+            self.hold_for_press(event);
         }
+        self.content.event(event)
     }
 
     /// The look the bars have changed: drawn again, only when it differs from the one in use.

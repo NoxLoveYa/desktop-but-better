@@ -49,7 +49,9 @@ impl Host {
             }
         }
         self.release();
-        self.capture();
+        if self.mode.captures_at_open(self.content.holds_mouse()) {
+            self.capture();
+        }
     }
 
     /// A press on a pinned popup: it takes the foreground so the keyboard reaches it, remembering the window it took it
@@ -92,12 +94,24 @@ impl Host {
                 if self.mode.press_engages() && self.content.engages() {
                     self.engage(user_window);
                 }
-                if !self.captured || !self.has_capture() {
-                    self.capture();
-                }
+                self.hold_for_press(event);
             }
-            event if event.is_release() => self.release(),
-            _ => {}
+            event => self.hold_for_press(event),
+        }
+    }
+
+    /// A press holds the capture until the button goes up (`Mode::press_captures`: a pinned popup, or an active one that
+    /// does not hold the mouse at rest, so the bars hear the pointer). Any other event does nothing.
+    pub(in crate::popup) fn hold_for_press(&mut self, event: Event) {
+        if !self.mode.press_captures(self.content.holds_mouse()) {
+            return;
+        }
+        if event.is_press() {
+            if !self.captured || !self.has_capture() {
+                self.capture();
+            }
+        } else if event.is_release() {
+            self.release();
         }
     }
 }
