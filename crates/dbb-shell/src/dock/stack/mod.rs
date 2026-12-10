@@ -134,13 +134,23 @@ impl Stacks {
             items,
             cancel,
         };
-        if self.worker.is_none() {
-            self.worker = Worker::start(|| {
-                msgs::post(WM_APP_STACK, 0, 0);
-            });
-        }
-        if let Some(worker) = &self.worker {
-            worker.send(request);
+        self.send(request);
+    }
+
+    /// Sends the request to the worker, started with the first one and again after its idle exit (the answers the old
+    /// one left stay readable until it is replaced). A thread that ended between the check and the send is replaced once.
+    fn send(&mut self, mut request: Request) {
+        for _ in 0..2 {
+            if self.worker.as_ref().is_none_or(|w| !w.is_running()) {
+                self.worker = Worker::start(|| {
+                    msgs::post(WM_APP_STACK, 0, 0);
+                });
+            }
+            let Some(worker) = &self.worker else { return };
+            match worker.send(request) {
+                Ok(()) => return,
+                Err(back) => request = back,
+            }
         }
     }
 

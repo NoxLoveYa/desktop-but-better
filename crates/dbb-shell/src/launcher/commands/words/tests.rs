@@ -61,3 +61,29 @@ fn an_empty_answer_or_a_worker_that_did_not_start_is_asked_again() {
     c.not_started();
     assert!(c.ask(t0).is_some(), "no answer was coming");
 }
+
+#[test]
+fn a_list_older_than_ten_minutes_goes_when_the_panel_closes() {
+    let t0 = Instant::now();
+    let mut c = Cache::default();
+    let token = c.ask(t0).unwrap();
+    c.answered(token, list(&["notepad"]), t0);
+    c.panel_closed(t0 + MAX_AGE - Duration::from_secs(1));
+    assert!(c.words().is_some(), "younger: kept for the next open");
+    c.panel_closed(t0 + MAX_AGE);
+    assert!(c.words().is_none(), "ten minutes old: dropped");
+    assert!(c.ask(t0 + MAX_AGE).is_some(), "the next open reads again");
+}
+
+#[test]
+fn an_empty_list_goes_when_the_panel_closes_and_a_missing_one_stays_missing() {
+    let t0 = Instant::now();
+    let mut c = Cache::default();
+    c.panel_closed(t0);
+    assert!(c.words().is_none());
+    let token = c.ask(t0).unwrap();
+    c.answered(token, list(&[]), t0);
+    assert!(c.words().is_some(), "held until the panel closes");
+    c.panel_closed(t0);
+    assert!(c.words().is_none());
+}

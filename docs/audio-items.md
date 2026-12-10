@@ -584,7 +584,7 @@ pub struct MicState {
 | `audio` thread (existing), blocked on its channel | `top_bar.volume` | device events; master volume or mute changes |
 | `IMMNotificationClient` (existing) | `audio` | device added, removed, state, default changed (a property change does nothing) |
 | `IAudioEndpointVolumeCallback` on the default render (existing) | `audio` | volume, mute |
-| `IPolicyConfig` object, probed once, held, never called at idle | `audio` | nothing |
+| `IPolicyConfig` object, probed at the first switch (not at the start), held, never called at idle | `audio` | nothing |
 | `audio-mic` thread, blocked | `top_bar.microphone` | as below |
 | `IMMNotificationClient` (second registration) | `audio-mic` | device events |
 | `IAudioEndpointVolumeCallback` on 1 or 2 target capture endpoints | `audio-mic` | mute (published); level (published only while `want_level`) |
@@ -614,7 +614,7 @@ disjoint.
 | Last output gone | `available: false` → the speaker hides and the Sound popover closes, as today. |
 | Input device unplugged | The same for the mic. If no capture endpoint remains, the mic item hides and its popover closes. Users on that endpoint drop. |
 | Switch target vanishes between click and call | Not in the fresh enumeration → `Failed` without a call; message row. |
-| `IPolicyConfig` missing (CLSID or IID) | `can_switch = false` from the start; read-only rows, "Switch in Sound settings" note; one `info` log. |
+| `IPolicyConfig` missing (CLSID or IID) | Found out at the first switch (the probe waits for it, 2026-12-10: no class load at the start; until then `can_switch` is true): that switch fails (`E_NOINTERFACE`) and `can_switch = false` from then on; read-only rows, "Switch in Sound settings" note; one `info` log. |
 | `SetDefaultEndpoint` returns an error or no change event within 1500 ms | Message row; the old current row comes back; second failure in a run → `can_switch = false`. |
 | A crash inside `SetDefaultEndpoint` | Only a vtable change under the same IID could cause it (§4.2). Not caught; the guard restores the taskbar as for any crash. Decision D2 (child process) is the remedy if it is ever seen. |
 | Audio service restarts | §7.4: rebuild every worker; items hide while it is down. |

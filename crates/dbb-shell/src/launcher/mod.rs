@@ -402,6 +402,7 @@ impl Launcher {
         }
         self.files = None;
         self.cmd.procs.clear();
+        self.cmd.words.panel_closed(now);
         self.fed = windows::Fed::default();
         self.ask_deferred_run();
         self.history.close(now);

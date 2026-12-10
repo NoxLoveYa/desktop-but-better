@@ -310,7 +310,8 @@ Width 260 at scale 1.0. Row height, insets, fonts, hover and keys as in the netw
 - **Adapter added or removed** (a USB dongle, Device Manager disable): a second `DeviceWatcher` on
   `Radio::GetDeviceSelector()` (kind `DeviceInterface`). `Added`/`Removed` → `Job::Rebind`. It runs while the item is on,
   also with no radio, so a dongle plugged later shows the item.
-- **On/off:** `Radio::RequestAccessAsync()` once per worker start, then `SetStateAsync(RadioState::On | Off)`.
+- **On/off:** `Radio::RequestAccessAsync()` once, when the popover first opens in a worker run (not at the start: a bar that
+  nobody opens never makes the call; until it is answered the toggle counts as allowed), then `SetStateAsync(RadioState::On | Off)`.
   Permission is only needed to change state; reading is always allowed. [U: `RequestAccessAsync` returns `Allowed`
   for an unpackaged desktop app, and the privacy switch "Let apps control device radios" governs it].
   - `RadioAccessStatus::DeniedByUser` / `DeniedBySystem`: the switch is drawn disabled, with "Turn on in Bluetooth

@@ -64,11 +64,19 @@ fn a_theme_that_gives_both_states_one_file_still_gives_two_keys_by_index() {
 
 #[test]
 fn only_the_registered_bin_events_start_a_query() {
-    use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNE_CREATE, SHCNE_DELETE, SHCNE_UPDATEIMAGE};
+    use windows::Win32::UI::Shell::{
+        SHCNE_ASSOCCHANGED, SHCNE_CREATE, SHCNE_DELETE, SHCNE_UPDATEIMAGE,
+    };
 
     assert!(worth_a_query(Some(SHCNE_CREATE.0)));
     assert!(worth_a_query(Some(SHCNE_DELETE.0)));
-    assert!(!worth_a_query(Some(SHCNE_UPDATEIMAGE.0)), "any icon update anywhere");
+    assert!(
+        !worth_a_query(Some(SHCNE_UPDATEIMAGE.0)),
+        "any icon update anywhere"
+    );
     assert!(!worth_a_query(Some(SHCNE_ASSOCCHANGED.0)));
-    assert!(worth_a_query(None), "an unreadable event: the state is unknown, ask");
+    assert!(
+        worth_a_query(None),
+        "an unreadable event: the state is unknown, ask"
+    );
 }

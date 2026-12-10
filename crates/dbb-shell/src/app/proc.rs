@@ -20,9 +20,9 @@ use crate::top_bar;
 
 use super::launch::LAUNCHER_ENV_CHANGED;
 use super::{
-    arm_relayout, extras, post_clock, post_wallpaper_changed, setting_is, wake_app,
-    with_app, Quit, END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST,
-    SPI_SETSTICKYKEYS, SPI_SETTHREADLOCALINPUTSETTINGS, SPI_SETWORKAREA, TASKBAR_CREATED,
+    arm_relayout, extras, post_clock, post_wallpaper_changed, setting_is, wake_app, with_app, Quit,
+    END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SPI_SETSTICKYKEYS,
+    SPI_SETTHREADLOCALINPUTSETTINGS, SPI_SETWORKAREA, TASKBAR_CREATED,
 };
 
 pub(super) unsafe extern "system" fn app_proc(

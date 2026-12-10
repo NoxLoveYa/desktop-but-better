@@ -52,6 +52,7 @@ use windows::{
 
 pub mod app;
 mod device;
+mod lazy;
 pub mod mic;
 pub mod mixer;
 mod policy;

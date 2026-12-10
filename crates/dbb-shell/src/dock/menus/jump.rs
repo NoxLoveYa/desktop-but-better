@@ -195,14 +195,22 @@ fn notify(ticket: u64) {
 }
 
 impl State {
-    /// The worker, started with the first ask.
+    /// The worker, started with the first ask and again after its idle exit (the answers the old one left in its mailbox
+    /// stay readable until it is replaced).
     fn worker(&mut self) -> Option<&Worker> {
-        if self.worker.is_none() && !self.failed {
+        let ended = self.worker.as_ref().is_some_and(|w| !w.is_running());
+        if (self.worker.is_none() || ended) && !self.failed {
             let pick = Box::new(crate::actions::new_window_index);
             self.worker = Worker::start(notify, pick);
             self.failed = self.worker.is_none();
         }
         self.worker.as_ref()
+    }
+
+    /// Sends `job` to the worker; one that ended between the check and the send is started again once. `false`: no
+    /// worker took it.
+    fn with_worker(&mut self, job: impl Fn(&Worker) -> bool) -> bool {
+        (0..2).any(|_| self.worker().is_some_and(&job))
     }
 }
 
@@ -223,8 +231,8 @@ pub(super) fn ask(info: Option<&AppInfo>, name: &str, target: Option<&Target>) -
         }
         let ticket = s.flow.ask(now_ms());
         let request = menus::jump_request(info, name, target, ticket, items as usize);
-        s.worker()?.request(request);
-        Some(ticket)
+        s.with_worker(|w| w.request(request.clone()))
+            .then_some(ticket)
     })
 }
 
@@ -266,8 +274,10 @@ pub(super) fn cancel() {
 /// "Remove from this list": `dbb-jump` removes the item and drops its cached list.
 pub fn remove_item(app_id: String, parsing_name: String) {
     STATE.with(|s| {
-        if let Some(w) = s.borrow().worker.as_ref() {
-            w.remove(app_id, parsing_name);
+        let mut s = s.borrow_mut();
+        // A removal is made by the worker; with none yet (it ended while the menu was open) one starts for it.
+        if s.worker.is_some() {
+            let _ = s.with_worker(|w| w.remove(&app_id, &parsing_name));
         }
     });
 }

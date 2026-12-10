@@ -17,10 +17,11 @@ use windows::{
 };
 
 use crate::audio::device::{belongs, describe, device_id, flow_of, DeviceFlow};
+use crate::audio::lazy::Lazy;
 use crate::audio::policy::PolicyConfig;
 use crate::audio::roles::roles_to_set;
 use crate::audio::service::is_service_error;
-use crate::audio::switch::{Tracker, HR_GONE};
+use crate::audio::switch::{Tracker, HR_GONE, HR_NO_POLICY};
 use crate::audio::{Device, DeviceEvents, Job, State, VolumeEvents, EVENT_CONTEXT};
 
 /// The default device's volume control with our callback registered on it.
@@ -46,8 +47,8 @@ pub(super) struct Core {
     devices: Vec<Device>,
     /// The id of the communications default, as of the last device read.
     comms: Option<String>,
-    /// `IPolicyConfig`, when the kill switch is on and Windows has it.
-    policy: Option<PolicyConfig>,
+    /// `IPolicyConfig`: made at the first switch, not at the start (the kill switch is on).
+    policy: Lazy<PolicyConfig>,
     tracker: Tracker,
     /// A call failed with an error that says the audio service is gone ([`Core::take_service_error`]).
     service_error: bool,
@@ -69,18 +70,16 @@ impl Core {
             endpoint: None,
             devices: Vec::new(),
             comms: None,
-            policy: switching.then(PolicyConfig::probe).flatten(),
+            policy: Lazy::new(switching),
             tracker: Tracker::new(true),
             service_error: false,
         })
     }
 
-    /// The kill switch changed: probe `IPolicyConfig` (and forget earlier failures) or let it go.
+    /// The kill switch changed: `IPolicyConfig` is let go, or looked for again at the next switch (forgetting earlier
+    /// failures).
     pub(super) fn set_switching(&mut self, on: bool) {
-        if !on {
-            self.policy = None;
-        } else if self.policy.is_none() {
-            self.policy = PolicyConfig::probe();
+        if self.policy.set(on) {
             self.tracker = Tracker::new(true);
         }
     }
@@ -208,7 +207,7 @@ impl Core {
         });
         let mut state = State {
             devices: self.devices.clone(),
-            can_switch: self.policy.is_some() && self.tracker.can_switch(),
+            can_switch: self.policy.offered() && self.tracker.can_switch(),
             switch: self.tracker.status().clone(),
             ..State::default()
         };
@@ -248,7 +247,7 @@ impl Core {
     /// switching is off or the device already is the console default. A pending switch ends in [`Core::default_changed`]
     /// or [`Core::expire`].
     pub(super) fn switch(&mut self, id: &str) {
-        if self.policy.is_none() || !self.tracker.can_switch() {
+        if !self.policy.offered() || !self.tracker.can_switch() {
             return;
         }
         if !self.list().iter().any(|d| d.id == id) {
@@ -264,10 +263,13 @@ impl Core {
             self.default_id(eCommunications).as_deref(),
         );
         let steps = roles.steps(|r| self.default_id(r));
-        match self.policy.as_ref().map(|p| p.set_default(id, &steps)) {
-            None => {}
-            Some(Ok(())) => self.tracker.begin(id, Instant::now()),
-            Some(Err(e)) => {
+        let Some(policy) = self.policy.get(PolicyConfig::probe) else {
+            self.fail(id, HR_NO_POLICY);
+            return;
+        };
+        match policy.set_default(id, &steps) {
+            Ok(()) => self.tracker.begin(id, Instant::now()),
+            Err(e) => {
                 log::warn!("audio: switching the output failed: {e}");
                 self.note(&e);
                 self.fail(id, e.code().0);
