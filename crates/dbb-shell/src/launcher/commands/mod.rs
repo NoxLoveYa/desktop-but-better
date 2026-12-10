@@ -46,6 +46,8 @@ pub(super) struct State {
     pub procs: procs::Procs,
     /// Failures the panel has not taken yet.
     pub failures: Vec<Failure>,
+    /// A run that failed, for the panel that opens next to show: the line and the note (§3.2.4).
+    pub run_failure: Option<(String, String)>,
 }
 
 impl Launcher {
@@ -73,7 +75,6 @@ impl Launcher {
 
     /// The program names for the run mode's completions, once read; give them to the session (`set_run_words`) when
     /// they differ from the ones it holds (`Arc::ptr_eq`).
-    #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md Ãƒâ€šÃ‚Â§9)
     pub(crate) fn run_words(&self) -> Option<Arc<RunWords>> {
         self.cmd.words.words().filter(|_| self.cmd.on)
     }
@@ -81,7 +82,6 @@ impl Launcher {
     /// The programs of the newest listing with the names and window counts of `owners` (the window model's view, taken
     /// by the app with [`Owners::collect`]); `None` before a listing came. Call it with the owners at each panel open,
     /// on a tracker turn while the kill mode is on, and after [`Launcher::on_data`] said something changed.
-    #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md Ã‚Â§9)
     pub(crate) fn procs(&mut self, owners: Owners) -> Option<Vec<ProcItem>> {
         if !self.cmd.on {
             return None;
@@ -91,16 +91,24 @@ impl Launcher {
     }
 
     /// The failures of the kill mode since the last call (`Session::end_failed`).
-    #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md Â§9)
     pub(crate) fn take_failures(&mut self) -> Vec<Failure> {
         std::mem::take(&mut self.cmd.failures)
     }
 
     /// The PATH or `App Paths` may have changed (`WM_SETTINGCHANGE "Environment"`): the program names are dropped and
     /// read again at the next `>`.
-    #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md §9)
     pub(crate) fn environment_changed(&mut self) {
         self.cmd.words.environment_changed();
+    }
+
+    /// The app is to reopen the panel for a run that failed: the next panel to open shows `line` and `note`.
+    pub(crate) fn hold_run_failure(&mut self, line: String, note: String) {
+        self.cmd.run_failure = Some((line, note));
+    }
+
+    /// The failed run the opening panel shows, once; also called by the app after an open to drop one no panel took.
+    pub(crate) fn take_run_failure(&mut self) -> Option<(String, String)> {
+        self.cmd.run_failure.take()
     }
 
     /// The answer of a process listing. Whether the panel shows something new.

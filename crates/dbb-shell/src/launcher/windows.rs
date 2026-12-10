@@ -8,9 +8,10 @@
 
 use std::collections::HashMap;
 
-use dbb_launcher::catalog::{Catalog, Kind, WinItem};
+use dbb_launcher::catalog::{Catalog, Kind, ProcItem, WinItem};
 use dbb_launcher::intent::Target;
 
+use super::commands::Owners;
 use super::Launcher;
 use crate::apps::launch::Target as LaunchTarget;
 use crate::apps::names::Names;
@@ -30,7 +31,6 @@ pub(crate) trait WinEnv {
 }
 
 /// The real reads.
-#[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md §9)
 pub(crate) struct SysEnv<'a> {
     pub names: &'a mut Names,
 }
@@ -43,7 +43,6 @@ fn icon_of(target: LaunchTarget) -> Option<Target> {
         .or_else(|| target.path.map(Target::Path))
 }
 
-#[allow(dead_code)] // first caller: E6 (the panel's sync, `launcher-extras.md` §9)
 impl WinEnv for SysEnv<'_> {
     fn app_name(&mut self, id: &AppId, hwnd: Hwnd) -> String {
         self.names.name(id, hwnd)
@@ -157,7 +156,6 @@ impl Launcher {
     /// The windows for the panel (Ã‚Â§2.1.1): `entries` is the model's `switch_list` (the tracker caught up and the titles
     /// read first, as for Alt+Tab). Empty while `launcher.windows` is off. Build it when the panel opens and, while it
     /// is open, on a tracker turn; give it to the session only when it differs from the last one.
-    #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md Â§9)
     pub(crate) fn window_items(
         &self,
         entries: &[SwitchEntry],
@@ -168,6 +166,40 @@ impl Launcher {
             return Vec::new();
         }
         build(entries, &place_names(monitors), &self.links, env)
+    }
+}
+
+/// What the app last fed the launcher from the window model: the panel's session is given it with the rest of the
+/// launcher's data (`panel::link::Data`).
+#[derive(Debug, Default)]
+pub(super) struct Fed {
+    pub(super) windows: Vec<WinItem>,
+    pub(super) procs: Option<Vec<ProcItem>>,
+}
+
+impl Launcher {
+    /// Whether the panel has anything to show from the window model: the windows (`launcher.windows`) or the programs
+    /// of the kill mode (`launcher.commands`). The app skips the feed when not.
+    pub(crate) fn feeds(&self) -> bool {
+        self.cfg.enabled && (self.cfg.windows || self.cmd.on)
+    }
+
+    /// Takes the model's windows (`entries`, the model's `switch_list` with the tracker caught up): builds the window
+    /// list, and the programs of the kill mode when a listing is held. Call it when the panel opens, on a tracker
+    /// turn while it is open, and after [`Launcher::on_data`] said something changed.
+    pub(crate) fn feed(
+        &mut self,
+        entries: &[SwitchEntry],
+        monitors: &[MonitorDesc],
+        env: &mut dyn WinEnv,
+    ) {
+        self.fed.windows = self.window_items(entries, monitors, env);
+        let owners = if self.cmd.procs.listed() {
+            Owners::collect(entries, env)
+        } else {
+            Owners::default()
+        };
+        self.fed.procs = self.procs(owners);
     }
 }
 

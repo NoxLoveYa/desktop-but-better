@@ -29,7 +29,7 @@ pub(in crate::launcher::panel) fn section_title(s: Section) -> Option<&'static s
         Section::Files => "Files",
         Section::Pinned => "Pinned",
         Section::Recent => "Recent",
-        // The command sections have no header yet (E6).
+        // The command modes show a note instead of a header (§3.6).
         Section::TopHit | Section::Calc | Section::Run | Section::Processes | Section::Web => {
             return None
         }
@@ -98,8 +98,13 @@ pub(super) fn pic(row: &Row, icons: &mut dyn IconSource, cx: &Cx, px: u32) -> Pi
         Kind::Setting => Pic::Glyph(Glyph::Gear),
         Kind::Action => Pic::Glyph(action_glyph(&row.key)),
         Kind::ControlPanel => from_target(icons).unwrap_or(Pic::Glyph(Glyph::ControlPanel)),
-        Kind::App | Kind::Window => from_target(icons).unwrap_or(Pic::Glyph(Glyph::Window)),
-        Kind::Command | Kind::Process | Kind::Web => Pic::Glyph(Glyph::Gear),
+        // A window shows its app's icon; a program its image's (the glyph stands in until the icon worker answers).
+        Kind::App | Kind::Window | Kind::Process => {
+            from_target(icons).unwrap_or(Pic::Glyph(Glyph::Window))
+        }
+        // The `>` prompt itself, and the magnifier of a search.
+        Kind::Command => Pic::Glyph(Glyph::ChevronRight),
+        Kind::Web => Pic::Glyph(Glyph::Search),
         Kind::Place => from_target(icons).unwrap_or(Pic::Glyph(Glyph::Folder)),
         Kind::File | Kind::Recent => {
             let path = row.key.strip_prefix("file:").unwrap_or_default();
