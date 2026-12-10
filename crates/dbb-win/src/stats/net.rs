@@ -1,15 +1,16 @@
-//! Network throughput from `GetIfTable2` (`docs/status-items-extra.md` 6.1): the octet counters of the hardware
-//! interfaces that are up, summed, and their growth over the wall time. Read only while the network value is wanted.
+//! Network throughput (`docs/status-items-extra.md` 6.1): the octet counters of the hardware interfaces that are up,
+//! summed, and their growth over the wall time. Read only while the network value is wanted.
+//!
+//! `GetIfTable2` fills a row for every interface (virtual adapters, filters, tunnels: about 0.7 ms), so it is called
+//! only to learn which interfaces are hardware and up; each tick then reads just those with `GetIfEntry2`. The list is
+//! rebuilt when Windows reports an interface change (`NotifyIpInterfaceChange`, which covers an interface that comes
+//! up or is added) or when a listed interface is gone or no longer up, never on a timer.
 
 use std::time::Instant;
 
-use windows::Win32::{
-    Foundation::NO_ERROR,
-    NetworkManagement::{
-        IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2},
-        Ndis::IfOperStatusUp,
-    },
-};
+mod os;
+
+pub(super) use self::os::OsIfs;
 
 /// `MIB_IF_ROW2::InterfaceAndOperStatusFlags` bits.
 const HARDWARE_INTERFACE: u8 = 1;
@@ -24,6 +25,13 @@ pub(super) struct Row {
     pub out_octets: u64,
 }
 
+impl Row {
+    /// A hardware interface that is not a filter: the kind that is worth reading (up or not).
+    fn is_physical(&self) -> bool {
+        self.flags & HARDWARE_INTERFACE != 0 && self.flags & FILTER_INTERFACE == 0
+    }
+}
+
 /// The summed counters of the interfaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct NetCounters {
@@ -34,7 +42,7 @@ pub(super) struct NetCounters {
 /// Sums the rows that are hardware interfaces, not filter interfaces, and up.
 pub(super) fn sum(rows: impl IntoIterator<Item = Row>) -> NetCounters {
     rows.into_iter()
-        .filter(|r| r.up && r.flags & HARDWARE_INTERFACE != 0 && r.flags & FILTER_INTERFACE == 0)
+        .filter(|r| r.up && r.is_physical())
         .fold(NetCounters::default(), |acc, r| NetCounters {
             down: acc.down.wrapping_add(r.in_octets),
             up: acc.up.wrapping_add(r.out_octets),
@@ -67,25 +75,81 @@ impl Net {
     }
 }
 
-/// The counters now; `None` when the table cannot be read.
-pub(super) fn read_counters() -> Option<NetCounters> {
-    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
-    // SAFETY: `table` is a valid out pointer; a successful call hands over a table that `FreeMibTable` releases.
-    if unsafe { GetIfTable2(&mut table) } != NO_ERROR || table.is_null() {
-        return None;
+// --- the interface list -----------------------------------------------------------------------------------------------
+
+/// An interface's index and its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Indexed {
+    pub index: u32,
+    pub row: Row,
+}
+
+/// Where the rows come from (a fake in the tests).
+pub(super) trait Interfaces {
+    /// Every interface (the expensive read); `None` when the table cannot be read.
+    fn table(&mut self) -> Option<Vec<Indexed>>;
+    /// One interface; `None` when it is gone or cannot be read.
+    fn entry(&mut self, index: u32) -> Option<Row>;
+    /// `true` once after Windows reported that an interface was added, removed or changed.
+    fn changed(&mut self) -> bool;
+}
+
+/// The interfaces worth reading and when the list is rebuilt.
+pub(super) struct NetReader<I> {
+    pub(super) source: I,
+    indexes: Vec<u32>,
+    loaded: bool,
+    /// A listed interface could not be read: rebuild before the next read.
+    stale: bool,
+}
+
+impl<I: Interfaces> NetReader<I> {
+    pub fn new(source: I) -> Self {
+        Self {
+            source,
+            indexes: Vec::new(),
+            loaded: false,
+            stale: false,
+        }
     }
-    // SAFETY: the table holds `NumEntries` rows from `Table` on and lives until `FreeMibTable` below.
-    let counters = unsafe {
-        let rows =
-            std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
-        sum(rows.iter().map(|r| Row {
-            flags: r.InterfaceAndOperStatusFlags._bitfield,
-            up: r.OperStatus == IfOperStatusUp,
-            in_octets: r.InOctets,
-            out_octets: r.OutOctets,
-        }))
-    };
-    // SAFETY: releases the table `GetIfTable2` allocated; nothing points into it any more.
-    unsafe { FreeMibTable(table.cast()) };
-    Some(counters)
+
+    /// The indexes the next read goes through.
+    #[cfg(test)]
+    pub fn indexes(&self) -> &[u32] {
+        &self.indexes
+    }
+
+    /// Rebuilds the list from the full table when it is due. A table that cannot be read keeps the old list.
+    fn refresh(&mut self) {
+        let changed = self.source.changed();
+        if self.loaded && !self.stale && !changed {
+            return;
+        }
+        if let Some(table) = self.source.table() {
+            self.indexes = table
+                .iter()
+                .filter(|i| i.row.is_physical() && i.row.up)
+                .map(|i| i.index)
+                .collect();
+            self.loaded = true;
+            self.stale = false;
+        }
+    }
+
+    /// The summed counters of the listed interfaces; `None` while no list could be built. An interface that is gone
+    /// or no longer up makes the list stale. One that comes up is found through the change notice.
+    pub fn read(&mut self) -> Option<NetCounters> {
+        self.refresh();
+        if !self.loaded {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(self.indexes.len());
+        for &index in &self.indexes {
+            match self.source.entry(index) {
+                Some(row) if row.up => rows.push(row),
+                _ => self.stale = true,
+            }
+        }
+        Some(sum(rows))
+    }
 }

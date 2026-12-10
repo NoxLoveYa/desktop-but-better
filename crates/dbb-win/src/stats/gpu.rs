@@ -6,7 +6,7 @@
 //! figure). Temperature: `D3DKMTQueryAdapterInfo` with `KMTQAITYPE_ADAPTERPERFDATA`, in deci-Celsius, filled by the
 //! driver (WDDM 2.4 and later).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Wdk::Graphics::Direct3D::{
     D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, D3DKMTQueryStatistics,
@@ -44,35 +44,101 @@ fn node_load(run_before: i64, run_now: i64, wall_ticks: f64) -> Option<f32> {
     Some((100.0 * (run_now - run_before) as f64 / wall_ticks).clamp(0.0, 100.0) as f32)
 }
 
-/// The load over time: the nodes' running times at the previous read, and the last value.
+/// A node's running time at one read.
+pub(super) type NodeRun = (u32, i64);
+
+/// A node that ran less than this share of the time since the last full scan (percent) and was not the busiest is not
+/// read at every tick: it can only matter as the busiest node, and the scan finds it when it gets there. Measured on
+/// an RTX 5080 at idle: the 3D engine 5 %, two video engines 3 %, thirteen more under 0.4 %.
+const ACTIVE_MIN_PERCENT: f32 = 5.0;
+/// The time between two full scans once the active set is known. A node that starts working meanwhile (a video
+/// encoder, say) shows up in the load at the latest after this long.
+const RESCAN: Duration = Duration::from_secs(20);
+/// The time after the first read at which the active set is first decided.
+const FIRST_SCAN: Duration = Duration::from_millis(400);
+
+/// The load over time. Reading one node costs about 90 us of kernel time whatever the node, and most of an adapter's
+/// engines (16 on an RTX 5080) never run, so only the **active** nodes are read at each tick. All nodes are read again
+/// at the first read and then every [`RESCAN`]; the busiest node and the ones that ran at least
+/// [`ACTIVE_MIN_PERCENT`] of the time since the previous full scan are the next active set. The value is still the
+/// busiest node's load.
 #[derive(Debug, Default)]
 pub(super) struct Gpu {
-    prev: Option<(Vec<i64>, Instant)>,
+    /// The nodes read at the previous tick, with the time of that read.
+    prev: Option<(Vec<NodeRun>, Instant)>,
+    /// The nodes read at the previous full scan, with the time of it.
+    scan: Option<(Vec<NodeRun>, Instant)>,
+    /// The nodes to read between full scans; empty until the first decision.
+    active: Vec<u32>,
     last: Option<f32>,
 }
 
 impl Gpu {
+    /// `true` when the next read must cover every node (the first reads, and every [`RESCAN`]).
+    pub fn full_scan_due(&self, at: Instant) -> bool {
+        let Some((_, scan_at)) = &self.scan else {
+            return true;
+        };
+        let wait = if self.active.is_empty() {
+            FIRST_SCAN
+        } else {
+            RESCAN
+        };
+        at.saturating_duration_since(*scan_at) >= wait
+    }
+
+    /// The nodes to read when no full scan is due.
+    pub fn active(&self) -> &[u32] {
+        &self.active
+    }
+
     /// The busiest node's load since the previous call. `None` for the first call (it only sets the baseline). When a
-    /// counter went backwards, or the node count changed, the baseline restarts and the call returns the last value.
-    pub fn step(&mut self, runs: &[i64], at: Instant) -> Option<f32> {
+    /// counter went backwards the baseline restarts and the call returns the last value. `runs` holds every node when
+    /// `full` is set, else the [`Gpu::active`] ones.
+    pub fn step(&mut self, runs: &[NodeRun], full: bool, at: Instant) -> Option<f32> {
+        if full {
+            self.rescan(runs, at);
+        }
         let (before, before_at) = self.prev.replace((runs.to_vec(), at))?;
         let wall = at.saturating_duration_since(before_at).as_secs_f64() * TICKS_PER_SECOND;
-        let loads: Option<Vec<f32>> = if before.len() == runs.len() {
-            before
-                .iter()
-                .zip(runs)
-                .map(|(&b, &n)| node_load(b, n, wall))
-                .collect()
-        } else {
-            None
-        };
+        // A node that was not read at the previous tick has no baseline of that age: it does not count.
+        let loads: Option<Vec<f32>> = runs
+            .iter()
+            .filter_map(|&(node, now)| {
+                let (_, was) = before.iter().find(|(n, _)| *n == node)?;
+                Some(node_load(*was, now, wall))
+            })
+            .collect();
         if let Some(max) = loads.and_then(|l| l.into_iter().reduce(f32::max)) {
             self.last = Some(max);
         }
         self.last
     }
 
-    /// Forgets the baseline and the last value (sampling paused, or the adapter changed).
+    /// Decides the active set from a full scan: the nodes that ran at least [`ACTIVE_MIN_PERCENT`] of the time since
+    /// the previous one, and the busiest node whatever its load (so the set is never empty). A counter that went
+    /// backwards counts as 100 %.
+    fn rescan(&mut self, runs: &[NodeRun], at: Instant) {
+        if let Some((before, before_at)) = self.scan.replace((runs.to_vec(), at)) {
+            let wall = at.saturating_duration_since(before_at).as_secs_f64() * TICKS_PER_SECOND;
+            let loads: Vec<(u32, f32)> = runs
+                .iter()
+                .filter_map(|&(node, now)| {
+                    let (_, was) = before.iter().find(|(n, _)| *n == node)?;
+                    Some((node, node_load(*was, now, wall).unwrap_or(100.0)))
+                })
+                .collect();
+            let busiest = loads.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+            let busiest = busiest.map(|(n, _)| *n);
+            self.active = loads
+                .iter()
+                .filter(|(n, l)| *l >= ACTIVE_MIN_PERCENT || Some(*n) == busiest)
+                .map(|(n, _)| *n)
+                .collect();
+        }
+    }
+
+    /// Forgets the baselines, the active set and the last value (sampling paused, or the adapter changed).
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -191,28 +257,40 @@ impl Adapter {
         self.nodes > 0
     }
 
-    /// The running time of every node (100 ns units); `None` when a query fails.
-    pub fn node_runs(&self) -> Option<Vec<i64>> {
+    /// The running time (100 ns units) of the given nodes, or of every node for `None`; `None` when a query fails.
+    pub fn node_runs(&self, nodes: Option<&[u32]>) -> Option<Vec<NodeRun>> {
         let mut query = Box::new(D3DKMT_QUERYSTATISTICS {
             Type: D3DKMT_QUERYSTATISTICS_NODE,
             AdapterLuid: self.luid,
             ..Default::default()
         });
-        let mut runs = Vec::with_capacity(self.nodes as usize);
-        for node in 0..self.nodes {
+        let all: Vec<u32>;
+        let nodes = match nodes {
+            Some(nodes) => nodes,
+            None => {
+                all = (0..self.nodes).collect();
+                &all
+            }
+        };
+        let mut runs = Vec::with_capacity(nodes.len());
+        for &node in nodes {
+            if node >= self.nodes {
+                return None;
+            }
             query.Anonymous.QueryNode.NodeId = node;
             // SAFETY: `query` is a valid structure; the result union is read as the type that was asked for.
             unsafe {
                 if D3DKMTQueryStatistics(&*query).0 < 0 {
                     return None;
                 }
-                runs.push(
+                runs.push((
+                    node,
                     query
                         .QueryResult
                         .NodeInformation
                         .GlobalInformation
                         .RunningTime,
-                );
+                ));
             }
         }
         Some(runs)

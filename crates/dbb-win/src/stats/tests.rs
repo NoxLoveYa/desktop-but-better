@@ -1,12 +1,15 @@
 use std::time::{Duration, Instant};
 
 use super::cpu::{busy_percent, Cpu, CpuTimes};
-use super::gpu::{celsius, Gpu};
+use super::gpu::NodeRun;
 use super::meter::{cycles_to_us, timed};
-use super::net::{sum, Net, NetCounters, Row};
+use super::net::NetCounters;
 use super::ring::Ring;
 use super::worker::{Action, Control, Sampler, Sources, Timer, RESUME_DELAY};
 use super::{Rate, Support, Wanted};
+
+mod gpu;
+mod net;
 
 fn times(idle: u64, kernel: u64, user: u64) -> CpuTimes {
     CpuTimes { idle, kernel, user }
@@ -59,122 +62,6 @@ fn cpu_first_step_is_a_baseline_and_a_bad_delta_keeps_the_last_value() {
     assert_eq!(cpu.step(times(50, 100, 0)), Some(50.0));
     cpu.reset();
     assert_eq!(cpu.step(times(60, 120, 0)), None);
-}
-
-// --- GPU ----------------------------------------------------------------------------------------------------------
-
-#[test]
-fn gpu_load_is_the_busiest_node() {
-    let t0 = Instant::now();
-    let mut gpu = Gpu::default();
-    assert_eq!(gpu.step(&[0, 0, 0], t0), None);
-    // Over 1 s (10_000_000 ticks): 50 %, 10 % and 0 %.
-    let load = gpu.step(&[5_000_000, 1_000_000, 0], secs(t0, 1)).unwrap();
-    assert!((load - 50.0).abs() < 1e-3, "{load}");
-}
-
-#[test]
-fn gpu_load_is_clamped_to_100() {
-    let t0 = Instant::now();
-    let mut gpu = Gpu::default();
-    gpu.step(&[0], t0);
-    assert_eq!(gpu.step(&[30_000_000], secs(t0, 1)), Some(100.0));
-}
-
-#[test]
-fn gpu_counter_going_backwards_restarts_the_baseline_and_shows_the_last_value() {
-    let t0 = Instant::now();
-    let mut gpu = Gpu::default();
-    gpu.step(&[0, 0], t0);
-    let first = gpu.step(&[2_000_000, 0], secs(t0, 1));
-    assert!((first.unwrap() - 20.0).abs() < 1e-3);
-    // A driver reset: node 0 restarts from a small number.
-    assert_eq!(gpu.step(&[100, 9_000_000], secs(t0, 2)), first);
-    // The baseline is the reset reading: 3_000_000 more on node 1 over a second.
-    let next = gpu.step(&[100, 12_000_000], secs(t0, 3)).unwrap();
-    assert!((next - 30.0).abs() < 1e-3, "{next}");
-}
-
-#[test]
-fn gpu_node_count_change_restarts_the_baseline() {
-    let t0 = Instant::now();
-    let mut gpu = Gpu::default();
-    gpu.step(&[0, 0], t0);
-    assert_eq!(gpu.step(&[1, 2, 3], secs(t0, 1)), None);
-    assert!(gpu.step(&[1, 2, 3], secs(t0, 2)).is_some());
-}
-
-#[test]
-fn deci_celsius_to_degrees() {
-    assert_eq!(celsius(625), Some(62.5));
-    assert_eq!(celsius(0), None);
-    // A driver that fills garbage is not believed.
-    assert_eq!(celsius(u32::MAX), None);
-}
-
-// --- network --------------------------------------------------------------------------------------------------------
-
-fn row(flags: u8, up: bool, down: u64, out: u64) -> Row {
-    Row {
-        flags,
-        up,
-        in_octets: down,
-        out_octets: out,
-    }
-}
-
-#[test]
-fn net_sums_hardware_interfaces_that_are_up() {
-    let rows = [
-        row(0b01, true, 100, 10),  // hardware, up: counted
-        row(0b01, false, 500, 50), // hardware, down
-        row(0b00, true, 700, 70),  // virtual
-        row(0b11, true, 900, 90),  // hardware but a filter
-        row(0b101, true, 1, 2),    // hardware with the connector bit: counted
-    ];
-    assert_eq!(sum(rows), NetCounters { down: 101, up: 12 });
-}
-
-#[test]
-fn net_rate_is_the_delta_over_the_wall_time() {
-    let t0 = Instant::now();
-    let mut net = Net::default();
-    assert_eq!(
-        net.step(
-            NetCounters {
-                down: 1000,
-                up: 100
-            },
-            t0
-        ),
-        None
-    );
-    let rate = net.step(
-        NetCounters {
-            down: 3000,
-            up: 300,
-        },
-        secs(t0, 2),
-    );
-    assert_eq!(rate, Some((1000, 100)));
-}
-
-#[test]
-fn net_counter_reset_restarts_the_baseline_and_shows_the_last_value() {
-    let t0 = Instant::now();
-    let mut net = Net::default();
-    net.step(NetCounters { down: 0, up: 0 }, t0);
-    let first = net.step(NetCounters { down: 2000, up: 0 }, secs(t0, 1));
-    assert_eq!(first, Some((2000, 0)));
-    // An interface left: the sum dropped.
-    assert_eq!(
-        net.step(NetCounters { down: 500, up: 0 }, secs(t0, 2)),
-        first
-    );
-    assert_eq!(
-        net.step(NetCounters { down: 1500, up: 0 }, secs(t0, 3)),
-        Some((1000, 0))
-    );
 }
 
 // --- ring -----------------------------------------------------------------------------------------------------------
@@ -347,8 +234,10 @@ impl Sources for Fake {
     fn memory(&mut self) -> Option<(u64, u64)> {
         Some((4, 16))
     }
-    fn gpu_runs(&mut self) -> Option<Vec<i64>> {
-        self.gpu_ok.then(|| vec![(self.reads * 5_000_000) as i64])
+    fn gpu_runs(&mut self, nodes: Option<&[u32]>) -> Option<Vec<NodeRun>> {
+        let run = (self.reads * 5_000_000) as i64;
+        self.gpu_ok
+            .then(|| nodes.map_or(vec![(0, run)], |n| n.iter().map(|&n| (n, run)).collect()))
     }
     fn gpu_temp_deci(&mut self) -> Option<u32> {
         Some(self.deci)
@@ -422,7 +311,7 @@ fn support_follows_the_last_read() {
     let mut sampler = Sampler::new(Fake::default());
     assert_eq!(sampler.info().gpu_load, Support::Unknown);
     let s = sampler.sample(Wanted::ALL, t0);
-    // No GPU engine, and a driver that reports 0 °C: both left out.
+    // No GPU engine, and a driver that reports 0 Â°C: both left out.
     assert_eq!((s.gpu, s.gpu_temp_c), (None, None));
     let info = sampler.info();
     assert_eq!((info.gpu_load, info.gpu_temp), (Support::No, Support::No));
