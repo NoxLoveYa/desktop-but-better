@@ -61,7 +61,7 @@ mod service;
 mod switch;
 mod worker;
 
-pub use device::{kind_of, label_of, DeviceKind};
+pub use device::{kind_of, label_of, DeviceFlow, DeviceKind};
 pub use roles::{roles_to_set, Roles};
 
 use worker::worker;

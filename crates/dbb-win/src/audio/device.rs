@@ -23,6 +23,7 @@ use super::Device;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DeviceKind {
     Headset,
+    Microphone,
     Headphones,
     Speakers,
     Display,
@@ -33,20 +34,37 @@ pub enum DeviceKind {
     Unknown,
 }
 
-/// The kind from `PKEY_AudioEndpoint_FormFactor` (`EndpointFormFactor`) and `PKEY_Device_EnumeratorName`. A root
-/// enumerated device (a virtual cable, a streaming driver) is `Virtual` whatever its form factor says. A missing value,
-/// `UnknownFormFactor` (10) and the factors with no variant (`Microphone` 4, others) are `Unknown`.
-pub fn kind_of(form_factor: Option<u32>, enumerator: Option<&str>) -> DeviceKind {
-    if enumerator.is_some_and(|e| e.trim().eq_ignore_ascii_case("ROOT")) {
+/// The side of an endpoint: the form factor means something else on each (`docs/audio-items.md` 12.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceFlow {
+    Render,
+    Capture,
+}
+
+/// The kind from the flow, `PKEY_AudioEndpoint_FormFactor` (`EndpointFormFactor`) and `PKEY_Device_EnumeratorName`.
+/// A device enumerated by `ROOT` (a virtual cable, a streaming driver) or `SWD` (software devices such as the Sonic
+/// Studio virtual mixer, one sample measured: do not extend without another measurement) is `Virtual` whatever its form
+/// factor says. A missing value and `UnknownFormFactor` (10) are `Unknown`.
+///
+/// - Render: Speakers and LineLevel are `Speakers`; the other factors have their own variant; Microphone (4) is
+///   `Unknown`.
+/// - Capture: Microphone (4) is `Microphone`; Headset and Handset are `Headset`; LineLevel (a "Line In") and the
+///   factors that only make sense on a render side (Speakers, Headphones, Display) are `Unknown`.
+pub fn kind_of(flow: DeviceFlow, form_factor: Option<u32>, enumerator: Option<&str>) -> DeviceKind {
+    if enumerator.is_some_and(|e| {
+        let e = e.trim();
+        e.eq_ignore_ascii_case("ROOT") || e.eq_ignore_ascii_case("SWD")
+    }) {
         return DeviceKind::Virtual;
     }
-    match form_factor {
-        Some(3) => DeviceKind::Headphones,
-        Some(5 | 6) => DeviceKind::Headset,
-        Some(1 | 2) => DeviceKind::Speakers,
-        Some(9) => DeviceKind::Display,
-        Some(7 | 8) => DeviceKind::Digital,
-        Some(0) => DeviceKind::Remote,
+    match (flow, form_factor) {
+        (_, Some(5 | 6)) => DeviceKind::Headset,
+        (_, Some(7 | 8)) => DeviceKind::Digital,
+        (_, Some(0)) => DeviceKind::Remote,
+        (DeviceFlow::Capture, Some(4)) => DeviceKind::Microphone,
+        (DeviceFlow::Render, Some(3)) => DeviceKind::Headphones,
+        (DeviceFlow::Render, Some(1 | 2)) => DeviceKind::Speakers,
+        (DeviceFlow::Render, Some(9)) => DeviceKind::Display,
         _ => DeviceKind::Unknown,
     }
 }
@@ -131,13 +149,13 @@ pub(super) fn device_id(device: &IMMDevice) -> Option<String> {
 }
 
 /// The device with its names and kind. `is_default` and `is_comms` are false: the caller sets them from the roles.
-pub(super) fn describe(device: &IMMDevice, id: String) -> Device {
+pub(super) fn describe(device: &IMMDevice, id: String, flow: DeviceFlow) -> Device {
     let props = props_of(device);
     let name = props.friendly.clone().unwrap_or_else(|| id.clone());
     let (desc, adapter) = label_of(props.desc.as_deref(), props.adapter.as_deref(), &name);
     Device {
         id,
-        kind: kind_of(props.form_factor, props.enumerator.as_deref()),
+        kind: kind_of(flow, props.form_factor, props.enumerator.as_deref()),
         name,
         desc,
         adapter,
