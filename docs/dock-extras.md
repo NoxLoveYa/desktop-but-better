@@ -494,7 +494,7 @@ full) stays. Here the two states are **two keys** read once each:
 |---|---|
 | Left click | `ShellExecuteExW("shell:RecycleBinFolder")` on the actions executor |
 | Drop files (§2.2) | `dbb-recycle`: `IFileOperation` (`CLSID_FileOperation`), `SetOperationFlags(flags)`, `DeleteItems(items from the paths)`, `PerformOperations` [V]. Then a query |
-| Right click | Glass menu: "Open", "Empty Recycle Bin" (disabled at 0 items; the count is the last one the worker read, never a query on opening the menu) |
+| Right click | Glass menu: "Open", "Empty Recycle Bin" (disabled at 0 items; the menu shows the last count the worker read, and opening it asks the worker for a fresh query out of turn; the menu never waits for the answer, which the next menu shows) |
 | "Empty Recycle Bin" | `dbb-recycle`: `SHEmptyRecycleBinW(app_hwnd, null, 0)` [V]: flags 0 = Windows' own confirmation, progress and sound. Then a query |
 | Delete in a stack popover, "Move to Recycle Bin" | Same as a drop. With `dock.recycle_bin` off there is no `dbb-recycle`: `dbb-recycle-ops` (STA, started on the first request, delete only, no state and no message) does it |
 
@@ -515,13 +515,14 @@ the user's drop or menu pick just gave our process the right to take the foregro
 | `SHChangeNotifyRegister` returns 0 | The state still refreshes on the extra triggers; logged once |
 | Query fails | Keep the last state; logged once per failure kind |
 | Icon resource missing | Fallback chain (§5.2) |
+| `DefaultIcon` key missing, or its watch fails (open, wait registration, or a re-arm after a change) | No safety net from the key; the state still refreshes on the bin events, the menu, the session unlock and our own delete or empty. Start returns no watch silently; a failed re-arm logs one `debug` line |
 | `IFileOperation` fails or the user cancels | Nothing else; a `warn` with the HRESULT and the item count (no paths) |
 | `OleInitialize` failed | No drop target; click and menu work |
 
 ### 5.6 Idle cost
 
-One shell notification registration; no message unless something touches the bin. No timer at rest. `dbb-recycle`
-parked. Two icon bitmaps per dock size.
+One shell notification registration and one thread-pool wait on the bin's `DefaultIcon` key (no thread of ours, no wake
+at rest); no message unless something touches the bin. No timer at rest. `dbb-recycle` parked. Two icon bitmaps per dock size.
 
 ---
 

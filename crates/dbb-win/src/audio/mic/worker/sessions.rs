@@ -16,7 +16,7 @@ use windows::{
     },
 };
 
-use super::plan::{fallback_key, forget, plan, Plan, ProcessCache};
+use super::plan::{forget, keyed, plan, Plan, ProcessCache};
 use crate::audio::app::Process;
 use crate::audio::mic::events::{Created, SessionEvents};
 use crate::audio::mic::{Activity, Job, Session};
@@ -124,7 +124,7 @@ impl Sessions {
     /// expired ones excepted). A session that came is watched, one that went is let go, and the others are not touched:
     /// no events are put on again and no process is looked up again ([`plan`]).
     pub(super) fn sync(&mut self) {
-        let mut listed = Vec::new();
+        let mut candidates = Vec::new();
         for capture in &self.captures {
             // SAFETY: plain COM calls on the manager's interfaces.
             let Ok(list) = (unsafe { capture.manager.GetSessionEnumerator() }) else {
@@ -135,11 +135,19 @@ impl Sessions {
                 let Ok(control) = (unsafe { list.GetSession(i) }) else {
                     continue;
                 };
-                if let Some((key, pid)) = app_session(&control, &capture.id, i.unsigned_abs()) {
-                    listed.push((key, control, capture.id.clone(), pid));
+                if let Some((key, pid)) = app_session(&control) {
+                    candidates.push((key, (control, capture.id.clone(), pid)));
                 }
             }
         }
+        let listed: Vec<_> = keyed(candidates, |(_, device_id, pid)| {
+            log::debug!(
+                "audio mic: session of pid {pid} on {device_id} has no instance id, not watched"
+            );
+        })
+        .into_iter()
+        .map(|(key, (control, device_id, pid))| (key, control, device_id, pid))
+        .collect();
         let have: Vec<&str> = self.watched.iter().map(|w| w.key.as_str()).collect();
         let now: Vec<&str> = listed.iter().map(|l| l.0.as_str()).collect();
         let Plan { drop, add } = plan(&have, &now);
@@ -229,14 +237,9 @@ impl Sessions {
     }
 }
 
-/// The instance identifier and the process id of a session that belongs to an app: not the system sounds session, not
-/// expired. A session whose identifier cannot be read is named after its device, its process and its `index` in the
-/// endpoint's listing ([`fallback_key`]).
-fn app_session(
-    control: &IAudioSessionControl,
-    device_id: &str,
-    index: u32,
-) -> Option<(String, u32)> {
+/// The instance identifier (`None` when it cannot be read: such a session is not watched, [`keyed`]) and the process id
+/// of a session that belongs to an app: not the system sounds session, not expired.
+fn app_session(control: &IAudioSessionControl) -> Option<(Option<String>, u32)> {
     let control2 = control.cast::<IAudioSessionControl2>().ok()?;
     // SAFETY: plain COM calls. `S_OK` is "this is the system sounds session".
     let pid = unsafe {
@@ -247,8 +250,7 @@ fn app_session(
         }
         control2.GetProcessId().ok().filter(|pid| *pid != 0)?
     };
-    let key = instance_id(&control2).unwrap_or_else(|| fallback_key(device_id, pid, index));
-    Some((key, pid))
+    Some((instance_id(&control2), pid))
 }
 
 /// `GetSessionInstanceIdentifier`: a string only this session has, the same in every listing.

@@ -34,10 +34,23 @@ pub(super) fn forget<K: PartialEq>(have: &[K], key: &K) -> Vec<usize> {
     (0..have.len()).filter(|&i| have[i] == *key).collect()
 }
 
-/// The key of a session whose instance identifier cannot be read: its device, its process and its place in the
-/// endpoint's listing, so two sessions of one process are two keys.
-pub(super) fn fallback_key(device_id: &str, pid: u32, index: u32) -> String {
-    format!("{device_id}#pid{pid}#{index}")
+/// The listed sessions that have an instance identifier, each with it as its key. A session whose identifier cannot be
+/// read has no stable name (its place in the listing shifts when another session comes or goes), so it is not watched:
+/// `skipped` is called with it instead.
+pub(super) fn keyed<T>(
+    listing: Vec<(Option<String>, T)>,
+    mut skipped: impl FnMut(&T),
+) -> Vec<(String, T)> {
+    listing
+        .into_iter()
+        .filter_map(|(id, item)| match id {
+            Some(id) => Some((id, item)),
+            None => {
+                skipped(&item);
+                None
+            }
+        })
+        .collect()
 }
 
 /// The processes looked up, by pid and creation time: an app that opens and closes the microphone again and again is
