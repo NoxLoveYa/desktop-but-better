@@ -1,8 +1,9 @@
 //! Usage history: picks per query and key, decay and caps, JSON round trip (§4.1).
 //!
-//! File shape: `{"version":1,"items":{"app:<id>":[u,day]},"picks":{"<query>":"app:<id>"}}`. An item is one decayed
-//! value `u` (the sum over its picks of 0.5^(age in days / 14)) and the day it was last brought up to date; `picks`
-//! lists the queries from the least recent to the most recent. The shell reads and writes the file (§4.1); this type
+//! File shape: `{"version":1,"items":{"app:<id>":[u,day]},"picks":{"<query>":"app:<id>"},"runs":["<line>"]}`. An item
+//! is one decayed value `u` (the sum over its picks of 0.5^(age in days / 14)) and the day it was last brought up to
+//! date; `picks` lists the queries from the least recent to the most recent; `runs` (written only when there are
+//! some; an older reader ignores it) the lines run with `>`, oldest first. The shell reads and writes the file (§4.1); this type
 //! only converts and ranks. The shell refuses a file over 256 KB before it calls `from_json`.
 
 use std::collections::BTreeMap;
@@ -15,6 +16,10 @@ pub const MAX_ITEMS: usize = 500;
 pub const MAX_PICKS: usize = 300;
 /// A query longer than this (folded characters) is never learned.
 pub const MAX_QUERY_CHARS: usize = 12;
+/// Run lines kept in the file.
+pub const MAX_RUNS: usize = 50;
+/// A run line longer than this (characters) is never recorded.
+pub const MAX_RUN_CHARS: usize = 256;
 /// Days for a pick's weight to halve.
 const HALF_LIFE_DAYS: f64 = 14.0;
 /// The most a key's frequency and recency bonus may add.
@@ -27,6 +32,8 @@ pub struct Usage {
     items: BTreeMap<String, (f64, u32)>,
     /// (folded query, key), least recent first; one entry per query.
     picks: Vec<(String, String)>,
+    /// The lines run with `>`, oldest first (`launcher-extras.md` §3.2.2).
+    runs: Vec<String>,
 }
 
 /// One `[u, day]` item of the file; `None` for any other shape, a negative `u` or a day outside `u32`.
@@ -69,6 +76,11 @@ impl Usage {
                 .filter_map(|(query, key)| Some((query.clone(), key.as_str()?.to_owned())));
             usage.picks = valid.collect();
         }
+        if let Some(runs) = root.get("runs").and_then(Value::as_array) {
+            for line in runs.iter().filter_map(Value::as_str) {
+                usage.record_run(line);
+            }
+        }
         usage.enforce_caps();
         Some(usage)
     }
@@ -95,7 +107,39 @@ impl Usage {
         root.insert("version".to_owned(), Value::from(1));
         root.insert("items".to_owned(), Value::Object(items));
         root.insert("picks".to_owned(), Value::Object(picks));
+        if !self.runs.is_empty() {
+            root.insert("runs".to_owned(), Value::from(self.runs.clone()));
+        }
         Value::Object(root).to_string()
+    }
+
+    /// The lines run with `>`, oldest first.
+    pub fn runs(&self) -> &[String] {
+        &self.runs
+    }
+
+    /// Records a line that started: it moves to the end when already there (case-insensitive), the oldest line goes
+    /// past 50. A blank line or one over 256 characters is not recorded. Returns whether the history changed.
+    pub fn record_run(&mut self, line: &str) -> bool {
+        let line = line.trim();
+        if line.is_empty() || line.chars().count() > MAX_RUN_CHARS {
+            return false;
+        }
+        let lower = line.to_lowercase();
+        self.runs.retain(|r| r.to_lowercase() != lower);
+        self.runs.push(line.to_owned());
+        if self.runs.len() > MAX_RUNS {
+            self.runs.drain(..self.runs.len() - MAX_RUNS);
+        }
+        true
+    }
+
+    /// Drops a line from the run history (case-insensitive). Returns whether it was there.
+    pub fn forget_run(&mut self, line: &str) -> bool {
+        let lower = line.trim().to_lowercase();
+        let before = self.runs.len();
+        self.runs.retain(|r| r.to_lowercase() != lower);
+        self.runs.len() != before
     }
 
     fn learnable(query: &str) -> bool {
@@ -163,11 +207,12 @@ impl Usage {
     pub fn clear(&mut self) {
         self.items.clear();
         self.picks.clear();
+        self.runs.clear();
     }
 
     /// Whether nothing is recorded.
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.picks.is_empty()
+        self.items.is_empty() && self.picks.is_empty() && self.runs.is_empty()
     }
 }
 
