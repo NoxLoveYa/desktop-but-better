@@ -30,6 +30,9 @@ fn builders_set_only_what_they_name() {
             check: true,
             enabled: false,
             submenu: None,
+            image: None,
+            context: None,
+            delete_id: None,
         }
     );
     // On a separator the builders do nothing.
@@ -122,4 +125,86 @@ fn access_keys_are_unique_per_level_and_reach_submenus() {
     };
     let keys: Vec<char> = labels(sub).into_iter().filter_map(|(_, k)| k).collect();
     assert_eq!(keys, vec!['V', 'L', 'e'], "Vendor: V taken, then e");
+}
+
+fn docx() -> IconKey {
+    IconKey::for_type("docx", 16).unwrap()
+}
+
+#[test]
+fn image_context_and_delete_builders_set_only_what_they_name() {
+    let r = Row::item(7, "Report.docx")
+        .with_image(docx())
+        .with_context(vec![Row::item(8, "Open")])
+        .with_delete_id(9);
+    assert_eq!(
+        r,
+        Row::Item {
+            id: 7,
+            label: "Report.docx".into(),
+            access_key: None,
+            glyph: None,
+            shortcut: None,
+            check: false,
+            enabled: true,
+            submenu: None,
+            image: Some(docx()),
+            context: Some(MenuModel::new(vec![Row::item(8, "Open")])),
+            delete_id: Some(9),
+        }
+    );
+    // On a separator or a header the builders do nothing.
+    assert_eq!(
+        Row::Separator.with_image(docx()).with_delete_id(1),
+        Row::Separator
+    );
+    assert_eq!(
+        Row::header("Recent").with_context(vec![Row::item(1, "x")]),
+        Row::header("Recent")
+    );
+}
+
+#[test]
+fn context_rows_and_delete_belong_to_enabled_items_only() {
+    let row = || Row::item(1, "a").with_context(vec![Row::item(2, "Open")]);
+    assert!(row().context_rows().is_some());
+    assert!(row().disabled().context_rows().is_none());
+    assert!(Row::item(1, "a").context_rows().is_none());
+    assert!(
+        Row::item(1, "a")
+            .with_context(vec![])
+            .context_rows()
+            .is_none(),
+        "no rows, nothing to open"
+    );
+    assert_eq!(Row::item(1, "a").with_delete_id(5).delete(), Some(5));
+    assert_eq!(
+        Row::item(1, "a").with_delete_id(5).disabled().delete(),
+        None
+    );
+    assert_eq!(Row::item(1, "a").delete(), None);
+    assert_eq!(Row::Separator.delete(), None);
+}
+
+#[test]
+fn depth_counts_context_levels_and_access_keys_reach_them() {
+    let m = MenuModel::new(vec![
+        Row::item(1, "A").with_context(vec![Row::item(2, "Open"), Row::item(3, "Remove")]),
+        Row::submenu("B", vec![Row::item(4, "C")]),
+    ]);
+    assert_eq!(m.depth(), 2);
+    let deep = MenuModel::new(vec![Row::submenu(
+        "B",
+        vec![Row::item(1, "C").with_context(vec![Row::item(2, "D")])],
+    )]);
+    assert_eq!(deep.depth(), 3);
+    let keyed = m.with_access_keys();
+    let Row::Item {
+        context: Some(ctx), ..
+    } = &keyed.rows[0]
+    else {
+        panic!("context")
+    };
+    let keys: Vec<char> = labels(ctx).into_iter().filter_map(|(_, k)| k).collect();
+    assert_eq!(keys, vec!['O', 'R']);
 }

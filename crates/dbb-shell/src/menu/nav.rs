@@ -2,8 +2,9 @@
 //! which level, which submenus are open, and what a key, a hover or a click does. Pure: no windows, no timers (the
 //! host arms one when [`Nav::timer`] says so).
 //!
-//! * A **level** is one open menu: level 0 is the root, level `k` the submenu of a row of level `k - 1`. The keyboard
-//!   always acts on the deepest level.
+//! * A **level** is one open menu: level 0 is the root, level `k` the submenu of a row of level `k - 1`, or the
+//!   context rows of such a row (opened by a right press, [`Nav::context`]). The keyboard always acts on the deepest
+//!   level. Delete picks the `delete_id` of the selected row.
 //! * Only enabled items can be selected; headers, separators and disabled rows are skipped by Up, Down, Home and End.
 //! * Hovering a submenu row, or any row of a level that has a submenu open, arms a short delay ([`Pending`]); when it
 //!   runs out the submenu opens (or the open one closes, if the pointer rests on another row). Moving into the open
@@ -22,6 +23,7 @@ pub enum Key {
     Enter,
     Space,
     Escape,
+    Delete,
 }
 
 /// What an input did.
@@ -56,6 +58,8 @@ pub struct Pending {
 struct Level {
     /// The row of the level below that opened this one (unused for level 0).
     parent_row: usize,
+    /// The level shows the context rows of its parent row, not its submenu.
+    context: bool,
     selected: Option<usize>,
 }
 
@@ -74,6 +78,7 @@ impl Nav {
             model,
             levels: vec![Level {
                 parent_row: usize::MAX,
+                context: false,
                 selected: None,
             }],
             pending: None,
@@ -96,12 +101,20 @@ impl Nav {
         for l in &self.levels[1..=level] {
             match m.rows.get(l.parent_row) {
                 Some(Row::Item {
-                    submenu: Some(s), ..
-                }) => m = s,
+                    submenu, context, ..
+                }) => match if l.context { context } else { submenu } {
+                    Some(s) => m = s,
+                    None => return &[],
+                },
                 _ => return &[],
             }
         }
         &m.rows
+    }
+
+    /// Whether `level` shows the context rows of its opener (not a submenu).
+    pub fn is_context(&self, level: usize) -> bool {
+        self.levels.get(level).is_some_and(|l| l.context)
     }
 
     pub fn selected(&self, level: usize) -> Option<usize> {
@@ -167,14 +180,15 @@ impl Nav {
         closed
     }
 
-    /// Opens the submenu of `row` on `level`, closing deeper levels first. With `first`, its first selectable row is
-    /// selected (the keyboard way in).
-    fn open_submenu(&mut self, level: usize, row: usize, first: bool) -> Out {
+    /// Opens the submenu of `row` on `level` (its context rows when `context`), closing deeper levels first. With
+    /// `first`, its first selectable row is selected (the keyboard way in).
+    fn open_level(&mut self, level: usize, row: usize, first: bool, context: bool) -> Out {
         self.truncate(level);
         self.levels[level].selected = Some(row);
         self.set_pending(None);
         self.levels.push(Level {
             parent_row: row,
+            context,
             selected: None,
         });
         if self.rows(level + 1).is_empty() {
@@ -198,13 +212,34 @@ impl Nav {
                 if self.opener(level) == Some(row) {
                     return Out::Idle;
                 }
-                self.open_submenu(level, row, first)
+                self.open_level(level, row, first, false)
             }
             Some(Row::Item {
                 id, enabled: true, ..
             }) => Out::Pick(*id),
             _ => Out::Idle,
         }
+    }
+
+    /// Delete: picks the `delete_id` of the selected row of `level`; a row without one does nothing.
+    fn delete(&self, level: usize) -> Out {
+        self.selected(level)
+            .and_then(|row| self.rows(level).get(row))
+            .and_then(Row::delete)
+            .map_or(Out::Idle, Out::Pick)
+    }
+
+    /// A right press on `row` of `level`: the row is selected and its context rows open as the next level. A row
+    /// without context rows (or a disabled one) does nothing; so does a row whose context level is already open.
+    pub fn context(&mut self, level: usize, row: usize) -> Out {
+        let has = self
+            .rows(level)
+            .get(row)
+            .is_some_and(|r| r.context_rows().is_some());
+        if !has || (self.opener(level) == Some(row) && self.is_context(level + 1)) {
+            return Out::Idle;
+        }
+        self.open_level(level, row, false, true)
     }
 
     /// Moves the selection of the deepest level `dir` (+1 or -1) selectable rows, wrapping.
@@ -269,6 +304,7 @@ impl Nav {
             },
             Key::Left => self.pop(),
             Key::Enter | Key::Space => self.activate(level, true),
+            Key::Delete => self.delete(level),
             Key::Escape => {
                 if level > 0 {
                     self.pop()
@@ -389,7 +425,7 @@ impl Nav {
             .get(p.row)
             .is_some_and(|r| r.opens().is_some())
         {
-            return self.open_submenu(p.level, p.row, false);
+            return self.open_level(p.level, p.row, false, false);
         }
         if closed {
             Out::Changed

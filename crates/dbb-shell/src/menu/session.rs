@@ -11,7 +11,7 @@ use windows::Win32::{
 use super::layout::{self, LevelLayout};
 use super::model::MenuModel;
 use super::nav::{Key, Nav, Out, Timer};
-use super::paint::Painter;
+use super::paint::{no_icons, IconSource, Painter};
 use super::style::{self, px, Hc, Palette};
 use super::WM_APP_MENU;
 use crate::glass_window::{GlassWindow, Look};
@@ -28,6 +28,7 @@ const VK_LEFT: u32 = 0x25;
 const VK_UP: u32 = 0x26;
 const VK_RIGHT: u32 = 0x27;
 const VK_DOWN: u32 = 0x28;
+const VK_DELETE: u32 = 0x2E;
 
 /// A virtual-key code as a menu key.
 pub fn key_of(vk: u32) -> Option<Key> {
@@ -41,6 +42,7 @@ pub fn key_of(vk: u32) -> Option<Key> {
         VK_RETURN => Key::Enter,
         VK_SPACE => Key::Space,
         VK_ESCAPE => Key::Escape,
+        VK_DELETE => Key::Delete,
         _ => return None,
     })
 }
@@ -64,9 +66,9 @@ pub struct Menu {
     dpi: u32,
     owner: isize,
     max_levels: usize,
-    /// Per open level: what its layout was made for (the row of the level below that opened it), the layout and the
-    /// glass rectangle on the screen.
-    keys: Vec<usize>,
+    /// Per open level: what its layout was made for (the row of the level below that opened it, and whether it shows
+    /// that row's context rows), the layout and the glass rectangle on the screen.
+    keys: Vec<(usize, bool)>,
     layouts: Vec<LevelLayout>,
     places: Vec<Rect>,
     /// A button went down on this `(level, row)`; the pick happens when it comes up on the same row.
@@ -76,6 +78,8 @@ pub struct Menu {
     hands_over: Option<u32>,
     /// What sizes the text of a level (the tests give fixed widths: GDI measuring on parallel test threads is not stable).
     measure: fn(&str, &text::TextStyle) -> (i32, i32),
+    /// Where the icons of image rows come from.
+    icons: IconSource,
     hc: Hc,
     painter: Painter,
 }
@@ -97,6 +101,7 @@ impl Menu {
             picked: None,
             hands_over: None,
             measure,
+            icons: no_icons,
             hc: style::system_hc(),
             painter: Painter::default(),
         }
@@ -116,9 +121,12 @@ impl Menu {
         self.places.truncate(depth);
         for level in 0..depth {
             let key = if level == 0 {
-                usize::MAX
+                (usize::MAX, false)
             } else {
-                self.nav.opener(level - 1).unwrap_or(usize::MAX)
+                (
+                    self.nav.opener(level - 1).unwrap_or(usize::MAX),
+                    self.nav.is_context(level),
+                )
             };
             if self.keys.get(level) != Some(&key) {
                 let l = layout::layout(self.nav.rows(level), self.dpi, &self.measure);
@@ -138,7 +146,7 @@ impl Menu {
             } else {
                 let parent = self.places[level - 1];
                 let row = self.layouts[level - 1]
-                    .row(key)
+                    .row(key.0)
                     .map(|r| r.rect)
                     .unwrap_or_default();
                 let row = Rect {
@@ -173,6 +181,58 @@ impl Menu {
                 let inside = x >= g.left && x < g.right && y >= g.top && y < g.bottom;
                 inside.then(|| (level, self.layouts[level].row_at(x - g.left, y - g.top)))
             })
+    }
+
+    /// A button went down at a screen point: the left one presses a row (a submenu row opens at once, like the pointer
+    /// resting on it would); the right one opens the context rows of the row under it.
+    fn press(&mut self, x: i32, y: i32, primary: bool) -> Out {
+        let Some((level, Some(row))) = self.hit(x, y) else {
+            return Out::Idle;
+        };
+        if !primary {
+            let out = self.nav.context(level, row);
+            if out != Out::Idle {
+                self.pressed = None;
+            }
+            return out;
+        }
+        let moved = self.nav.hover(level, Some(row));
+        if self
+            .nav
+            .rows(level)
+            .get(row)
+            .is_some_and(|r| r.opens().is_some())
+        {
+            self.pressed = None;
+            return match self.nav.click(level, row) {
+                Out::Idle => moved,
+                out => out,
+            };
+        }
+        self.pressed = Some((level, row));
+        // The plate gets its pressed colour.
+        match moved {
+            Out::Idle => Out::Changed,
+            out => out,
+        }
+    }
+
+    /// A button went up: the left one picks the row it went down on.
+    fn release(&mut self, x: i32, y: i32, primary: bool) -> Out {
+        let pressed = self.pressed.take();
+        match (primary, pressed, self.hit(x, y)) {
+            (true, Some((l, r)), Some((hl, Some(hr)))) if l == hl && r == hr => {
+                self.nav.click(l, r)
+            }
+            // Released elsewhere: the pressed plate goes back to the hover one.
+            (_, Some(_), _) => Out::Changed,
+            _ => Out::Idle,
+        }
+    }
+
+    /// A button that picks nothing went up: a press in progress goes back to the hover plate.
+    fn release_elsewhere(&mut self) -> Out {
+        self.pressed.take().map_or(Out::Idle, |_| Out::Changed)
     }
 
     fn reply(&mut self, out: Out) -> Reply {
@@ -214,6 +274,11 @@ impl Content for Menu {
         self.max_levels
     }
 
+    /// The right button opens context rows; the middle one must be told apart from it.
+    fn wants_middle(&self) -> bool {
+        true
+    }
+
     fn plan(&mut self) -> Vec<Plan> {
         self.arrange();
         let radius = px(style::RADIUS, self.dpi);
@@ -247,6 +312,7 @@ impl Content for Menu {
             glass,
             &pal,
             self.dpi,
+            self.icons,
         );
     }
 
@@ -256,50 +322,16 @@ impl Content for Menu {
                 Some((level, row)) => self.nav.hover(level, row),
                 None => self.nav.hover_none(),
             },
-            Event::MouseDown { x, y, primary } => match self.hit(x, y) {
-                Some((level, Some(row))) if primary => {
-                    let moved = self.nav.hover(level, Some(row));
-                    if self
-                        .nav
-                        .rows(level)
-                        .get(row)
-                        .is_some_and(|r| r.opens().is_some())
-                    {
-                        // A submenu opens on the press, like the pointer resting on it would.
-                        self.pressed = None;
-                        match self.nav.click(level, row) {
-                            Out::Idle => moved,
-                            out => out,
-                        }
-                    } else {
-                        self.pressed = Some((level, row));
-                        // The plate gets its pressed colour.
-                        match moved {
-                            Out::Idle => Out::Changed,
-                            out => out,
-                        }
-                    }
-                }
-                _ => Out::Idle,
-            },
-            Event::MouseUp { x, y, primary } => {
-                let pressed = self.pressed.take();
-                match (primary, pressed, self.hit(x, y)) {
-                    (true, Some((l, r)), Some((hl, Some(hr)))) if l == hl && r == hr => {
-                        self.nav.click(l, r)
-                    }
-                    // Released elsewhere: the pressed plate goes back to the hover one.
-                    (_, Some(_), _) => Out::Changed,
-                    _ => Out::Idle,
-                }
-            }
+            Event::MouseDown { x, y, primary } => self.press(x, y, primary),
+            Event::MouseUp { x, y, primary } => self.release(x, y, primary),
+            // The middle button does nothing (the menu asks for it only to tell it from the right one).
+            Event::MiddleUp { .. } => self.release_elsewhere(),
             Event::Key(vk) => key_of(vk).map_or(Out::Idle, |k| self.nav.key(k)),
             Event::Char(c) if c.is_alphanumeric() => self.nav.char(c),
-            // The middle button reaches a menu as a non-primary press (`Content::wants_middle` is off); Alt is not asked for.
+            // Alt is not asked for.
             Event::Char(_)
             | Event::Wheel { .. }
             | Event::MiddleDown { .. }
-            | Event::MiddleUp { .. }
             | Event::AltUp
             | Event::Frame { .. }
             | Event::KeyRepeat(_) => Out::Idle,
