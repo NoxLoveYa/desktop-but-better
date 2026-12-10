@@ -85,6 +85,8 @@ pub mod search_index;
 pub mod session;
 /// The Settings page files for the Start launcher.
 pub mod settings_pages;
+/// CPU, memory, GPU load, GPU temperature and network rate for the top bar's stats item.
+pub mod stats;
 pub mod surface;
 pub mod text;
 pub mod thumbnail;
