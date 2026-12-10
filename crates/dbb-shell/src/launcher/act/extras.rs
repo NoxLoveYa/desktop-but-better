@@ -26,7 +26,9 @@ pub(super) fn run(cx: &mut Ctx, intent: Intent) {
         Intent::Run { .. }
         | Intent::EndProcesses { .. }
         | Intent::EndElevated { .. }
-        | Intent::OpenUrl { .. } => log::debug!("launcher: a command intent was dropped: commands are off"),
+        | Intent::OpenUrl { .. } => {
+            log::debug!("launcher: a command intent was dropped: commands are off")
+        }
         _ => log::debug!("launcher: an intent without a runner was dropped"),
     }
 }
@@ -69,7 +71,9 @@ fn end(cx: &mut Ctx, procs: Vec<ProcRef>, force: bool) {
 fn end_elevated(cx: &mut Ctx, procs: &[ProcRef]) {
     let shown = cx.cmd.procs.elevated_in_list(procs);
     if shown.len() != procs.len() {
-        log::warn!("launcher: an elevated end named a process the listing did not show as elevated");
+        log::warn!(
+            "launcher: an elevated end named a process the listing did not show as elevated"
+        );
     }
     let Some(dir) = cx.runner.system_dir() else {
         log::warn!("launcher: the System32 folder is unknown; nothing was ended");

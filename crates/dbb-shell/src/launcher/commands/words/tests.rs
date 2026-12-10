@@ -11,10 +11,18 @@ fn one_read_at_a_time_and_a_fresh_list_is_reused() {
     let token = c.ask(t0).expect("the first ask reads");
     assert_eq!(c.ask(t0), None, "a read is on its way");
     assert!(c.answered(token, list(&["notepad"]), t0));
-    assert_eq!(c.ask(t0 + Duration::from_secs(599)), None, "younger than ten minutes");
+    assert_eq!(
+        c.ask(t0 + Duration::from_secs(599)),
+        None,
+        "younger than ten minutes"
+    );
     assert_eq!(c.words().unwrap().len(), 1);
     assert!(c.ask(t0 + MAX_AGE).is_some(), "ten minutes old: read again");
-    assert_eq!(c.words().unwrap().len(), 1, "the old list serves until the new one comes");
+    assert_eq!(
+        c.words().unwrap().len(),
+        1,
+        "the old list serves until the new one comes"
+    );
 }
 
 #[test]
@@ -25,7 +33,10 @@ fn a_stale_answer_is_dropped() {
     assert!(!c.answered(token + 1, list(&["x"]), t0));
     assert!(c.words().is_none());
     c.environment_changed();
-    assert!(!c.answered(token, list(&["x"]), t0), "the environment changed meanwhile");
+    assert!(
+        !c.answered(token, list(&["x"]), t0),
+        "the environment changed meanwhile"
+    );
     assert!(c.ask(t0).is_some(), "a new read may start after the change");
 }
 

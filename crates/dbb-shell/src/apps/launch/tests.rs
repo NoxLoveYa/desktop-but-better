@@ -18,7 +18,11 @@ fn a_launch_never_runs_on_the_calling_thread() {
 fn a_win32_error_comes_out_of_its_hresult() {
     assert_eq!(win32_code(0x8007_0002_u32 as i32), 2, "file not found");
     assert_eq!(win32_code(0x8007_04C7_u32 as i32), 1223, "cancelled");
-    assert_eq!(win32_code(0x8000_4005_u32 as i32), 0x8000_4005, "another HRESULT stays whole");
+    assert_eq!(
+        win32_code(0x8000_4005_u32 as i32),
+        0x8000_4005,
+        "another HRESULT stays whole"
+    );
 }
 
 #[test]

@@ -32,14 +32,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use ::windows::Win32::UI::WindowsAndMessaging::WM_APP;
 use dbb_config::Settings;
 use dbb_launcher::catalog::{Catalog, Doc, Engine, Facts, Tile};
-use dbb_launcher::intent::{Intent, Power};
+use dbb_launcher::intent::{Intent, Need, Power};
 use dbb_launcher::usage::Usage;
 use dbb_win::apps_folder::AppEntry;
 use dbb_win::control_panel::CplItem;
 use dbb_win::places::Place;
-use ::windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 use act::{Ctx, RealRunner, Runner};
 use history::History;
@@ -77,18 +77,6 @@ struct Cfg {
     history: bool,
     windows: bool,
     engine: Engine,
-}
-
-/// `launcher.web_engine` as the launcher's engine.
-fn engine_of(engine: dbb_config::WebEngine) -> Engine {
-    use dbb_config::WebEngine;
-    match engine {
-        WebEngine::DuckDuckGo => Engine::DuckDuckGo,
-        WebEngine::Google => Engine::Google,
-        WebEngine::Bing => Engine::Bing,
-        WebEngine::Brave => Engine::Brave,
-        WebEngine::Startpage => Engine::Startpage,
-    }
 }
 
 /// Whether the Settings index words have been asked for.
@@ -243,7 +231,7 @@ impl Launcher {
             recent_files: l.recent_files,
             history: l.history,
             windows: l.windows,
-            engine: engine_of(l.web_engine),
+            engine: commands::engine_of(l.web_engine),
         };
         self.cmd.on = l.enabled && l.commands;
         if !self.cmd.on {
@@ -424,6 +412,8 @@ impl Launcher {
             self.need(need);
             return None;
         }
+        // A close asked of a program's windows may end it: the listing is read again (a forced end does it itself).
+        let relist = matches!(intent, Intent::EndProcesses { force: false, .. });
         let mut cx = Ctx {
             runner: &*self.runner,
             mail: &self.mail,
@@ -437,7 +427,11 @@ impl Launcher {
             now: (self.clock)(),
             tick: self.os.tick(),
         };
-        act::run(&mut cx, intent)
+        let request = act::run(&mut cx, intent);
+        if relist {
+            self.need(Need::Processes);
+        }
+        request
     }
 
     /// The held refusal of a power action, for the panel to show at this open; `None` when there is none.

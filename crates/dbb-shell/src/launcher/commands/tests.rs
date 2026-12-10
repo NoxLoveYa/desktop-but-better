@@ -206,7 +206,10 @@ fn a_run_that_failed_reopens_with_its_note_and_a_declined_prompt_says_nothing() 
             tick: 5_000
         }]
     );
-    assert!(h.launcher.usage().runs().is_empty(), "a failed line is never recorded");
+    assert!(
+        h.launcher.usage().runs().is_empty(),
+        "a failed line is never recorded"
+    );
     *h.runner.run_answer.borrow_mut() = Err(RunError {
         code: 1223,
         file: "cmd".into(),
@@ -253,7 +256,10 @@ fn turning_the_commands_off_drops_the_words_and_the_listing() {
     h.launcher.apply_settings(&off);
     assert!(h.launcher.run_words().is_none());
     h.launcher.apply_settings(&enabled());
-    assert!(h.launcher.run_words().is_none(), "read again at the next `>`");
+    assert!(
+        h.launcher.run_words().is_none(),
+        "read again at the next `>`"
+    );
 }
 
 #[test]
@@ -269,4 +275,40 @@ fn the_facts_carry_the_windows_the_commands_and_the_engine() {
     let h = Harness::new(&s);
     assert!(!h.launcher.facts().windows);
     assert_eq!(h.launcher.facts().engine, Engine::Startpage);
+}
+
+#[test]
+fn a_first_enter_closes_the_windows_of_the_program_and_reads_the_listing_again() {
+    use crate::apps::{AppId, SwitchEntry};
+    use crate::launcher::testutil::FakeWinEnv;
+    let mut h = running();
+    need(&mut h, Need::Processes);
+    h.launcher.mail.push(Msg::Procs {
+        token: 1,
+        answer: Ok(vec![info(100, "notes.exe", false)]),
+    });
+    h.launcher.on_data();
+    let mut env = FakeWinEnv::default();
+    env.pids.insert(9, vec![100]);
+    let entry = SwitchEntry {
+        hwnd: 9,
+        app: AppId::from_path(r"C:\apps\notes.exe").unwrap(),
+        title: String::new(),
+        monitor: String::new(),
+        minimized: false,
+    };
+    let owners = Owners::collect(&[entry], &mut env);
+    let items = h.launcher.procs(owners).unwrap();
+    assert_eq!(items[0].windows, 1);
+    h.take_log();
+    h.launcher.execute(Intent::EndProcesses {
+        procs: vec![r(100)],
+        force: false,
+    });
+    assert_eq!(h.runner.calls(), [Call::Close(9)]);
+    assert_eq!(
+        h.take_log(),
+        ["procs 2"],
+        "a program that closed is gone from the next listing"
+    );
 }

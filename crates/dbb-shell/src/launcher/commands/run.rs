@@ -62,9 +62,9 @@ pub(in crate::launcher) fn failure_note(error: &RunError) -> Option<String> {
         CANCELLED => None,
         NOT_FOUND | PATH_NOT_FOUND => Some(format!("Windows cannot find '{file}'.")),
         NO_ASSOCIATION => Some(format!("No app is set to open '{file}'.")),
-        ACCESS_DENIED => Some(
-            "Access denied. Try Ctrl+Shift+Enter to run it as administrator.".to_owned(),
-        ),
+        ACCESS_DENIED => {
+            Some("Access denied. Try Ctrl+Shift+Enter to run it as administrator.".to_owned())
+        }
         other => Some(format!("Could not run it (error {other}).")),
     }
 }

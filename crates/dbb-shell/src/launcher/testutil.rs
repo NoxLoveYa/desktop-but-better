@@ -17,8 +17,8 @@ use dbb_win::session::{PowerAction, PowerError};
 use super::act::{EndDone, PowerDone, RunDone, Runner};
 use super::commands::run::RunError;
 use super::commands::Ended;
-use super::windows::WinEnv;
 use super::sources::{FileIndex, Guard, Mailbox, Os};
+use super::windows::WinEnv;
 use super::{Launcher, Parts};
 use crate::apps::launch::{Line, Target as LaunchTarget};
 use crate::apps::{AppId, Hwnd};
@@ -58,7 +58,10 @@ pub(super) enum Call {
     Copy(String),
     Power(PowerAction),
     /// A typed line handed over to run.
-    RunLine { line: String, admin: bool },
+    RunLine {
+        line: String,
+        admin: bool,
+    },
     /// A prepared line (a URL, the `taskkill`) and what the log calls it.
     Execute(Line, &'static str),
     Close(i64),

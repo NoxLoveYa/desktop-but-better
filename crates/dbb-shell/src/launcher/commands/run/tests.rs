@@ -40,7 +40,10 @@ fn each_failure_has_its_note_and_a_declined_prompt_has_none() {
     let note = |code| failure_note(&error(code));
     assert_eq!(note(2).as_deref(), Some("Windows cannot find 'nosuch'."));
     assert_eq!(note(3).as_deref(), Some("Windows cannot find 'nosuch'."));
-    assert_eq!(note(1155).as_deref(), Some("No app is set to open 'nosuch'."));
+    assert_eq!(
+        note(1155).as_deref(),
+        Some("No app is set to open 'nosuch'.")
+    );
     assert_eq!(
         note(5).as_deref(),
         Some("Access denied. Try Ctrl+Shift+Enter to run it as administrator.")
@@ -52,8 +55,14 @@ fn each_failure_has_its_note_and_a_declined_prompt_has_none() {
 #[test]
 fn taskkill_names_every_pid_and_takes_its_folder_from_the_caller() {
     let procs = [
-        ProcRef { pid: 10, created: 1 },
-        ProcRef { pid: 20, created: 2 },
+        ProcRef {
+            pid: 10,
+            created: 1,
+        },
+        ProcRef {
+            pid: 20,
+            created: 2,
+        },
     ];
     let l = taskkill(r"C:\Windows\System32", &procs).unwrap();
     assert_eq!(l.file, r"C:\Windows\System32\taskkill.exe");

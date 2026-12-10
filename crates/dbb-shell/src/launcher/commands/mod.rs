@@ -10,7 +10,7 @@ pub(super) mod words;
 
 use std::sync::Arc;
 
-use dbb_launcher::catalog::ProcItem;
+use dbb_launcher::catalog::{Engine, ProcItem};
 use dbb_launcher::intent::{Need, ProcRef};
 use dbb_launcher::run::RunWords;
 use dbb_win::process::ProcInfo;
@@ -18,6 +18,18 @@ use dbb_win::process::ProcInfo;
 use super::{AppRequest, Launcher};
 pub(crate) use procs::{Failure, Owners};
 use run::RunError;
+
+/// `launcher.web_engine` as the launcher's engine.
+pub(super) fn engine_of(engine: dbb_config::WebEngine) -> Engine {
+    use dbb_config::WebEngine;
+    match engine {
+        WebEngine::DuckDuckGo => Engine::DuckDuckGo,
+        WebEngine::Google => Engine::Google,
+        WebEngine::Bing => Engine::Bing,
+        WebEngine::Brave => Engine::Brave,
+        WebEngine::Startpage => Engine::Startpage,
+    }
+}
 
 /// What an end of processes left: the processes Windows refused, and the listing read after it.
 pub(in crate::launcher) struct Ended {
@@ -92,7 +104,11 @@ impl Launcher {
     }
 
     /// The answer of a process listing. Whether the panel shows something new.
-    pub(super) fn procs_answer(&mut self, token: u64, answer: Result<Vec<ProcInfo>, String>) -> bool {
+    pub(super) fn procs_answer(
+        &mut self,
+        token: u64,
+        answer: Result<Vec<ProcInfo>, String>,
+    ) -> bool {
         if !self.cmd.on {
             return false;
         }

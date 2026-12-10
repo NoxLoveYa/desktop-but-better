@@ -11,8 +11,8 @@ use crate::launcher::commands::{Owners, State};
 use crate::launcher::history::History;
 use crate::launcher::pins::Pins;
 use crate::launcher::power::PowerState;
-use crate::launcher::testutil::{Call, FakeRunner, FakeWinEnv, TempDir};
 use crate::launcher::sources::Mailbox;
+use crate::launcher::testutil::{Call, FakeRunner, FakeWinEnv, TempDir};
 
 struct Rig {
     runner: FakeRunner,
@@ -209,17 +209,24 @@ fn an_elevated_end_runs_taskkill_from_system32_for_the_listed_elevated_processes
 #[test]
 fn an_elevated_end_without_a_system_folder_or_a_listed_process_does_nothing() {
     let mut rig = Rig::new();
-    rig.run(Intent::EndElevated { procs: vec![r(200)] });
+    rig.run(Intent::EndElevated {
+        procs: vec![r(200)],
+    });
     rig.list(vec![proc(200, "tool.exe", true)]);
     *rig.runner.system_dir.borrow_mut() = None;
-    rig.run(Intent::EndElevated { procs: vec![r(200)] });
+    rig.run(Intent::EndElevated {
+        procs: vec![r(200)],
+    });
     assert!(rig.calls().is_empty());
 }
 
 #[test]
 fn the_first_end_closes_the_windows_of_the_programs_and_the_second_ends_them() {
     let mut rig = Rig::new();
-    rig.list(vec![proc(100, "notes.exe", false), proc(101, "notes.exe", false)]);
+    rig.list(vec![
+        proc(100, "notes.exe", false),
+        proc(101, "notes.exe", false),
+    ]);
     let mut env = FakeWinEnv::default();
     env.pids.insert(11, vec![100]);
     env.pids.insert(12, vec![101]);
@@ -230,7 +237,9 @@ fn the_first_end_closes_the_windows_of_the_programs_and_the_second_ends_them() {
         monitor: String::new(),
         minimized: false,
     });
-    rig.cmd.procs.set_owners(Owners::collect(&entries, &mut env));
+    rig.cmd
+        .procs
+        .set_owners(Owners::collect(&entries, &mut env));
     rig.run(Intent::EndProcesses {
         procs: vec![r(100), r(101)],
         force: false,
@@ -264,12 +273,18 @@ fn the_command_intents_do_nothing_while_the_commands_are_off() {
         procs: vec![r(200)],
         force: true,
     });
-    rig.run(Intent::EndElevated { procs: vec![r(200)] });
+    rig.run(Intent::EndElevated {
+        procs: vec![r(200)],
+    });
     rig.run(Intent::OpenUrl {
         url: web::url(Engine::Google, "x"),
     });
     assert!(rig.calls().is_empty());
     assert!(pipe(&rig).is_empty());
     rig.run(Intent::CloseWindow { hwnd: 5 });
-    assert_eq!(rig.calls(), [Call::Close(5)], "windows are a separate setting");
+    assert_eq!(
+        rig.calls(),
+        [Call::Close(5)],
+        "windows are a separate setting"
+    );
 }

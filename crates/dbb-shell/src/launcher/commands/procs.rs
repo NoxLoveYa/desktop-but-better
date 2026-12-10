@@ -96,12 +96,12 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
-    /// The row the note belongs to; `None` for the whole list.
+    /// The row key for `Session::end_failed`: the program's; empty for the whole list (no row has it).
     #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md Â§9)
-    pub(crate) fn key(&self) -> Option<&str> {
+    pub(crate) fn key(&self) -> &str {
         match self {
-            Failure::Read => None,
-            Failure::Refused { key, .. } => Some(key),
+            Failure::Read => "",
+            Failure::Refused { key, .. } => key,
         }
     }
 

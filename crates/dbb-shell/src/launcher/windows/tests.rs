@@ -75,10 +75,7 @@ fn a_window_links_to_the_app_that_starts_as_its_identity() {
         ),
     ]));
     assert_eq!(
-        links.key_for(
-            &aumid("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
-            "x"
-        ),
+        links.key_for(&aumid("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), "x"),
         Some("app:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()),
         "by AUMID, whatever the case"
     );
@@ -136,7 +133,10 @@ fn monitors_are_numbered_left_to_right_and_only_when_there_are_several() {
         monitor("\\\\.\\DISPLAY3", 1920, -1080),
     ]);
     assert_eq!(places["\\\\.\\DISPLAY1"], "Monitor 1");
-    assert_eq!(places["\\\\.\\DISPLAY3"], "Monitor 2", "a tie goes top first");
+    assert_eq!(
+        places["\\\\.\\DISPLAY3"], "Monitor 2",
+        "a tie goes top first"
+    );
     assert_eq!(places["\\\\.\\DISPLAY2"], "Monitor 3");
     assert!(place_names(&[monitor("A", 0, 0)]).is_empty());
     assert!(place_names(&[]).is_empty());
@@ -180,7 +180,15 @@ fn the_list_follows_the_models_order_with_titles_places_and_elevation() {
     assert_eq!(
         rows,
         [
-            (30, "Calculator", "Calculator", "Monitor 1", false, true, Some("app:calc!app")),
+            (
+                30,
+                "Calculator",
+                "Calculator",
+                "Monitor 1",
+                false,
+                true,
+                Some("app:calc!app")
+            ),
             (20, "todo", "Notes", "Monitor 2", true, false, None),
             (10, "Notes", "Notes", "", false, false, None),
         ],

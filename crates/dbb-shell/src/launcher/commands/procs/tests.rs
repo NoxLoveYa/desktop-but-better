@@ -34,8 +34,14 @@ fn r(pid: u32) -> ProcRef {
 /// Two windows of `notes.exe` (pid 100), one of a packaged app whose frame hosts pid 300.
 fn owners() -> Owners {
     let mut env = FakeWinEnv::default();
-    env.names.insert(AppId::from_path(r"C:\apps\notes.exe").unwrap(), "Notes".into());
-    env.names.insert(AppId::from_path(r"C:\apps\calc.exe").unwrap(), "Calculator".into());
+    env.names.insert(
+        AppId::from_path(r"C:\apps\notes.exe").unwrap(),
+        "Notes".into(),
+    );
+    env.names.insert(
+        AppId::from_path(r"C:\apps\calc.exe").unwrap(),
+        "Calculator".into(),
+    );
     env.pids.insert(1, vec![100]);
     env.pids.insert(2, vec![100]);
     env.pids.insert(3, vec![300]);
@@ -69,7 +75,10 @@ fn a_process_gets_the_name_and_window_count_of_the_model() {
 fn the_description_names_a_process_without_a_window() {
     let mut p = info(200, "helper.exe", false);
     p.description = Some("Helper Service".into());
-    assert_eq!(join(&[p.clone()], &Owners::default())[0].name, "Helper Service");
+    assert_eq!(
+        join(&[p.clone()], &Owners::default())[0].name,
+        "Helper Service"
+    );
     p.description = Some("  ".into());
     assert_eq!(join(&[p], &Owners::default())[0].name, "helper");
 }
@@ -108,7 +117,10 @@ fn a_stale_listing_is_dropped_and_a_close_clears_everything() {
     assert_eq!(procs.items().unwrap().len(), 1);
     let again = procs.begin();
     procs.clear();
-    assert!(!procs.answered(again, vec![info(3, "c.exe", false)]), "on its way when the panel closed");
+    assert!(
+        !procs.answered(again, vec![info(3, "c.exe", false)]),
+        "on its way when the panel closed"
+    );
     assert!(procs.items().is_none());
 }
 
@@ -124,7 +136,10 @@ fn only_processes_the_listing_shows_as_elevated_may_go_to_taskkill() {
             info(300, "explorer.exe", true),
         ],
     );
-    let wrong_time = ProcRef { pid: 200, created: 1 };
+    let wrong_time = ProcRef {
+        pid: 200,
+        created: 1,
+    };
     assert_eq!(
         procs.elevated_in_list(&[r(100), r(200), r(999), wrong_time, r(300), r(4)]),
         [r(200)],
@@ -151,7 +166,7 @@ fn a_refused_end_names_the_program_once_by_the_listing() {
         }]
     );
     assert_eq!(failures[0].text(), "Windows refused to end Notes.");
-    assert_eq!(failures[0].key(), Some(r"proc:c:\apps\notes.exe"));
+    assert_eq!(failures[0].key(), r"proc:c:\apps\notes.exe");
     assert_eq!(Failure::Read.text(), "Could not read the running programs.");
-    assert_eq!(Failure::Read.key(), None);
+    assert_eq!(Failure::Read.key(), "");
 }
