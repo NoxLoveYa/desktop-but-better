@@ -46,13 +46,11 @@ pub(in crate::launcher) fn prepare_with(
 
 /// [`prepare_with`] over the system: this process's environment and the file system. Call it on the launch thread.
 pub(in crate::launcher) fn prepare(line: &str, admin: bool) -> Option<Line> {
-    prepare_with(
-        line,
-        admin,
-        dbb_win::run::profile_dir(),
-        dbb_win::run::expand_env,
-        dbb_win::run::exists,
-    )
+    let dir = dbb_win::run::profile_dir();
+    let base = dir.clone();
+    prepare_with(line, admin, dir, dbb_win::run::expand_env, move |path| {
+        dbb_win::run::exists_in(base.as_deref(), path)
+    })
 }
 
 /// What the user is told when a run failed (§3.2.4); `None` for a declined UAC prompt.

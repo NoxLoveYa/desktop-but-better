@@ -1,4 +1,4 @@
-//! The launcher's commands (`docs/launcher-extras.md` ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§3): the state the shell keeps for the run words and the kill
+//! The launcher's commands (`docs/launcher-extras.md` §3): the state the shell keeps for the run words and the kill
 //! mode, and what the panel's sync reads from it. The reads run on workers (`sources`), the intents in `act`.
 //!
 //! Everything here is idle while the panel is closed: the listing and the owners go with the panel, the program names
@@ -48,6 +48,9 @@ pub(super) struct State {
     pub failures: Vec<Failure>,
     /// A run that failed, for the panel that opens next to show: the line and the note (§3.2.4).
     pub run_failure: Option<(String, String)>,
+    /// A failed run that came while the panel that ran it was still closing: the line, the note and the tick of the
+    /// Enter. `panel_closed` asks for the reopen again then.
+    pub deferred_run: Option<(String, String, u32)>,
 }
 
 impl Launcher {
@@ -106,6 +109,26 @@ impl Launcher {
         self.cmd.run_failure = Some((line, note));
     }
 
+    /// A run failed and the user did nothing since `tick`. `true`: the panel is closed, the failure is held and the app
+    /// opens it now. `false`: the panel that ran the line is still closing (its close motion, up to its `Closed`):
+    /// an open call would do nothing, so the failure waits and [`Launcher::panel_closed`] asks again.
+    pub(crate) fn reopen_for_run(&mut self, line: String, note: String, tick: u32) -> bool {
+        if self.open {
+            self.cmd.deferred_run = Some((line, note, tick));
+            return false;
+        }
+        self.hold_run_failure(line, note);
+        true
+    }
+
+    /// The failed run that waited for its panel's close asks for the reopen again (once), as the request of the run.
+    pub(super) fn ask_deferred_run(&mut self) {
+        if let Some((line, note, tick)) = self.cmd.deferred_run.take() {
+            let request = AppRequest::RunFailed { line, note, tick };
+            self.requests.push(request);
+        }
+    }
+
     /// The failed run the opening panel shows, once; also called by the app after an open to drop one no panel took.
     pub(crate) fn take_run_failure(&mut self) -> Option<(String, String)> {
         self.cmd.run_failure.take()
@@ -145,7 +168,7 @@ impl Launcher {
     }
 
     /// The answer of a run: a line that started goes to the history, a failure becomes a request for the app (the
-    /// reopen of ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§3.2.4, only when the user did nothing since `tick`, the Enter).
+    /// reopen of §3.2.4, only when the user did nothing since `tick`, the Enter).
     pub(super) fn ran(&mut self, line: String, tick: u32, result: Result<(), RunError>) -> bool {
         let error = match result {
             Ok(()) => {

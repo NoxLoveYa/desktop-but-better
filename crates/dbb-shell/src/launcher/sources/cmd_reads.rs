@@ -14,10 +14,16 @@ use super::{Mailbox, Msg};
 /// `PATHEXT` as Windows has it when the variable is missing.
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
-/// The names the Run command completes: the programs of this process's PATH and the `App Paths` entries.
+/// The names the Run command completes: the programs of the PATH a program started now gets (the registry's: this
+/// process's own environment is the one it started with, stale after an "environment changed") and the `App Paths`
+/// entries. The process's own variables only when the registry gives none.
 fn read_words() -> RunWords {
-    let path = std::env::var("PATH").unwrap_or_default();
-    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| DEFAULT_PATHEXT.to_owned());
+    let path = run::environment_path()
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    let pathext = run::environment_pathext()
+        .or_else(|| std::env::var("PATHEXT").ok())
+        .unwrap_or_else(|| DEFAULT_PATHEXT.to_owned());
     let mut names = run::program_names(&path, &pathext);
     names.extend(run::app_paths());
     RunWords::new(names)

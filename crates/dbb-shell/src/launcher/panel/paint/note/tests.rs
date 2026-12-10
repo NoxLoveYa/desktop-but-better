@@ -51,7 +51,7 @@ fn program(name: &str, image: &str, memory: u64) -> ProcItem {
         }],
         memory: Some(memory),
         windows: 1,
-        elevated: false,
+        admin: Vec::new(),
     }
 }
 
@@ -102,6 +102,9 @@ fn every_note_has_its_words_from_the_spec() {
         "Windows cannot find 'x'."
     );
     assert_eq!(words(Note::EndFailed("No.".into())), "No.");
+    let mixed = words(Note::EndedMixed);
+    assert!(mixed.starts_with("Ended the normal processes"), "{mixed}");
+    assert!(mixed.contains("Ctrl+Shift+Enter"), "{mixed}");
 }
 
 #[test]

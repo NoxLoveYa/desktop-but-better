@@ -78,6 +78,92 @@ fn exists_tells_files_and_folders_from_nothing() {
 }
 
 #[test]
+fn a_relative_path_is_read_against_the_given_folder() {
+    assert_eq!(
+        resolve(Some("C:\\Users\\u"), "a.txt"),
+        "C:\\Users\\u\\a.txt"
+    );
+    assert_eq!(resolve(Some("C:\\Users\\u"), "D:\\x"), "D:\\x");
+    assert_eq!(resolve(Some("C:\\Users\\u"), "\\x"), "C:\\x");
+    assert_eq!(resolve(Some("C:\\Users\\u"), ""), "");
+    assert_eq!(resolve(None, "a.txt"), "a.txt");
+    let system = system_dir().expect("system dir");
+    assert!(exists_in(Some(&system), "notepad.exe"));
+    assert!(!exists_in(Some(&system), "no such file.xyz"));
+    assert!(
+        exists_in(Some("C:\\no such folder"), &system),
+        "absolute stays"
+    );
+}
+
+#[test]
+fn path_is_the_machine_value_then_the_user_value_expanded() {
+    let e = env(&[
+        ("systemroot", "C:\\Windows"),
+        ("userprofile", "C:\\Users\\u"),
+    ]);
+    let expand = |s: &str| expand_with(s, &e);
+    assert_eq!(
+        sysenv::joined(
+            Some("%SystemRoot%\\system32;%SystemRoot%;"),
+            Some("%USERPROFILE%\\bin"),
+            expand
+        )
+        .as_deref(),
+        Some("C:\\Windows\\system32;C:\\Windows;C:\\Users\\u\\bin")
+    );
+    assert_eq!(
+        sysenv::joined(Some("C:\\a"), None, expand).as_deref(),
+        Some("C:\\a")
+    );
+    assert_eq!(
+        sysenv::joined(None, Some("C:\\b;"), expand).as_deref(),
+        Some("C:\\b")
+    );
+    assert_eq!(
+        sysenv::joined(Some(""), Some("C:\\b"), expand).as_deref(),
+        Some("C:\\b")
+    );
+    assert_eq!(sysenv::joined(None, None, expand), None);
+    // An undefined variable stays as typed.
+    assert_eq!(
+        sysenv::joined(Some("%nosuch%\\x"), None, expand).as_deref(),
+        Some("%nosuch%\\x")
+    );
+}
+
+#[test]
+fn a_plain_variable_takes_the_users_value_over_the_machines() {
+    let e = env(&[("windir", "C:\\Windows")]);
+    let expand = |s: &str| expand_with(s, &e);
+    let both = sysenv::overridden(Some(".COM;.EXE"), Some(".EXE;.PY"), expand);
+    assert_eq!(both.as_deref(), Some(".EXE;.PY"));
+    assert_eq!(
+        sysenv::overridden(Some(".COM;.EXE"), None, expand).as_deref(),
+        Some(".COM;.EXE")
+    );
+    assert_eq!(
+        sysenv::overridden(Some(".COM"), Some("  "), expand).as_deref(),
+        Some(".COM")
+    );
+    assert_eq!(sysenv::overridden(None, None, expand), None);
+}
+
+#[test]
+fn the_registry_path_holds_the_system_folder() {
+    let path = environment_path().expect("the registry has a Path");
+    let system = system_dir().expect("system dir");
+    let has = split_path_var(&path)
+        .iter()
+        .any(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(&system));
+    assert!(has, "{path}");
+    let ext = environment_pathext()
+        .map(|e| split_pathext(&e))
+        .unwrap_or_default();
+    assert!(ext.contains(&".exe".to_owned()), "{ext:?}");
+}
+
+#[test]
 fn the_two_folders() {
     let system = system_dir().expect("system dir");
     assert!(system.to_lowercase().ends_with("\\system32"), "{system}");

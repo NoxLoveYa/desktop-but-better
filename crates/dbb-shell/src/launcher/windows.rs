@@ -1,5 +1,5 @@
-//! The open windows the launcher searches (`docs/launcher-extras.md` Ã‚Â§2.1): the window list built from the window model
-//! and the link of a window to its catalog app (Ã‚Â§2.1.2).
+//! The open windows the launcher searches (`docs/launcher-extras.md` §2.1): the window list built from the window model
+//! and the link of a window to its catalog app (§2.1.2).
 //!
 //! Nothing here runs by itself. The app calls [`Launcher::window_items`] when the panel opens and on the tracker's turns
 //! while it is open (E6), with the model's `switch_list` and the monitors; the list costs one pass over the tracked
@@ -61,7 +61,7 @@ impl WinEnv for SysEnv<'_> {
     }
 }
 
-/// Which catalog app a window belongs to (Ã‚Â§2.1.2), built once per catalog rebuild.
+/// Which catalog app a window belongs to (§2.1.2), built once per catalog rebuild.
 #[derive(Debug, Default)]
 pub(super) struct Links {
     /// The identities an app entry starts as (its apps-folder id as an AUMID, its program file), by identity.
@@ -153,7 +153,7 @@ pub(super) fn build(
 }
 
 impl Launcher {
-    /// The windows for the panel (Ã‚Â§2.1.1): `entries` is the model's `switch_list` (the tracker caught up and the titles
+    /// The windows for the panel (§2.1.1): `entries` is the model's `switch_list` (the tracker caught up and the titles
     /// read first, as for Alt+Tab). Empty while `launcher.windows` is off. Build it when the panel opens and, while it
     /// is open, on a tracker turn; give it to the session only when it differs from the last one.
     pub(crate) fn window_items(

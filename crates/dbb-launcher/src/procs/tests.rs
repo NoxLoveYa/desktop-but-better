@@ -26,7 +26,7 @@ fn item(name: &str, image: &str, memory: Option<u64>) -> ProcItem {
         procs: vec![ProcRef { pid: 1, created: 1 }],
         memory,
         windows: 0,
-        elevated: false,
+        admin: Vec::new(),
     }
 }
 
@@ -87,11 +87,34 @@ fn grouping_without_a_path_uses_the_file_name() {
 }
 
 #[test]
-fn one_elevated_process_makes_the_group_elevated() {
+fn a_group_keeps_which_of_its_processes_are_elevated() {
     let mut a = raw(1, "svc", Some(r"C:\a.exe"), None, 0);
     a.elevated = true;
     let b = raw(2, "svc", Some(r"C:\a.exe"), None, 0);
-    assert!(group(&[b, a])[0].elevated);
+    let mixed = &group(&[b.clone(), a.clone()])[0];
+    let (ref_a, ref_b) = (
+        ProcRef {
+            pid: 1,
+            created: 10,
+        },
+        ProcRef {
+            pid: 2,
+            created: 20,
+        },
+    );
+    assert!(mixed.has_admin() && !mixed.all_admin());
+    assert_eq!(mixed.admin, [ref_a]);
+    assert_eq!(mixed.normal(), [ref_b]);
+    let all = &group(&[a.clone()])[0];
+    assert!(all.has_admin() && all.all_admin() && all.normal().is_empty());
+    let none = &group(&[b])[0];
+    assert!(!none.has_admin() && !none.all_admin());
+    assert_eq!(none.normal(), [ref_b]);
+    // `kill 1` is that process alone: it is elevated, `kill 2` is not.
+    let rows = rank(&group(&[a, raw(2, "svc", Some(r"C:\a.exe"), None, 0)]), "1");
+    assert!(rows[0].all_admin(), "{rows:?}");
+    let rows = rank(&group(&[raw(2, "svc", Some(r"C:\a.exe"), None, 0)]), "2");
+    assert!(!rows[0].has_admin());
 }
 
 #[test]
@@ -124,7 +147,7 @@ fn detail_text() {
         "notepad.exe \u{b7} PID 4312 \u{b7} 24 MB"
     );
     notepad.memory = None;
-    notepad.elevated = true;
+    notepad.admin = notepad.procs.clone();
     assert_eq!(
         detail(&notepad, '.'),
         "notepad.exe \u{b7} PID 4312 \u{b7} Administrator"

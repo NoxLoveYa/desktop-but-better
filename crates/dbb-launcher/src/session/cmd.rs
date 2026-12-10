@@ -8,6 +8,7 @@
 use crate::catalog::{Kind, WinItem};
 use crate::intent::Intent;
 use crate::prefix::Mode;
+use crate::run;
 use crate::view::{Focus, Note, Row, Section};
 use crate::web;
 use crate::windows::{self, Top};
@@ -18,6 +19,16 @@ use super::{Outcome, Session};
 /// The keys of the run completions: `run:h:<n>` a history line, `run:p:<name>` a program name.
 const HISTORY_KEY: &str = "run:h:";
 const PROGRAM_KEY: &str = "run:p:";
+
+/// The line a completion row stands for: a history line as it is, a program name quoted when it has whitespace (it
+/// would run as its first word with the rest as arguments otherwise).
+pub(super) fn completion_line(row: &Row) -> String {
+    if row.key.starts_with(PROGRAM_KEY) {
+        run::quote_program(&row.title)
+    } else {
+        row.title.clone()
+    }
+}
 
 impl Session {
     /// The window of a `win:<hwnd>` row.
@@ -101,7 +112,7 @@ impl Session {
                 _ => return,
             }
         } else {
-            row.title.clone()
+            completion_line(row)
         };
         if !line.is_empty() {
             o.intents.push(Intent::Run { line, admin });
@@ -121,13 +132,17 @@ impl Session {
         }
     }
 
-    /// The second Enter on a program: end it now. The panel stays open so several can be ended.
-    pub(super) fn act_process(&self, row: &Row, o: &mut Outcome) {
-        if let Some(p) = self.proc_item(&row.key).filter(|p| !p.elevated) {
-            o.intents.push(Intent::EndProcesses {
-                procs: p.procs.clone(),
-                force: true,
-            });
+    /// The second Enter on a program: end it now. The panel stays open so several can be ended. Only the processes
+    /// that are not elevated are ended here; a program that also has elevated ones says so (they need the Windows
+    /// prompt of Ctrl+Shift+Enter).
+    pub(super) fn act_process(&mut self, row: &Row, o: &mut Outcome) {
+        let Some(p) = self.proc_item(&row.key).filter(|p| !p.all_admin()) else {
+            return;
+        };
+        let (procs, mixed) = (p.normal(), p.has_admin());
+        o.intents.push(Intent::EndProcesses { procs, force: true });
+        if mixed {
+            self.transient = Some(Note::EndedMixed);
         }
     }
 
@@ -143,23 +158,24 @@ impl Session {
         };
         if let Some(p) = self
             .proc_item(&row.key)
-            .filter(|p| p.windows > 0 && !p.elevated)
+            .filter(|p| p.windows > 0 && !p.all_admin())
         {
             o.intents.push(Intent::EndProcesses {
-                procs: p.procs.clone(),
+                procs: p.normal(),
                 force: false,
             });
         }
     }
 
-    /// Enter or a click on an elevated program: it cannot be asked or ended from here, so it says so and nothing
-    /// else happens. `true` when it did.
+    /// Enter or a click on a program whose processes are all elevated: it cannot be asked or ended from here, so it
+    /// says so and nothing else happens. `true` when it did. (A program with some elevated processes is handled by
+    /// its normal ones; the note comes with the second Enter.)
     pub(super) fn refuse_elevated(&mut self) -> bool {
         let blocked = self
             .target_row()
             .filter(|r| r.kind == Kind::Process)
             .and_then(|r| self.proc_item(&r.key))
-            .is_some_and(|p| p.elevated);
+            .is_some_and(|p| p.all_admin());
         if blocked {
             self.transient = Some(Note::NeedsAdmin);
         }
@@ -175,9 +191,9 @@ impl Session {
         match row.kind {
             Kind::Command if shift => self.act_command(row, true, o),
             Kind::Process if shift => {
-                if let Some(p) = self.proc_item(&row.key).filter(|p| p.elevated) {
+                if let Some(p) = self.proc_item(&row.key).filter(|p| p.has_admin()) {
                     o.intents.push(Intent::EndElevated {
-                        procs: p.procs.clone(),
+                        procs: p.admin.clone(),
                     });
                     o.close = true;
                 }
@@ -194,9 +210,9 @@ impl Session {
             return false;
         };
         let text = if row.key.starts_with(HISTORY_KEY) {
-            row.title.clone()
+            completion_line(row)
         } else if row.key.starts_with(PROGRAM_KEY) {
-            format!("{} ", row.title)
+            format!("{} ", completion_line(row))
         } else {
             return false;
         };

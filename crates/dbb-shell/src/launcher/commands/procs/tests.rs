@@ -101,9 +101,29 @@ fn programs_group_by_image_path_with_their_windows_summed() {
     assert_eq!(items[0].procs.len(), 2);
     assert_eq!(items[0].name, "Notes");
     assert_eq!(items[0].windows, 2);
-    assert!(items[1].elevated);
+    assert!(items[1].all_admin());
     assert_eq!(procs.windows_of(&[r(100), r(101), r(100)]), [1, 2]);
     assert!(procs.windows_of(&[r(200)]).is_empty());
+}
+
+#[test]
+fn a_close_request_names_windows_of_the_listed_process_with_the_same_creation_time_only() {
+    let mut procs = Procs::default();
+    let token = procs.begin();
+    procs.answered(token, vec![info(100, "notes.exe", false)]);
+    procs.set_owners(owners());
+    assert_eq!(procs.windows_of(&[r(100)]), [1, 2]);
+    // The pid's windows belong to the process the user was shown; a reused pid (another creation time) owns none of
+    // them for this request.
+    let reused = ProcRef {
+        pid: 100,
+        created: 999,
+    };
+    assert!(procs.windows_of(&[reused]).is_empty());
+    assert_eq!(procs.windows_of(&[reused, r(100)]), [1, 2]);
+    // A pid the listing does not hold, and no listing at all.
+    assert!(procs.windows_of(&[r(300)]).is_empty());
+    assert!(Procs::default().windows_of(&[r(100)]).is_empty());
 }
 
 #[test]

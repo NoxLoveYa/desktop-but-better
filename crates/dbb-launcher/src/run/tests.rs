@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn a_program_name_with_whitespace_is_quoted_so_split_keeps_it_whole() {
+    assert_eq!(quote_program("notepad"), "notepad");
+    assert_eq!(quote_program("my tool"), "\"my tool\"");
+    assert_eq!(quote_program("a\tb"), "\"a\tb\"");
+    let line = quote_program("my tool");
+    let parts = split(&line, |_| false).expect("a line");
+    assert_eq!((parts.file.as_str(), parts.args.as_str()), ("my tool", ""));
+    assert_eq!(
+        Completion::Program("my tool".to_owned()).tab_text(),
+        "\"my tool\" "
+    );
+}
+
 fn sp(line: &str, existing: &[&str]) -> Option<(String, String)> {
     split(line, |p| existing.contains(&p)).map(|s| (s.file, s.args))
 }

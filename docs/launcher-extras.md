@@ -240,8 +240,9 @@ selection. So "kill it" still offers the game one Down away.
 
 **Keys.** Enter or a click runs the selected row (the Run row runs the typed line, a completion row runs its text).
 Ctrl+Shift+Enter runs it as administrator (SL §8.3's admin key; the Run dialog's too). Tab on a completion row puts its
-text in the field (`>` + text, plus a space after a program name) instead of moving to the next section. Menu on a
-history row: Run · Run as administrator · Remove from history.
+text in the field (`>` + text, plus a space after a program name) instead of moving to the next section. A program name
+that holds whitespace is quoted (`"my tool"`) when Enter, the menu or Tab takes it, so the split below never runs its first
+word with the rest as arguments. Menu on a history row: Run · Run as administrator · Remove from history.
 
 #### 3.2.1 What runs, and how (Win+R's semantics)
 
@@ -250,7 +251,8 @@ The UI thread only hands over the line. On the launch thread (the existing `dbb-
 1. `ExpandEnvironmentStringsW` on the whole line [V] (`%appdata%\x`, `%windir%`).
 2. Split (pure, `run::split(line, exists)`):
    - starts with `"`: the file is up to the closing quote, the rest is the arguments;
-   - else, the whole line names an existing file or folder (`GetFileAttributesW`) → the file is the whole line, no
+   - else, the whole line names an existing file or folder (`GetFileAttributesW`; a relative path is read against the
+     profile folder the line runs in, not dbb-shell's own working directory) → the file is the whole line, no
      arguments (`C:\Program Files\App\app.exe` without quotes);
    - else, a URL or a shell scheme (`scheme:` of two or more letters, digits, `+`, `-`, `.`; a drive letter `C:` is not
      one): the whole line is the file (`https://…`, `shell:startup`, `ms-settings:display`, `mailto:…`);
@@ -266,9 +268,10 @@ Not a shell: there is no `cmd /c`, so built-ins such as `dir` fail exactly as th
 A new function `apps::launch::run_line(file, args, dir, elevated, done)` reuses `shell_execute` with the folder added;
 `done` gets `Result<(), u32>` (the Win32 error), not the text, so the launcher can map it (§3.2.4).
 
-**The environment is dbb-shell's**, fixed when it started: a PATH changed since (a new install) is not seen until dbb
-restarts. The same holds for every launch of the dock and the launcher today [U: explorer refreshes its own environment
-on `WM_SETTINGCHANGE "Environment"`]. Recorded as a risk (§10), not solved here.
+**The environment is dbb-shell's**, fixed when it started: a PATH changed since (a new install) is not seen by a launch
+until dbb restarts. The same holds for every launch of the dock and the launcher today [U: explorer refreshes its own
+environment on `WM_SETTINGCHANGE "Environment"`]. Recorded as a risk (§10), not solved here. Only the **completions**
+(§3.2.3) read the PATH from the registry, so the names follow a change.
 
 #### 3.2.2 History
 
@@ -286,8 +289,9 @@ on `WM_SETTINGCHANGE "Environment"`]. Recorded as a risk (§10), not solved here
 
 | Part | Decision |
 |---|---|
-| Names | File names in each PATH folder whose extension is in `PATHEXT` (dbb-shell's own environment, the one `ShellExecuteExW` will search), shown without the extension; plus the subkey names of `App Paths` under HKLM and HKCU (`chrome`, `excel`…) [V: Application Registration]. Deduplicated case-insensitively, folded once on the worker |
-| When | At the **first `>` of a panel open** (`Intent::Need(Need::RunWords)`), when the list is missing or older than 10 minutes, and after `WM_SETTINGCHANGE` with "Environment" (the cache is dropped). Never on a timer, never while the panel is closed |
+| Names | File names in each PATH folder whose extension is in `PATHEXT`, shown without the extension; plus the subkey names of `App Paths` under HKLM and HKCU (`chrome`, `excel`…) [V: Application Registration]. Deduplicated case-insensitively, folded once on the worker |
+| PATH and PATHEXT | Read **from the registry**, not from dbb-shell's own (stale) environment: `Path` of `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`, then `Path` of `HKCU\Environment`, each `REG_EXPAND_SZ` expanded and joined with `;` machine first, as Windows builds it. `PATHEXT`: the user's value when set, else the machine's. The process's own variables only when the registry gives none |
+| When | At **every entry into `>`** the session emits `Intent::Need(Need::RunWords)`; the shell's cache starts a read only when the list is missing or older than 10 minutes (and none is on its way), and after `WM_SETTINGCHANGE` with "Environment" (the cache is dropped, so the next entry reads the new PATH). Never on a timer, never while the panel is closed |
 | Thread | `dbb-launcher-path`, short-lived, one read at a time. `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)` per folder. Folders skipped: UNC paths, drives where `GetDriveTypeW` is `DRIVE_REMOTE` [V], missing folders, paths over 32,767 characters |
 | Cost | 15 to 40 folders, System32 has about 5,000 entries: 10 to 30 ms warm, up to about 200 ms cold [U, E]; about 1,500 to 3,000 names, 100 to 200 KB with their folded forms [E]. Typing: a prefix scan of ≤ 3,000 names, well under 1 ms [E] |
 | Until it arrives | History completions only; program names join when the list comes (`Nav::rows_changed` keeps the selection) |
@@ -309,7 +313,10 @@ Recommended.
 The reopen follows the power refusal's path (`AppRequest::PowerRefused` → `Reaction::Reopen` in `app/launch.rs`) as a
 new `AppRequest::RunFailed { line, note }`, **only when the user gave no input since the Enter** (`GetLastInputInfo`
 against the Enter's tick, `pending::input_after_click`'s rule); otherwise one `info` line and nothing on screen. The
-note names the file (the user's text, shown to the user); the log line says only `run failed: error N`.
+note names the file (the user's text, shown to the user); the log line says only `run failed: error N`. A failure that
+arrives while the panel that ran the line is **still closing** (its 90 ms close motion; opening then would do nothing) is
+kept, and the reopen happens when that panel's `Closed` runs. The reopened panel's `>line` asks for the program names
+like any entry into `>`.
 
 ### 3.3 Kill (`kill `)
 
@@ -336,11 +343,14 @@ listing". No refresh on a timer.
 
   `System`, `Idle`, `Registry`, `Memory Compression`, `Secure System`, `smss.exe`, `csrss.exe`, `wininit.exe`,
   `winlogon.exe`, `services.exe`, `lsass.exe`, `LsaIso.exe`, `svchost.exe`, `fontdrvhost.exe`, `dwm.exe`, `LogonUI.exe`,
-  `userinit.exe`, `sihost.exe`, `ctfmon.exe`, `conhost.exe`, `ApplicationFrameHost.exe`, **`explorer.exe`**, `dbb.exe`,
+  `userinit.exe`, `sihost.exe`, `ctfmon.exe`, `conhost.exe`, `ApplicationFrameHost.exe`, `TextInputHost.exe`,
+  `ShellExperienceHost.exe`, `StartMenuExperienceHost.exe`, `SearchHost.exe`, **`explorer.exe`**, `dbb.exe`,
   `dbb-shell.exe`, `dbb-admin-helper.exe`, `dbb-settings.exe`.
 
   Why each kind: the session's critical system processes (ending them logs off or stops the machine); `dwm`, `sihost`,
-  `ctfmon`, `fontdrvhost` break the desktop, the shell or typing; `conhost` and `ApplicationFrameHost` host other apps'
+  `ctfmon`, `fontdrvhost` break the desktop, the shell or typing; `TextInputHost` (touch keyboard, emoji panel, IME
+  candidates), `ShellExperienceHost`, `StartMenuExperienceHost` and `SearchHost` are shell surfaces whose end breaks
+  typing or the shell; `conhost` and `ApplicationFrameHost` host other apps'
   windows (ending them closes every console or every UWP window); **`explorer.exe` by `AGENTS.md`** (never killed
   without the owner's OK for that run; the launcher must not offer it); dbb's own four programs (the guard restores the
   taskbar; ending the shell from its own panel makes no sense). A program of the user named like one of these is hidden
@@ -376,7 +386,13 @@ The panel stays open after a kill so several can be ended; Esc closes it.
 windows [V: Windows Integrity Mechanism Design]. The row shows "Administrator", never arms; Enter shows the note
 "Needs administrator: Ctrl+Shift+Enter ends it after a Windows prompt." **Ctrl+Shift+Enter** runs
 `<System32>\taskkill.exe /F /PID a [/PID b …]` with the `runas` verb, hidden (`SW_HIDE`), through the existing elevated
-launch (`apps::launch`, with `nShow` added). The UAC prompt is the confirmation. The path comes from
+launch (`apps::launch`, with `nShow` added). The UAC prompt is the confirmation.
+**A program with both normal and elevated processes** (Chrome's helpers under a normal and an elevated start) is ended
+for its normal processes by Enter and the menu (the same two steps; the tracked windows asked to close are the normal
+processes' only), and the second Enter shows the note "Ended the normal processes. The administrator ones:
+Ctrl+Shift+Enter, after a Windows prompt." Ctrl+Shift+Enter and the menu item "End the administrator processes" send
+only its elevated processes to `taskkill`. Only a row of which **every** process is elevated shows "Needs administrator"
+and never arms. The path comes from
 `GetSystemDirectoryW`, never from the environment. Risk: between the listing and the prompt's approval the pid could be
 reused [U: rare in seconds]; `taskkill` cannot check the creation time. Recorded in §10.
 
@@ -717,7 +733,8 @@ Acceptance [P], one test each:
   elevated window → Ctrl+W gives the note and no intent.
 - `set_windows` while open keeps the selection on its row (`rows_changed`); a vanished selected window moves it.
 - run: `>notepad` Enter → `Run{admin:false}` + close; Ctrl+Shift+Enter → `Run{admin:true}`; `>` alone selects nothing
-  and Enter emits nothing; Tab on a completion fills the field; `Need(RunWords)` emitted once per entry into run mode.
+  and Enter emits nothing; Tab on a completion fills the field; `Need(RunWords)` emitted once per entry into run mode,
+  also when the session holds names (the shell's cache decides about the age).
 - kill: first Enter on a row with windows → `EndProcesses{force:false}` + armed; Enter before the confirm delay → nothing;
   after → `EndProcesses{force:true}`; repeated Enter → nothing; no-window row arms without an intent; elevated row:
   Enter → note only, Ctrl+Shift+Enter → `EndElevated`; the armed row vanishing after `set_procs` → next Enter ignored;

@@ -35,6 +35,10 @@ pub(in crate::launcher::panel) fn note_text(note: &Note, selected: Option<Kind>)
             "Needs administrator: Ctrl+Shift+Enter ends it after a Windows prompt.".to_owned()
         }
         Note::NeedsAdmin => "Needs administrator".to_owned(),
+        Note::EndedMixed => {
+            "Ended the normal processes. The administrator ones: Ctrl+Shift+Enter, after a Windows prompt."
+                .to_owned()
+        }
         Note::PressEnterToRun => "Press Enter to run it".to_owned(),
         Note::RunFailed(text) | Note::EndFailed(text) => text.clone(),
     }

@@ -92,6 +92,8 @@ pub enum Note {
     Calc,
     ReadingProcesses,
     NeedsAdmin,
+    /// A program with elevated and normal processes: the normal ones were ended, the elevated ones need the prompt.
+    EndedMixed,
     PressEnterToRun,
     RunFailed(String),
     EndFailed(String),

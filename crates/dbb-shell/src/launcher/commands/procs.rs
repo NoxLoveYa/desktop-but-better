@@ -1,4 +1,4 @@
-//! The kill mode's data (`docs/launcher-extras.md` Ãƒâ€šÃ‚Â§3.3): the process listing the worker read, the tracked windows each
+//! The kill mode's data (`docs/launcher-extras.md` §3.3): the process listing the worker read, the tracked windows each
 //! process owns (name and count, from the window model), and the join of both into the programs the rows show.
 
 use std::collections::HashMap;
@@ -61,7 +61,7 @@ fn stem(image: &str) -> &str {
     }
 }
 
-/// The processes with the name and the window count the model gives them (Ãƒâ€šÃ‚Â§3.3.1): the app's display name when the
+/// The processes with the name and the window count the model gives them (§3.3.1): the app's display name when the
 /// process has a tracked window, else the file's description, else the file name without `.exe`.
 pub(in crate::launcher) fn join(infos: &[ProcInfo], owners: &Owners) -> Vec<RawProc> {
     infos
@@ -103,7 +103,7 @@ impl Failure {
         }
     }
 
-    /// The note's text (Ãƒâ€šÃ‚Â§8).
+    /// The note's text (§8).
     pub(crate) fn text(&self) -> String {
         match self {
             Failure::Read => "Could not read the running programs.".to_owned(),
@@ -170,10 +170,18 @@ impl Procs {
         Some(group(&join(list, &self.owners)))
     }
 
-    /// The tracked windows of the processes `refs`, each once: what a first Enter asks to close (Ãƒâ€šÃ‚Â§3.3.3).
+    /// The tracked windows of the processes `refs`, each once: what a first Enter asks to close (§3.3.3). Only a process
+    /// of the newest listing with the same pid **and creation time** counts: a reused pid owns windows the user was
+    /// never shown.
     pub(in crate::launcher) fn windows_of(&self, refs: &[ProcRef]) -> Vec<i64> {
+        let Some(list) = self.list.as_deref() else {
+            return Vec::new();
+        };
         let mut out: Vec<i64> = Vec::new();
-        for r in refs {
+        for r in refs.iter().filter(|r| {
+            list.iter()
+                .any(|p| p.pid == r.pid && p.created == r.created)
+        }) {
             for h in self.owners.windows_of(r.pid) {
                 if !out.contains(h) {
                     out.push(*h);

@@ -7,6 +7,7 @@ use crate::prefix::Mode;
 use crate::view::{MenuItem, Row};
 use crate::web;
 
+use super::cmd::completion_line;
 use super::menu::item;
 use super::modes::RUN_KEY;
 use super::Session;
@@ -56,7 +57,7 @@ impl Session {
                 _ => return Vec::new(),
             }
         } else {
-            row.title.clone()
+            completion_line(row)
         };
         let run = |admin| Intent::Run {
             line: line.clone(),
@@ -74,26 +75,31 @@ impl Session {
     }
 
     /// End (asks the windows to close), End now (one pick forces: the menu is the confirmation), Open file location.
-    /// An elevated program has only the Windows prompt.
+    /// Only the processes that are not elevated are ended by the first two; the elevated ones have the Windows prompt.
     fn process_items(&self, row: &Row) -> Vec<MenuItem> {
         let Some(p) = self.proc_item(&row.key) else {
             return Vec::new();
         };
         let end = |force| Intent::EndProcesses {
-            procs: p.procs.clone(),
+            procs: p.normal(),
             force,
         };
-        let mut items = if p.elevated {
+        let mut items = Vec::new();
+        if !p.all_admin() {
+            items.push(item("End", end(false), true));
+            items.push(item("End now", end(true), true));
+        }
+        if p.has_admin() {
             let intent = Intent::EndElevated {
-                procs: p.procs.clone(),
+                procs: p.admin.clone(),
             };
-            vec![item("End (asks for administrator)", intent, true)]
-        } else {
-            vec![
-                item("End", end(false), true),
-                item("End now", end(true), true),
-            ]
-        };
+            let label = if p.all_admin() {
+                "End (asks for administrator)"
+            } else {
+                "End the administrator processes (asks for administrator)"
+            };
+            items.push(item(label, intent, true));
+        }
         let locate = Intent::Locate {
             path: p.path.clone().unwrap_or_default(),
         };
