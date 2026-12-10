@@ -28,7 +28,11 @@ impl Display {
             },
             // Nobody will release the button: the press and the slider drag end here.
             Event::CaptureLost => {
-                changed |= self.pressed.take().is_some() | self.dragging.take().is_some();
+                changed |= self.pressed.take().is_some();
+                match self.end_drag() {
+                    Ok(moved) => changed |= moved,
+                    Err(reply) => return reply,
+                }
             }
             Event::Key(vk) => match self.key(vk) {
                 Ok(moved) => changed |= moved,
@@ -76,8 +80,8 @@ impl Display {
     /// `Err(reply)` when the click closes the popover.
     fn mouse_up(&mut self, x: i32, y: i32, primary: bool) -> Result<bool, Reply> {
         let mut changed = false;
-        if primary && self.dragging.take().is_some() {
-            changed = true;
+        if primary {
+            changed = self.end_drag()?;
         }
         let Some(pressed) = self.pressed.take() else {
             return Ok(changed);
@@ -95,6 +99,22 @@ impl Display {
             }
         }
         Ok(changed)
+    }
+
+    /// Ends the slider drag, if there is one, and reads the news that came while it lasted (`external_changed` skips it).
+    /// `Ok(true)` when something must be drawn again; `Err(reply)` when the popover closes.
+    fn end_drag(&mut self) -> Result<bool, Reply> {
+        if self.dragging.take().is_none() {
+            return Ok(false);
+        }
+        if !self.reload_skipped {
+            return Ok(true);
+        }
+        let reply = self.refresh();
+        if reply.close {
+            return Err(reply);
+        }
+        Ok(true)
     }
 
     /// Sets slider `i` to the pointer's place at screen x `x`.
