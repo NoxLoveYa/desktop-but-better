@@ -284,23 +284,25 @@ fn arm_relayout(hwnd: HWND, ms: u32) {
     unsafe { SetTimer(Some(hwnd), TIMER_RELAYOUT, ms, None) };
 }
 
-/// `WM_SETTINGCHANGE` with `lParam` = "intl": the user changed a regional setting (date and time formats).
-fn is_intl_change(lp: LPARAM) -> bool {
+/// `WM_SETTINGCHANGE` with `lParam` = `name`: "intl" is a regional setting the user changed (date and time formats),
+/// "Environment" is a change of the user's or the system's environment variables (PATH among them).
+fn setting_is(lp: LPARAM, name: &str) -> bool {
     let p = lp.0 as *const u16;
     if p.is_null() {
         return false;
     }
-    let mut units: Vec<u16> = Vec::with_capacity(5);
-    for i in 0..5 {
+    let want: Vec<u16> = name.encode_utf16().collect();
+    let mut units: Vec<u16> = Vec::with_capacity(want.len() + 1);
+    for i in 0..=want.len() {
         // SAFETY: for `WM_SETTINGCHANGE` a non-null `lParam` is a NUL-terminated string; reading stops at the NUL, so a
-        // shorter string is never read past its end.
+        // shorter string is never read past its end, and a longer one is read only one unit past `name`.
         let c = unsafe { p.add(i).read() };
         if c == 0 {
             break;
         }
         units.push(c);
     }
-    units == "intl".encode_utf16().collect::<Vec<u16>>()
+    units == want
 }
 
 /// The clock needs its text and timer made again (posted: the sender may be explorer in the middle of our call).

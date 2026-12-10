@@ -144,6 +144,8 @@ pub(crate) struct Launcher {
     catalog: Arc<Catalog>,
     /// Which catalog app a window belongs to (§2.1.2), rebuilt with the catalog.
     links: windows::Links,
+    /// The windows and programs the app took from the window model for the open panel.
+    fed: windows::Fed,
     /// The commands' state: run words, the kill mode's listing and windows.
     cmd: commands::State,
     index: Option<Box<dyn FileIndex>>,
@@ -200,6 +202,7 @@ impl Launcher {
             words_epoch: 0,
             catalog: Arc::default(),
             links: windows::Links::default(),
+            fed: windows::Fed::default(),
             cmd: commands::State::default(),
             index: None,
             files: None,
@@ -399,6 +402,7 @@ impl Launcher {
         }
         self.files = None;
         self.cmd.procs.clear();
+        self.fed = windows::Fed::default();
         self.history.close(now);
         if let Some((power, action)) = self.power.closed() {
             act::run_power(&*self.runner, &self.mail, power, action);
@@ -409,6 +413,11 @@ impl Launcher {
     /// arrives later through [`Launcher::take_requests`]). Call [`Launcher::deadline`] again afterwards.
     pub(crate) fn execute(&mut self, intent: Intent) -> Option<AppRequest> {
         if let Intent::Need(need) = intent {
+            if need == Need::Processes {
+                // The session entered the kill mode and dropped its list: the old listing goes too.
+                self.cmd.procs.forget_list();
+                self.fed.procs = None;
+            }
             self.need(need);
             return None;
         }

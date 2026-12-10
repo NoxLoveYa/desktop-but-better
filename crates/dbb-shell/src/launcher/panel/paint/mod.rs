@@ -15,6 +15,7 @@ mod footer;
 mod grid;
 mod list;
 mod metrics;
+mod note;
 mod surface;
 
 use std::collections::{HashMap, HashSet};
@@ -66,6 +67,7 @@ pub(super) const T_PLACEHOLDER: usize = 1;
 pub(super) const T_NAME: usize = 2;
 pub(super) const T_INITIALS: usize = 3;
 pub(super) const T_HINT: usize = 4;
+pub(super) const T_NOTE: usize = 5;
 pub(super) const T_HEADER: usize = 8;
 pub(super) const T_ROW: usize = 16;
 /// Texts of one row: title, second text, kind label, the Enter hint.
@@ -229,12 +231,14 @@ impl Painter {
         self.field(s, cx);
         let (rows, headers, tiles, menu) = if let Some(menu) = &cx.view.menu {
             self.clear_text(s, T_HINT);
+            self.clear_text(s, T_NOTE);
             (0, 0, 0, self.menu(s, menu, cx))
         } else {
             let headers = self.headers(s, cx);
             let rows = self.rows(s, icons, cx);
             let tiles = self.grid(s, icons, cx);
             self.hint(s, cx);
+            self.note(s, cx);
             (rows, headers, tiles, 0)
         };
         let now = Painted {

@@ -56,6 +56,11 @@ pub(super) struct Calls {
     pub double_click: usize,
     pub paste: usize,
     pub allowed: usize,
+    /// The key being handled is a replayed one.
+    pub replayed: bool,
+    /// The windows the panel brought to the front, in order; and whether the ladder worked.
+    pub switched: Vec<i64>,
+    pub switch_failed: bool,
     pub ctrl: bool,
     pub shift: bool,
     /// A button is down over one of our windows.
@@ -89,6 +94,13 @@ pub(super) fn ports(clock: &Rc<Cell<u64>>, blink: Option<u32>) -> Ports {
         panel_open: |open| calls(|c| c.panel_open.push(open)),
         flush_typeahead: |seq, to_panel| calls(|c| c.flush.push((seq, to_panel))),
         allow_foreground: || calls(|c| c.allowed += 1),
+        replayed: || calls(|c| c.replayed),
+        switch_to: |hwnd| {
+            calls(|c| {
+                c.switched.push(hwnd);
+                !c.switch_failed
+            })
+        },
         decompose: |c| c.to_string(),
         // Ten pixels a character.
         text_width: |s, _| s.chars().count() as i32 * 10,
@@ -191,6 +203,9 @@ pub(super) fn data(pins: Vec<Tile>, facts: Facts) -> Data {
         files: None,
         facts,
         user: "Ada Lovelace".to_owned(),
+        windows: Vec::new(),
+        procs: None,
+        run_words: None,
     }
 }
 

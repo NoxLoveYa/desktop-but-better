@@ -312,3 +312,104 @@ fn a_first_enter_closes_the_windows_of_the_program_and_reads_the_listing_again()
         "a program that closed is gone from the next listing"
     );
 }
+
+fn notes_entry() -> crate::apps::SwitchEntry {
+    use crate::apps::{AppId, SwitchEntry};
+    SwitchEntry {
+        hwnd: 9,
+        app: AppId::from_path(r"C:\apps\notes.exe").unwrap(),
+        title: "todo".into(),
+        monitor: String::new(),
+        minimized: false,
+    }
+}
+
+#[test]
+fn a_feed_builds_the_window_list_and_names_the_programs_of_the_listing() {
+    use crate::launcher::testutil::FakeWinEnv;
+    let mut h = running();
+    let mut env = FakeWinEnv::default();
+    env.pids.insert(9, vec![100]);
+    h.launcher.feed(&[notes_entry()], &[], &mut env);
+    assert_eq!(h.launcher.fed.windows.len(), 1);
+    assert!(h.launcher.fed.procs.is_none(), "no listing yet");
+    need(&mut h, Need::Processes);
+    h.launcher.mail.push(Msg::Procs {
+        token: 1,
+        answer: Ok(vec![info(100, "notes.exe", false)]),
+    });
+    assert!(h.launcher.on_data());
+    h.launcher.feed(&[notes_entry()], &[], &mut env);
+    let programs = h.launcher.fed.procs.clone().expect("the programs");
+    assert_eq!(programs.len(), 1);
+    assert_eq!(
+        programs[0].windows, 1,
+        "the model's window counts for its process"
+    );
+    h.launcher.panel_closed();
+    assert!(h.launcher.fed.windows.is_empty() && h.launcher.fed.procs.is_none());
+}
+
+#[test]
+fn a_feed_with_the_windows_off_lists_none() {
+    use crate::launcher::testutil::FakeWinEnv;
+    let mut s = enabled();
+    s.launcher.windows = false;
+    let mut h = Harness::new(&s);
+    let mut env = FakeWinEnv::default();
+    h.launcher.feed(&[notes_entry()], &[], &mut env);
+    assert!(h.launcher.fed.windows.is_empty());
+}
+
+#[test]
+fn the_feed_is_wanted_while_windows_or_commands_are_on() {
+    let mut s = enabled();
+    assert!(Harness::new(&s).launcher.feeds());
+    s.launcher.windows = false;
+    assert!(
+        Harness::new(&s).launcher.feeds(),
+        "the commands need the programs"
+    );
+    s.launcher.commands = false;
+    assert!(!Harness::new(&s).launcher.feeds());
+    s.launcher.windows = true;
+    assert!(Harness::new(&s).launcher.feeds());
+    s.launcher.enabled = false;
+    assert!(!Harness::new(&s).launcher.feeds());
+}
+
+#[test]
+fn entering_the_kill_mode_again_drops_the_listing_the_session_dropped() {
+    let mut h = running();
+    need(&mut h, Need::Processes);
+    h.launcher.mail.push(Msg::Procs {
+        token: 1,
+        answer: Ok(vec![info(100, "old.exe", false)]),
+    });
+    assert!(h.launcher.on_data());
+    assert!(h.launcher.procs(Owners::default()).is_some());
+    need(&mut h, Need::Processes);
+    assert!(
+        h.launcher.procs(Owners::default()).is_none(),
+        "no stale row can be ended while the new listing is on its way"
+    );
+    assert!(h.launcher.fed.procs.is_none());
+}
+
+#[test]
+fn a_failed_run_is_held_for_the_next_open_and_shown_once() {
+    let mut h = running();
+    assert!(h.launcher.take_run_failure().is_none());
+    h.launcher.hold_run_failure(
+        "nosuchthing".into(),
+        "Windows cannot find 'nosuchthing'.".into(),
+    );
+    assert_eq!(
+        h.launcher.take_run_failure(),
+        Some((
+            "nosuchthing".to_owned(),
+            "Windows cannot find 'nosuchthing'.".to_owned()
+        ))
+    );
+    assert!(h.launcher.take_run_failure().is_none());
+}

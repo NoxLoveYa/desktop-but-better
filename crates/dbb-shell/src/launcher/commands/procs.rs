@@ -29,7 +29,6 @@ pub(crate) struct Owners {
 
 impl Owners {
     /// The owners of the model's windows (`switch_list`), reading names and processes through `env`.
-    #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md Ã‚Â§9)
     pub(crate) fn collect(entries: &[SwitchEntry], env: &mut dyn WinEnv) -> Self {
         let mut by_pid: HashMap<u32, Owned> = HashMap::new();
         for e in entries {
@@ -97,7 +96,6 @@ pub(crate) enum Failure {
 
 impl Failure {
     /// The row key for `Session::end_failed`: the program's; empty for the whole list (no row has it).
-    #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md Â§9)
     pub(crate) fn key(&self) -> &str {
         match self {
             Failure::Read => "",
@@ -106,7 +104,6 @@ impl Failure {
     }
 
     /// The note's text (Ãƒâ€šÃ‚Â§8).
-    #[allow(dead_code)] // first caller: E6 (the panel's sync, launcher-extras.md §9)
     pub(crate) fn text(&self) -> String {
         match self {
             Failure::Read => "Could not read the running programs.".to_owned(),
@@ -153,6 +150,18 @@ impl Procs {
 
     pub(in crate::launcher) fn set_owners(&mut self, owners: Owners) {
         self.owners = owners;
+    }
+
+    /// The session entered the kill mode and dropped its list: the listing goes too, so the rows that come are the
+    /// answer of the read about to start (it makes every older answer stale itself).
+    pub(in crate::launcher) fn forget_list(&mut self) {
+        self.list = None;
+        self.owners = Owners::default();
+    }
+
+    /// A listing is held (the owners are needed to name its programs).
+    pub(in crate::launcher) fn listed(&self) -> bool {
+        self.list.is_some()
     }
 
     /// The programs of the newest listing; `None` before one came.

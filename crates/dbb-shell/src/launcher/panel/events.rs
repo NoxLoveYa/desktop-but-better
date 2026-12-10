@@ -7,11 +7,12 @@ use dbb_launcher::session::Outcome;
 use dbb_launcher::view::Focus;
 
 use super::content::{Panel, Press};
-use super::link::{self, Data};
+use super::link::{self, same_arc, Data};
 use super::outcome::merge;
 use crate::popup::{Event, Reply, TimerRequest};
 
 const VK_ESCAPE: u32 = 0x1B;
+const VK_RETURN: u32 = 0x0D;
 const VK_V: u32 = 0x56;
 /// Wheel units per notch (`WHEEL_DELTA`).
 const WHEEL_NOTCH: i32 = 120;
@@ -87,7 +88,12 @@ impl Panel {
         }
         // Only a call that takes the clock moves `last_clock`: `settle` restarts the session's timer from it.
         self.last_clock = now;
-        let o = self.session.key(vk, ctrl, shift, repeat, now);
+        // An Enter the type-ahead replayed must not run, end or open anything on a command row (§3.7 rule 4).
+        let o = if vk == VK_RETURN && !repeat && (self.ports.replayed)() {
+            self.session.replayed_enter(ctrl, shift, now)
+        } else {
+            self.session.key(vk, ctrl, shift, repeat, now)
+        };
         self.settle(o)
     }
 
@@ -294,6 +300,9 @@ impl Panel {
         if let Some(data) = link::take_data() {
             o = merge(o, self.apply_data(data));
         }
+        for (key, text) in link::take_failures() {
+            o = merge(o, self.session.end_failed(&key, text));
+        }
         let mut reply = self.settle(o);
         if let Some(moved) = followed {
             reply.redraw |= moved.redraw;
@@ -329,9 +338,34 @@ impl Panel {
         if old.facts != data.facts {
             o = merge(o, self.session.set_facts(data.facts));
         }
+        merge(o, self.apply_command_data(&old, &data))
+    }
+
+    /// The windows, the programs of the kill mode and the run words that differ from what the session has.
+    fn apply_command_data(&mut self, old: &Data, data: &Data) -> Outcome {
+        let mut o = Outcome::default();
+        if old.windows != data.windows {
+            o = merge(o, self.session.set_windows(data.windows.clone()));
+        }
+        if let Some(procs) = data
+            .procs
+            .as_ref()
+            .filter(|p| old.procs.as_ref() != Some(p))
+        {
+            o = merge(o, self.session.set_procs(procs.clone()));
+        }
+        if let Some(words) = data
+            .run_words
+            .as_ref()
+            .filter(|_| !same_arc(&old.run_words, &data.run_words))
+        {
+            o = merge(o, self.session.set_run_words(Arc::clone(words)));
+        }
         o
     }
 }
 
+#[cfg(test)]
+mod commands_tests;
 #[cfg(test)]
 mod tests;
