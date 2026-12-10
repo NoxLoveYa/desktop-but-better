@@ -10,6 +10,7 @@
 pub(crate) mod actions;
 mod geometry;
 mod machine;
+mod press;
 mod window;
 
 use dbb_config::{CornerAction, HotCorners};
@@ -18,6 +19,7 @@ use windows::Win32::Foundation::POINT;
 pub use geometry::Corner;
 use geometry::Want;
 use machine::{Facts, Kind, Posted, Step, Visit};
+pub(crate) use press::hand_over;
 use window::CornerWindow;
 
 use crate::bar::Rect;
@@ -90,19 +92,12 @@ impl Slot {
 
 /// The corner windows of the shell.
 #[derive(Default)]
-#[allow(dead_code)] // first caller: X9
 pub struct Corners {
     screens: Vec<Screen>,
     slots: Vec<Slot>,
 }
 
-#[allow(dead_code)] // first caller: X9
 impl Corners {
-    /// No window at all: every corner is `none`, or nothing was applied yet.
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-
     /// Brings the windows to `cfg` on `screens`: makes the ones that are new, destroys the ones whose corner went `none`
     /// or stopped being a true corner, keeps the others (their action and delay follow), and shows or hides each by its
     /// monitor's fullscreen state. Call it on a settings change and a monitor change.

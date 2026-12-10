@@ -54,6 +54,10 @@ pub struct Hooks {
     /// `launcher.*` (and `dock.pinned`, which the launcher's pins copy while `launcher.pinned` is absent): the launcher's
     /// workers, history and pins follow, and the Win key machine and the Start click are switched.
     pub launcher: bool,
+    /// `dock.jump_lists` and `dock.jump_list_items`: the icon menu's jump list worker takes them (`dock::menus`).
+    pub jump_options: bool,
+    /// `hot_corners.*`: the corner windows are made, moved or destroyed (`corners::Corners::apply`).
+    pub hot_corners: bool,
 }
 
 /// The [`Hooks`] for `keys` (dotted keys of `dbb_config::changed_keys`).
@@ -69,6 +73,10 @@ pub fn hooks(keys: &[String]) -> Hooks {
         launcher: keys
             .iter()
             .any(|k| k.starts_with("launcher.") || k == "dock.pinned"),
+        jump_options: keys
+            .iter()
+            .any(|k| k == "dock.jump_lists" || k == "dock.jump_list_items"),
+        hot_corners: keys.iter().any(|k| k.starts_with("hot_corners.")),
     }
 }
 
@@ -85,6 +93,8 @@ pub fn plan(keys: &[String]) -> Apply {
             // The dock's content (W7a): items, hover effect, labels. The dock rebuilds in the layout pass.
             "dock.pinned" | "dock.hover_effect" | "dock.magnification" | "dock.label"
             | "dock.show_running" | "dock.start_button" => a.layout = true,
+            // The trailing group (docs/dock-extras.md 2.1): the stacks, the Recycle Bin and how many items a stack shows.
+            "dock.stacks" | "dock.recycle_bin" | "dock.stack_items" => a.layout = true,
             // The label's look: its size and gap change the room above the icons, so the dock lays out again.
             "dock.label_weight"
             | "dock.label_px"

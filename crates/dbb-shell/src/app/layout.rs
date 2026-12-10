@@ -389,6 +389,8 @@ impl App {
         }
         self.sync_guard();
         self.apply_z_order();
+        // The corner pixel wins over the bars and the dock's trigger: the corner windows go on top of them.
+        self.corners.raise_all();
         // A bar may show only now: after the hung retry, `TaskbarCreated`, a monitor change, or at the end of the first
         // layout (`on_boot`). Nothing happens when the guard was told already.
         self.report_ready();

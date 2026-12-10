@@ -69,7 +69,7 @@ impl Drop for Pidl {
 }
 
 /// The shell data object of files of one folder: the parent folder's ID list plus the children's.
-pub(super) fn data_object_for(paths: &[PathBuf]) -> Result<IDataObject, String> {
+pub(crate) fn data_object_for(paths: &[PathBuf]) -> Result<IDataObject, String> {
     common_parent(paths)?;
     let items = paths
         .iter()

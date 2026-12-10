@@ -58,7 +58,6 @@ impl DockUi {
 
     /// The app called `OleInitialize` (`on`: it worked): the docks register their drop targets from their next layout.
     /// Without OLE there is no drop target and no drag out; everything else works.
-    #[allow(dead_code)] // first caller: X9
     pub fn set_ole(&mut self, on: bool) {
         self.shared.extras.drop_enabled = on;
     }
@@ -67,7 +66,6 @@ impl DockUi {
 
     /// `WM_APP_DROP`: what the drop targets reported since the last turn. A drag over a dock's window or trigger brings an
     /// auto-hiding dock up and lets it go when the drag leaves; files dropped on the bin go to the Recycle Bin.
-    #[allow(dead_code)] // first caller: X9
     pub fn on_drop(&mut self, bars: &mut [BarWindow]) {
         for tagged in drop::take() {
             match tagged.event {
@@ -92,7 +90,6 @@ impl DockUi {
     // --- the Recycle Bin -----------------------------------------------------------------------------------------
 
     /// `WM_APP_BIN_NOTIFY`: the shell says something changed in the bin (`wparam`, `lparam` as posted).
-    #[allow(dead_code)] // first caller: X9
     pub fn on_bin_notify(&mut self, wparam: usize, lparam: isize) {
         if let Some(bin) = &mut self.shared.extras.bin {
             bin.on_notify(wparam, lparam);
@@ -100,7 +97,6 @@ impl DockUi {
     }
 
     /// `TIMER_BIN_SETTLE`: quiet after the last notification: one query.
-    #[allow(dead_code)] // first caller: X9
     pub fn on_bin_timer(&mut self) {
         if let Some(bin) = &mut self.shared.extras.bin {
             bin.on_timer();
@@ -108,7 +104,6 @@ impl DockUi {
     }
 
     /// `WM_APP_BIN`: the worker has a new state. The bin's icon is drawn again when it turned full or empty.
-    #[allow(dead_code)] // first caller: X9
     pub fn on_bin(&mut self, bars: &mut [BarWindow]) {
         let Some(update) = self
             .shared
@@ -126,7 +121,6 @@ impl DockUi {
     }
 
     /// The session was unlocked (`WM_WTSSESSION_CHANGE`): an extra trigger for the bin's state.
-    #[allow(dead_code)] // first caller: X9
     pub fn on_unlock(&mut self) {
         if let Some(bin) = &mut self.shared.extras.bin {
             bin.ask();
@@ -135,7 +129,6 @@ impl DockUi {
 
     /// Moves `paths` to the Recycle Bin (a drop on the bin, a stack's "Move to Recycle Bin" or Delete): Windows' own
     /// dialogs. Nothing happens when `dock.recycle_bin` is off.
-    #[allow(dead_code)] // first caller: X9
     pub fn bin_recycle(&mut self, paths: Vec<PathBuf>) {
         if let Some(bin) = &self.shared.extras.bin {
             bin.recycle(paths);
@@ -143,7 +136,6 @@ impl DockUi {
     }
 
     /// "Empty Recycle Bin" of the bin's menu: Windows' own confirmation, progress and sound.
-    #[allow(dead_code)] // first caller: X9
     pub fn bin_empty(&mut self) {
         if let Some(bin) = &self.shared.extras.bin {
             bin.empty();
@@ -156,7 +148,6 @@ impl DockUi {
     /// to the popover. `Some(anchor)`: the app opens the popover above `anchor` (`popover::submit` of
     /// `Request::Stack { anchor }`; the snapshot it opens with is kept by `popover::stack::submit`) and then calls
     /// [`DockUi::stack_opened`].
-    #[allow(dead_code)] // first caller: X9
     pub fn on_stack(&mut self, bars: &mut [BarWindow]) -> Option<popup::Anchor> {
         self.shared.extras.stacks.on_answers();
         // Thumbnails of the popover's own cache arrive on this message too.
@@ -169,7 +160,6 @@ impl DockUi {
 
     /// The app has just tried to open a stack's popover (the anchor [`DockUi::on_stack`] gave): a popover that is not there
     /// never came, and the dock is let go.
-    #[allow(dead_code)] // first caller: X9
     pub fn stack_opened(&mut self, bars: &mut [BarWindow]) {
         self.stack_seen(bars, true);
     }
@@ -187,7 +177,6 @@ impl DockUi {
     /// The change notification of the open stack's folder, for the app's wait set; `None` while no popover is open. The
     /// handle changes with each open: ask again after every call of [`DockUi::on_stack`], [`DockUi::stack_opened`] and the
     /// popup's close.
-    #[allow(dead_code)] // first caller: X9
     pub fn stack_wait_handle(&self) -> Option<HANDLE> {
         self.shared
             .extras
@@ -197,13 +186,11 @@ impl DockUi {
     }
 
     /// The wait set signalled the stack's folder: re-armed, and one new listing after `TIMER_STACK_SETTLE`.
-    #[allow(dead_code)] // first caller: X9
     pub fn on_stack_change(&mut self) {
         self.shared.extras.stacks.on_change();
     }
 
     /// `TIMER_STACK_SETTLE`: 200 ms of quiet after the last change: one new listing.
-    #[allow(dead_code)] // first caller: X9
     pub fn on_stack_timer(&mut self) {
         self.shared.extras.stacks.on_timer();
     }

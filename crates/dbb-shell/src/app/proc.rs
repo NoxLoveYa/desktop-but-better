@@ -9,6 +9,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::appbar::{self, ABN_FULLSCREENAPP, ABN_POSCHANGED};
 use crate::dock::wm as dock_wm;
+use crate::msgs::dock_extras::{
+    TIMER_BIN_SETTLE, TIMER_JUMP_BUDGET, TIMER_STACK_SETTLE, WM_APP_BIN, WM_APP_BIN_NOTIFY,
+    WM_APP_CORNER, WM_APP_DRAG_OUT, WM_APP_DROP, WM_APP_JUMP, WM_APP_STACK,
+};
 use crate::msgs::{self, *};
 use crate::reentry::Tag;
 use crate::refraction_triggers;
@@ -16,9 +20,9 @@ use crate::top_bar;
 
 use super::launch::LAUNCHER_ENV_CHANGED;
 use super::{
-    arm_relayout, post_clock, post_wallpaper_changed, setting_is, wake_app, with_app, Quit,
-    END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST, SPI_SETSTICKYKEYS,
-    SPI_SETWORKAREA, TASKBAR_CREATED,
+    arm_relayout, extras, post_clock, post_wallpaper_changed, setting_is, switch, wake_app,
+    with_app, Quit, END_SESSION_WAIT_MS, REGISTERED, SPI_SETDESKWALLPAPER, SPI_SETHIGHCONTRAST,
+    SPI_SETSTICKYKEYS, SPI_SETWORKAREA, TASKBAR_CREATED,
 };
 
 pub(super) unsafe extern "system" fn app_proc(
@@ -33,6 +37,10 @@ pub(super) unsafe extern "system" fn app_proc(
         crate::trace::count("msg", msg);
     }
     let tag = Tag(msg, if msg == WM_TIMER { wp.0 } else { 0 });
+    // The owner-drawn items and submenus of the shell's own menu of a stack item (only while one is showing).
+    if let Some(result) = dbb_win::shell_item::menu_message(msg, wp.0, lp.0) {
+        return result;
+    }
     if let Some(result) = os_message(hwnd, msg, wp, lp) {
         return result;
     }
@@ -43,6 +51,9 @@ pub(super) unsafe extern "system" fn app_proc(
         return result;
     }
     if let Some(result) = timer_message(hwnd, msg, wp, lp, tag) {
+        return result;
+    }
+    if let Some(result) = extras_message(msg, wp, lp, tag) {
         return result;
     }
     if let Some(result) = routed_message(msg, wp, lp, tag) {
@@ -218,6 +229,10 @@ fn power_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
             with_app(tag, move |a| {
                 a.on_switch_session(change);
                 a.admin_environment_changed();
+                // The bin may have changed while the session was locked: one more query.
+                if switch::session_effect(change).locked == Some(false) {
+                    a.dock_ui.on_unlock();
+                }
             });
             if refraction_triggers::is_retry_event(wp.0) {
                 msgs::post_retry_refraction();
@@ -308,6 +323,41 @@ fn timer_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Opti
     Some(result)
 }
 
+/// The dock extras (`docs/dock-extras.md` 2.4): jump lists, folder stacks, the Recycle Bin, the drop target, the hot
+/// corners. `WM_SYSCOMMAND` is not here on purpose: it falls through to `DefWindowProcW`, so the screensaver corner's
+/// `SC_SCREENSAVE` runs.
+fn extras_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
+    let result = match msg {
+        WM_APP_JUMP => {
+            let ticket = wp.0 as u64;
+            with_app(tag, move |_| crate::dock::menus::on_jump(ticket))
+        }
+        WM_TIMER if wp.0 == TIMER_JUMP_BUDGET => {
+            with_app(tag, |_| crate::dock::menus::on_jump_timer())
+        }
+        WM_APP_STACK => with_app(tag, |a| a.on_stack()),
+        WM_TIMER if wp.0 == TIMER_STACK_SETTLE => with_app(tag, |a| a.dock_ui.on_stack_timer()),
+        // The stack popover closed with a pick: the drag and the shell's menu run outside the app's cell.
+        WM_APP_DRAG_OUT => {
+            extras::on_stack_picks(tag);
+            LRESULT(0)
+        }
+        WM_APP_DROP => with_app(tag, |a| a.dock_ui.on_drop(&mut a.docks)),
+        WM_APP_BIN_NOTIFY => {
+            let (w, l) = (wp.0, lp.0);
+            with_app(tag, move |a| a.dock_ui.on_bin_notify(w, l))
+        }
+        WM_TIMER if wp.0 == TIMER_BIN_SETTLE => with_app(tag, |a| a.dock_ui.on_bin_timer()),
+        WM_APP_BIN => with_app(tag, |a| a.dock_ui.on_bin(&mut a.docks)),
+        WM_APP_CORNER => {
+            let (hwnd, l) = (wp.0 as isize, lp.0);
+            with_app(tag, move |a| a.on_corner(hwnd, l))
+        }
+        _ => return None,
+    };
+    Some(result)
+}
+
 /// The messages routed to a component: top bars, input, dock, hot key, menus and popovers.
 fn routed_message(msg: u32, wp: WPARAM, lp: LPARAM, tag: Tag) -> Option<LRESULT> {
     let result = match msg {
@@ -384,3 +434,6 @@ fn session_message(msg: u32, wp: WPARAM, tag: Tag) -> Option<LRESULT> {
     };
     Some(result)
 }
+
+#[cfg(test)]
+mod tests;

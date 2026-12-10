@@ -38,6 +38,8 @@ pub enum Ctx {
     /// The menu of stack `dock.stacks[i]`.
     Stack(usize),
     Bin,
+    /// The menu of one item of a stack's popover: its path.
+    StackItem(PathBuf),
 }
 
 /// A change of `settings.json` a row asks for.
@@ -96,6 +98,17 @@ pub enum Outcome {
     EmptyBin,
     /// The folder picker, then a new stack.
     AddFolder,
+    /// The item menu of a stack's popover: open the file with its default verb.
+    ItemOpen(PathBuf),
+    /// "Open with…": Windows' own dialog.
+    ItemOpenWith(PathBuf),
+    /// Show the item in an Explorer window with it selected.
+    ItemShow(PathBuf),
+    /// Put the item on the clipboard as Explorer's "Copy" does.
+    ItemCopy(PathBuf),
+    /// Move the item to the Recycle Bin. The bin lives in the dock, so [`perform`] leaves it to the app
+    /// (`App::on_menu_pick`).
+    ItemTrash(PathBuf),
     None,
 }
 
@@ -258,10 +271,23 @@ pub fn perform(outcome: Outcome) {
         } => crate::dock::menus::remove_jump_item(app_id, parsing_name),
         Outcome::OpenStack(stack) => special::open_stack(&stack),
         Outcome::OpenBin => launch_windows(BIN_FOLDER),
-        Outcome::EmptyBin => special::empty_bin(),
         Outcome::AddFolder => special::add_folder(),
-        Outcome::None => {}
+        Outcome::ItemOpen(path) => open_path(&path),
+        Outcome::ItemOpenWith(path) => special::open_with(path),
+        Outcome::ItemShow(path) => {
+            allow_foreground();
+            jump::open::spawn_reveal(path.to_string_lossy().into_owned());
+        }
+        Outcome::ItemCopy(path) => special::copy_item(&path),
+        // The bin is the dock's (its worker deletes and empties, then queries): `App::on_menu_pick` takes these two
+        // before it gets here.
+        Outcome::EmptyBin | Outcome::ItemTrash(_) | Outcome::None => {}
     }
+}
+
+/// Opens `path` with its default verb through the shell, on the launch thread of the dock (a folder opens in Explorer).
+pub fn open_path(path: &Path) {
+    launch_windows(path.to_string_lossy().into_owned());
 }
 
 /// Opens `what` through the shell on the launch thread of the dock (never the UI thread), as the dock does for an app:

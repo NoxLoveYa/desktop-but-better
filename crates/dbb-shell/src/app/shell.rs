@@ -42,6 +42,8 @@ impl App {
         log::info!("monitors changed: {changes:?}");
         let set: Vec<&str> = self.monitors.iter().map(|m| m.device.as_str()).collect();
         self.fullscreen.retain(|d, _| set.contains(&d.as_str()));
+        // The corners are recomputed from the new monitor list: windows are made or destroyed.
+        self.sync_corners();
         self.reconcile();
         self.restart_watchers();
         self.on_fullscreen();
@@ -130,6 +132,8 @@ impl App {
         }
         self.sync_start_open(reading.start());
         self.read_foreground(&reading);
+        // A topmost window that came up over a corner pixel: that corner window is raised again (no messages sent).
+        self.corners.raise_covered();
         // A maximise or snap (shell hook): the rectangle may not be final yet, read once more shortly. One-shot, set
         // only by those messages.
         if msgs::take_foreground_settle() {
@@ -429,6 +433,12 @@ impl App {
         }
         if hooks.admin_windows {
             self.sync_admin();
+        }
+        if hooks.jump_options {
+            self.sync_jump_options();
+        }
+        if hooks.hot_corners {
+            self.sync_corners();
         }
     }
 

@@ -20,6 +20,7 @@ mod drag;
 mod drop_target;
 
 pub use data::{has_files, paths_of};
+pub(crate) use drag::data_object_for;
 pub use drag::drag_paths;
 pub use drop_target::{register_drop, DropReg};
 

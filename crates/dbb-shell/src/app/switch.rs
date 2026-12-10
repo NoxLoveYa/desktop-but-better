@@ -124,6 +124,11 @@ impl SwitchState {
         self.hook.set_wanted(wanted(enabled, self.locked));
     }
 
+    /// The session is locked (the hot corners do not fire then).
+    pub(super) fn locked(&self) -> bool {
+        self.locked
+    }
+
     /// The session locked or unlocked.
     pub(super) fn set_locked(&mut self, locked: bool) {
         self.locked = locked;

@@ -145,6 +145,8 @@ impl App {
         self.sync_refraction();
         // Pinned popovers stay above windows like the bars, and go off the screen with a fullscreen app on their monitor.
         self.sync_pinned();
+        // The corner windows hide on a monitor with a fullscreen app and come back with the bars.
+        self.sync_corner_fullscreen();
     }
 
     /// `DBB_UI_READY`, once: a bar is on the screen (or there is none to show), so the guard may hide the Windows

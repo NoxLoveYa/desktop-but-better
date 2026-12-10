@@ -12,6 +12,7 @@
 //! tray.rs       Tray        the tray chevron's popover: the icons of the background apps (`top_bar.tray`, `crate::tray`)
 //! media.rs      Media       the media item's popover: what is playing and its controls (`crate::media`)
 //! window_list/  WindowList  the dock's window list: the windows of an app as cards with live thumbnails (not pinnable)
+//! stack/        Stack       a dock folder stack: the newest items of a folder as a grid of thumbnails (not pinnable)
 //! pin.rs        Pin<C>      the pin button of every popover and the `P` key: pinned, a popover stays open (see below)
 //! ```
 //!
@@ -117,6 +118,9 @@ pub enum Request {
     /// The same cards as a hover preview: pinned, never activating, replacing the preview that is open (the snapshot is
     /// kept by `window_list::submit_preview`).
     Preview { anchor: Anchor },
+    /// The newest items of a folder as a grid, above the stack's dock icon; never pinned (the snapshot is kept by
+    /// `stack::submit`).
+    Stack { anchor: Anchor },
 }
 
 impl Request {
@@ -132,7 +136,8 @@ impl Request {
             | Request::Display { anchor }
             | Request::DisplayConfirm { anchor }
             | Request::Windows { anchor }
-            | Request::Preview { anchor } => anchor,
+            | Request::Preview { anchor }
+            | Request::Stack { anchor } => anchor,
         }
     }
 
@@ -150,6 +155,7 @@ impl Request {
             Request::DisplayConfirm { .. } => crate::display::CONFIRM_ID,
             Request::Windows { .. } => "windows",
             Request::Preview { .. } => window_list::preview::ID,
+            Request::Stack { .. } => "stack",
         }
     }
 }

@@ -18,7 +18,6 @@ use windows::Win32::{
 };
 
 pub use jump::remove_item as remove_jump_item;
-#[allow(unused_imports)] // first caller: X9
 pub use jump::{set_options as set_jump_options, Options as JumpOptions};
 
 use super::start_gate::{self, Act, Gate, Queue};
@@ -241,7 +240,6 @@ pub fn on_timer() {
 
 /// `WM_APP_JUMP` (the ticket is in `wParam`): `dbb-jump` answered. The menu that waits for exactly this ticket opens with
 /// the list; an answer for any other ticket only filled the worker's cache.
-#[allow(dead_code)] // first caller: X9
 pub fn on_jump(ticket: u64) {
     if let Some(pending) = jump::on_answer(ticket) {
         kill_timer(TIMER_JUMP_BUDGET);
@@ -251,7 +249,6 @@ pub fn on_jump(ticket: u64) {
 
 /// `TIMER_JUMP_BUDGET`: 150 ms after the click the menu stops waiting and opens without its jump list (an answer that
 /// comes later fills the cache only).
-#[allow(dead_code)] // first caller: X9
 pub fn on_jump_timer() {
     kill_timer(TIMER_JUMP_BUDGET); // a one-shot
     match jump::on_timer() {

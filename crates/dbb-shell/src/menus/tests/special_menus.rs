@@ -234,3 +234,61 @@ fn build_gives_the_stack_and_bin_menus_with_their_context() {
     assert_eq!(bin.model, bin_menu(0));
     assert_eq!(bin.hands_over(), None);
 }
+
+#[test]
+fn the_item_menu_opens_copies_and_recycles_the_item_it_was_made_for() {
+    use std::path::PathBuf;
+    let s = Settings::default();
+    let m = item_menu();
+    assert_eq!(
+        labels(&m),
+        [
+            "Open",
+            "Open with\u{2026}",
+            "Show in Explorer",
+            "-",
+            "Copy",
+            "Move to Recycle Bin"
+        ]
+    );
+    let path = PathBuf::from(r"C:\Users\me\Downloads\a.png");
+    let ctx = Ctx::StackItem(path.clone());
+    assert_eq!(
+        pick(id_of(&m, "Open"), &ctx, &s),
+        Outcome::ItemOpen(path.clone())
+    );
+    assert_eq!(
+        pick(id_of(&m, "Open with\u{2026}"), &ctx, &s),
+        Outcome::ItemOpenWith(path.clone())
+    );
+    assert_eq!(
+        pick(id_of(&m, "Show in Explorer"), &ctx, &s),
+        Outcome::ItemShow(path.clone())
+    );
+    assert_eq!(
+        pick(id_of(&m, "Copy"), &ctx, &s),
+        Outcome::ItemCopy(path.clone())
+    );
+    assert_eq!(
+        pick(id_of(&m, "Move to Recycle Bin"), &ctx, &s),
+        Outcome::ItemTrash(path.clone())
+    );
+    // Only the item menu has these rows.
+    for other in [Ctx::Bin, Ctx::Stack(0), Ctx::DockEmpty, Ctx::Dbb] {
+        assert_eq!(pick(Cmd::ItemCopy.id(), &other, &s), Outcome::None);
+        assert_eq!(pick(Cmd::ItemTrash.id(), &other, &s), Outcome::None);
+    }
+    // The pending request builds that menu with the item's path as its context.
+    let opened = build(
+        Pending::StackItem {
+            anchor: anchor(),
+            path: path.clone(),
+        },
+        &s,
+        None,
+        true,
+    )
+    .expect("builds");
+    assert_eq!(opened.ctx, ctx);
+    assert_eq!(opened.model, m);
+}

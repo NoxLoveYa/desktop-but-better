@@ -5,7 +5,6 @@
 use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 /// `dbb-jump` has a jump list answer (the ticket is in `wParam`).
-#[allow(dead_code)] // first caller: JL2
 pub const WM_APP_JUMP: u32 = WM_APP + 0x84;
 /// `dbb-stack` has a folder listing.
 pub const WM_APP_STACK: u32 = WM_APP + 0x85;
@@ -14,12 +13,10 @@ pub const WM_APP_BIN_NOTIFY: u32 = WM_APP + 0x86;
 /// `dbb-recycle` has a new bin state, or an operation ended.
 pub const WM_APP_BIN: u32 = WM_APP + 0x87;
 /// A corner window's procedure: enter, dwell done, leave or a button (`docs/dock-extras.md` 6.3).
-#[allow(dead_code)] // first caller: HC1
 pub const WM_APP_CORNER: u32 = WM_APP + 0x88;
 /// The drop target has a `DropEvent` (the payload is in a thread-local queue, as `popup` does).
 pub const WM_APP_DROP: u32 = WM_APP + 0x89;
 /// The stack popover closed for a drag: start `ole::drag_paths` on the next turn.
-#[allow(dead_code)] // first caller: X9
 pub const WM_APP_DRAG_OUT: u32 = WM_APP + 0x8A;
 
 /// The icon menu stops waiting for the jump list (`docs/dock-extras.md` 3.8): a one-shot.
