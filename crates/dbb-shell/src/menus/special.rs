@@ -48,11 +48,32 @@ pub fn bin_menu(items: i64) -> MenuModel {
     ])
 }
 
+/// The item menu of a stack's popover (our glass menu; Shift + right click opens the shell's own menu instead): open the
+/// item, choose a program for it, show it in Explorer, copy it, move it to the Recycle Bin.
+pub fn item_menu() -> MenuModel {
+    super::grouped(vec![
+        vec![
+            Row::item(Cmd::ItemOpen.id(), "Open"),
+            Row::item(Cmd::ItemOpenWith.id(), "Open with…"),
+            Row::item(Cmd::ItemShow.id(), "Show in Explorer").with_glyph(Glyph::Folder),
+        ],
+        vec![
+            Row::item(Cmd::ItemCopy.id(), "Copy"),
+            Row::item(Cmd::ItemTrash.id(), "Move to Recycle Bin"),
+        ],
+    ])
+}
+
 /// A row of this file or of the jump list.
 fn is_extra(cmd: Cmd) -> bool {
     matches!(
         cmd,
-        Cmd::StackOpen
+        Cmd::ItemOpen
+            | Cmd::ItemOpenWith
+            | Cmd::ItemShow
+            | Cmd::ItemCopy
+            | Cmd::ItemTrash
+            | Cmd::StackOpen
             | Cmd::StackSort(_)
             | Cmd::StackRemove
             | Cmd::BinOpen
@@ -83,6 +104,11 @@ pub(super) fn resolve(cmd: Cmd, ctx: &Ctx, settings: &Settings) -> Option<Outcom
             Outcome::Edit(Edit::RecycleBin(!settings.dock.recycle_bin))
         }
         (Cmd::AddFolder, Ctx::DockEmpty) => Outcome::AddFolder,
+        (Cmd::ItemOpen, Ctx::StackItem(p)) => Outcome::ItemOpen(p.clone()),
+        (Cmd::ItemOpenWith, Ctx::StackItem(p)) => Outcome::ItemOpenWith(p.clone()),
+        (Cmd::ItemShow, Ctx::StackItem(p)) => Outcome::ItemShow(p.clone()),
+        (Cmd::ItemCopy, Ctx::StackItem(p)) => Outcome::ItemCopy(p.clone()),
+        (Cmd::ItemTrash, Ctx::StackItem(p)) => Outcome::ItemTrash(p.clone()),
         (_, Ctx::Dock(a)) => jump::resolve(cmd, a),
         _ => Outcome::None,
     };
@@ -225,16 +251,22 @@ pub(super) fn open_stack(stack: &Stack) {
     }
 }
 
-/// Empties the bin with Windows' own confirmation and progress (`SHEmptyRecycleBinW`, flags 0), owned by the app window.
-/// The shell's change notification and the dock's own query after it update the icon.
-pub(super) fn empty_bin() {
-    let owner = crate::msgs::app_hwnd();
-    spawn_sta("dbb-bin-empty", move || {
-        let owner = windows::Win32::Foundation::HWND(owner as *mut _);
-        if let Err(e) = dbb_win::recycle_bin::empty(owner) {
-            log::warn!("menu: cannot empty the bin: {e}");
+/// "Open with…" of a stack item: Windows' own dialog, which blocks until the user decides, so it runs on a thread with
+/// an apartment of its own.
+pub(super) fn open_with(path: PathBuf) {
+    crate::apps::launch::allow_foreground();
+    spawn_sta("dbb-open-with", move || {
+        if let Err(e) = dbb_win::shell_item::open_with(None, &path) {
+            log::warn!("menu: {e}");
         }
     });
+}
+
+/// "Copy" of a stack item: the shell's data object goes on the clipboard (OLE is up on the UI thread, where this runs).
+pub(super) fn copy_item(path: &std::path::Path) {
+    if let Err(e) = dbb_win::shell_item::copy_to_clipboard(path) {
+        log::warn!("menu: cannot copy {}: {e}", path.display());
+    }
 }
 
 /// "Add folder to dock…": the folder picker (`FOS_PICKFOLDERS`), then one write of `dock.stacks`.

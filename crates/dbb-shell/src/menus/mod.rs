@@ -13,6 +13,7 @@
 //!                                                    dock…, Dock settings…
 //! stack menu       right click on a stack            Open <name>, Sort by >, Remove from dock
 //! bin menu         right click on the Recycle Bin    Open, Empty Recycle Bin (disabled when the bin is empty)
+//! item menu        right click on a stack's item     Open, Open with…, Show in Explorer, Copy, Move to Recycle Bin
 //! ```
 //!
 //! # Flow
@@ -34,8 +35,8 @@ mod special;
 
 pub use jump::jump_request;
 pub use open::{build, dbb_anchor_point, set_active, submit, take_active, take_pending, Pending};
-pub use pick::{perform, resolve};
-pub use special::{bin_menu, stack_menu};
+pub use pick::{open_path, perform, resolve, Outcome};
+pub use special::{bin_menu, item_menu, stack_menu};
 
 use dbb_config::{DockSpace, GlassMode, HoverEffect, Pin, Scheme, Settings};
 use dbb_win::glyph::Glyph;
@@ -189,6 +190,12 @@ enum Cmd {
     RecycleBin,
     /// The empty dock's "Add folder to dock…".
     AddFolder,
+    /// The item menu of a stack's popover: open, open with, show in Explorer, copy, move to the Recycle Bin.
+    ItemOpen,
+    ItemOpenWith,
+    ItemShow,
+    ItemCopy,
+    ItemTrash,
 }
 
 const ID_SETTINGS: u32 = 0x100;
@@ -212,6 +219,11 @@ const ID_RECYCLE_BIN: u32 = 0x13E;
 const ID_ADD_FOLDER: u32 = 0x13F;
 const ID_APP: u32 = 0x140;
 const ID_STACK_SORT: u32 = 0x150;
+const ID_ITEM_OPEN: u32 = 0x160;
+const ID_ITEM_OPEN_WITH: u32 = 0x161;
+const ID_ITEM_SHOW: u32 = 0x162;
+const ID_ITEM_COPY: u32 = 0x163;
+const ID_ITEM_TRASH: u32 = 0x164;
 const ID_WINDOW: u32 = 0x200;
 /// The jump rows: [`jump::MAX_JUMP_ROWS`] ids from each base.
 const ID_JUMP: u32 = 0x300;
@@ -250,6 +262,11 @@ impl Cmd {
             Cmd::BinEmpty => ID_BIN_EMPTY,
             Cmd::RecycleBin => ID_RECYCLE_BIN,
             Cmd::AddFolder => ID_ADD_FOLDER,
+            Cmd::ItemOpen => ID_ITEM_OPEN,
+            Cmd::ItemOpenWith => ID_ITEM_OPEN_WITH,
+            Cmd::ItemShow => ID_ITEM_SHOW,
+            Cmd::ItemCopy => ID_ITEM_COPY,
+            Cmd::ItemTrash => ID_ITEM_TRASH,
         }
     }
 
@@ -297,6 +314,11 @@ impl Cmd {
                 ID_BIN_EMPTY => Some(Cmd::BinEmpty),
                 ID_RECYCLE_BIN => Some(Cmd::RecycleBin),
                 ID_ADD_FOLDER => Some(Cmd::AddFolder),
+                ID_ITEM_OPEN => Some(Cmd::ItemOpen),
+                ID_ITEM_OPEN_WITH => Some(Cmd::ItemOpenWith),
+                ID_ITEM_SHOW => Some(Cmd::ItemShow),
+                ID_ITEM_COPY => Some(Cmd::ItemCopy),
+                ID_ITEM_TRASH => Some(Cmd::ItemTrash),
                 _ => None,
             }
         }

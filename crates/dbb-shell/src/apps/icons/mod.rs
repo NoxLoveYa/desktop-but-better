@@ -93,7 +93,6 @@ impl IconKey {
 
     /// The key of icon `index` of the file `path` at `px` (a negative index is a resource id, as in `"imageres.dll,-55"`).
     /// The path compares case-insensitively.
-    #[allow(dead_code)] // first caller: ST2 (Recycle Bin item)
     pub fn resource(path: &str, index: i32, px: u32) -> Self {
         Self {
             id: path.to_lowercase(),
@@ -356,7 +355,6 @@ impl IconCache {
     }
 
     /// Icon `index` of the file `path` at `px` (see [`IconKey::resource`]). `None` while it is not ready or on failure.
-    #[allow(dead_code)] // first caller: ST2 (Recycle Bin item)
     pub fn get_resource(&mut self, path: &str, index: i32, px: u32) -> Option<Arc<IconImage>> {
         let key = IconKey::resource(path, index, px);
         self.fetch(Asker::Other, key, || vec![path.to_string()], false)

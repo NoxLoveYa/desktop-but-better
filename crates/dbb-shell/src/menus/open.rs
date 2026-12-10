@@ -2,6 +2,7 @@
 
 use dbb_config::Settings;
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -17,7 +18,7 @@ use crate::top_bar::menus::AppTarget;
 use super::jump::JumpCtx;
 use super::pick::{AppCtx, Ctx};
 use super::{
-    app_menu, bin_menu, dbb_menu, dock_empty_menu, dock_icon_menu, stack_menu, Cmd,
+    app_menu, bin_menu, dbb_menu, dock_empty_menu, dock_icon_menu, item_menu, stack_menu, Cmd,
     WM_APP_MENU_OPEN,
 };
 
@@ -55,6 +56,11 @@ pub enum Pending {
     Bin {
         anchor: Anchor,
         items: i64,
+    },
+    /// The menu of one item of a stack's popover (right click, the menu key): the item's path.
+    StackItem {
+        anchor: Anchor,
+        path: PathBuf,
     },
 }
 
@@ -190,6 +196,11 @@ pub fn build(
         Pending::Bin { anchor, items } => Some(Opened {
             model: bin_menu(items),
             ctx: Ctx::Bin,
+            anchor,
+        }),
+        Pending::StackItem { anchor, path } => Some(Opened {
+            model: item_menu(),
+            ctx: Ctx::StackItem(path),
             anchor,
         }),
     }

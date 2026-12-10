@@ -168,7 +168,6 @@ pub fn is_open() -> bool {
 }
 
 /// The next pick of a closed popover, oldest first (`WM_APP_DRAG_OUT` says there is one).
-#[allow(dead_code)] // first caller: X9
 pub fn take_pick() -> Option<Pick> {
     PICKS.with(|p| p.borrow_mut().pop_front())
 }
@@ -220,7 +219,6 @@ pub struct Stack {
 
 impl Stack {
     /// The popover above `anchor` (the stack's icon) on the monitor with work area `work`, from the snapshot [`submit`] kept.
-    #[allow(dead_code)] // first caller: X9
     pub fn new(anchor: Anchor, work: Rect, dpi: u32) -> Self {
         let snapshot = SNAPSHOT.with(|s| s.borrow_mut().take()).unwrap_or_default();
         let cache = IconCache::new(Notify {

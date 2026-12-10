@@ -207,7 +207,6 @@ impl State {
 }
 
 /// Applies `dock.jump_lists` and `dock.jump_list_items` (the app calls it at start and when they change).
-#[allow(dead_code)] // first caller: X9
 pub fn set_options(options: Options) {
     STATE.with(|s| s.borrow_mut().options = options);
 }

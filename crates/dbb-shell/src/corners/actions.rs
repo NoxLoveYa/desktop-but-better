@@ -82,7 +82,6 @@ pub(crate) fn screensaver_configured(active: bool, exe: Option<&str>) -> bool {
 
 /// What [`run`] needs from the app.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // first caller: X9
 pub(crate) struct Context {
     /// `rcMonitor` of the corner's monitor (`Screen::rect` of `Fired::monitor`).
     pub monitor: Rect,
@@ -94,7 +93,6 @@ pub(crate) struct Context {
 
 /// Runs the action of a corner that fired. The quick calls (posts, lock) run here; calls into the shell run on a worker
 /// thread, so the UI thread never waits.
-#[allow(dead_code)] // first caller: X9
 pub(crate) fn run(fired: &Fired, ctx: &Context) {
     let facts = Facts {
         launcher_enabled: ctx.launcher_enabled,

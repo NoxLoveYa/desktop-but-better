@@ -102,6 +102,7 @@ pub mod search_index;
 pub mod session;
 /// The Settings page files for the Start launcher.
 pub mod settings_pages;
+pub mod shell_item;
 pub mod surface;
 pub mod text;
 pub mod thumbnail;
