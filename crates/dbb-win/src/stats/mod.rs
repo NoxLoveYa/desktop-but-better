@@ -1,6 +1,6 @@
 //! System stats for the top bar's stats item (`docs/status-items-extra.md` 6): CPU load, memory, GPU load, GPU
 //! temperature and the network rate, from documented APIs only (`GetSystemTimes`, `GlobalMemoryStatusEx`, the
-//! D3DKMT thunks, `GetIfTable2`). No webview, no vendor library, no admin rights.
+//! D3DKMT thunks, `GetIfTable2` / `GetIfEntry2`). No webview, no vendor library, no admin rights.
 //!
 //! # Event driven
 //!

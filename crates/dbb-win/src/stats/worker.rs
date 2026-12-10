@@ -14,9 +14,9 @@ use windows::Win32::{
 };
 
 use super::cpu::{self, Cpu, CpuTimes};
-use super::gpu::{self, Adapter, Gpu};
+use super::gpu::{self, Adapter, Gpu, NodeRun};
 use super::meter::timed;
-use super::net::{self, Net, NetCounters};
+use super::net::{Net, NetCounters, NetReader, OsIfs};
 use super::{lock, publish, Costs, Info, Rate, Sample, Support, Wanted};
 
 /// After a resume from `Off`: the baseline is read at once and the first values come this long after it.
@@ -175,8 +175,8 @@ pub(super) trait Sources {
     fn cpu_times(&mut self) -> Option<CpuTimes>;
     /// Used and total physical memory in bytes.
     fn memory(&mut self) -> Option<(u64, u64)>;
-    /// The running time of every GPU engine.
-    fn gpu_runs(&mut self) -> Option<Vec<i64>>;
+    /// The running time of the given GPU engines, or of every engine for `None`.
+    fn gpu_runs(&mut self, nodes: Option<&[u32]>) -> Option<Vec<NodeRun>>;
     /// The GPU temperature in deci-Celsius as the driver reports it.
     fn gpu_temp_deci(&mut self) -> Option<u32>;
     fn net(&mut self) -> Option<NetCounters>;
@@ -225,14 +225,18 @@ impl<S: Sources> Sampler<S> {
             None
         };
         let gpu = if wanted.gpu {
-            let (runs, us) = timed(|| self.sources.gpu_runs());
+            let full = self.gpu.full_scan_due(at);
+            let (runs, us) = timed(|| {
+                let nodes = (!full).then(|| self.gpu.active());
+                self.sources.gpu_runs(nodes)
+            });
             costs.gpu_us = us;
             self.gpu_load = if runs.is_some() {
                 Support::Yes
             } else {
                 Support::No
             };
-            runs.and_then(|r| self.gpu.step(&r, at))
+            runs.and_then(|r| self.gpu.step(&r, full, at))
         } else {
             self.gpu.reset();
             None
@@ -306,9 +310,17 @@ impl<S: Sources> Sampler<S> {
 struct System {
     adapter: Option<Adapter>,
     tried: bool,
+    /// The network list, built at the first network read; it registers for interface changes while it lives.
+    net: Option<NetReader<OsIfs>>,
 }
 
 impl System {
+    /// The GPU is picked again at the next GPU read.
+    fn repick_gpu(&mut self) {
+        self.adapter = None;
+        self.tried = false;
+    }
+
     fn adapter_mut(&mut self) -> Option<&Adapter> {
         if !std::mem::replace(&mut self.tried, true) {
             self.adapter = Adapter::open();
@@ -329,9 +341,9 @@ impl Sources for System {
         cpu::read_memory()
     }
 
-    fn gpu_runs(&mut self) -> Option<Vec<i64>> {
+    fn gpu_runs(&mut self, nodes: Option<&[u32]>) -> Option<Vec<NodeRun>> {
         let adapter = self.adapter_mut().filter(|a| a.has_load())?;
-        adapter.node_runs()
+        adapter.node_runs(nodes)
     }
 
     fn gpu_temp_deci(&mut self) -> Option<u32> {
@@ -339,7 +351,9 @@ impl Sources for System {
     }
 
     fn net(&mut self) -> Option<NetCounters> {
-        net::read_counters()
+        self.net
+            .get_or_insert_with(|| NetReader::new(OsIfs::new()))
+            .read()
     }
 
     fn adapter(&self) -> Option<(String, Option<f32>, u32)> {
@@ -439,7 +453,7 @@ fn run(generation: u64, jobs: &Jobs, mut timer: WaitableTimer, notify: &Notify) 
                     }
                 }
                 if repick {
-                    sampler.sources = System::default();
+                    sampler.sources.repick_gpu();
                     sampler.reset_gpu();
                 }
                 if let Some((rate, w)) = rate {
