@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     Accent, AccentColor, Choice, DockMonitor, DockSpace, FpsRatio, GlassMode, HoverEffect,
-    IndicatorColor, IndicatorStyle, LabelStyle, LabelWeight, Monitors, MultiWindowClick, Pin,
-    Scheme, Switcher, TrayExpanded,
+    IndicatorColor, IndicatorStyle, KeyboardLabel, LabelStyle, LabelWeight, Monitors,
+    MultiWindowClick, Pin, Scheme, StatsStyle, Switcher, TrayExpanded,
 };
 
 mod diff;
@@ -72,17 +72,9 @@ fn defaults_survive_a_round_trip() {
     assert!(p.warnings.is_empty());
 }
 
-#[test]
-fn every_key_survives_a_round_trip() {
-    let mut s = Settings::default();
-    s.glass.mode = GlassMode::Refraction;
-    s.glass.appearance = 0.25;
-    s.glass.scheme = Scheme::Dark;
-    s.glass.opacity = 0.8;
-    s.glass.edge_dark = 0.3;
-    s.glass.blur = 1.5;
-    s.glass.refraction = 0.25;
-    s.top_bar = TopBar {
+/// Every `top_bar` key set to something other than its default.
+fn top_bar_with_every_key_changed() -> TopBar {
+    TopBar {
         enabled: false,
         scale: 1.25,
         height_px: 40,
@@ -95,6 +87,17 @@ fn every_key_survives_a_round_trip() {
         volume: false,
         network: false,
         battery: false,
+        keyboard: false,
+        keyboard_label: KeyboardLabel::Name,
+        bluetooth: false,
+        stats: true,
+        stats_cpu: false,
+        stats_ram: true,
+        stats_gpu: false,
+        stats_gpu_temp: false,
+        stats_net: true,
+        stats_style: StatsStyle::Graph,
+        stats_interval: 4,
         tray: true,
         tray_expanded: TrayExpanded {
             default: true,
@@ -112,8 +115,24 @@ fn every_key_survives_a_round_trip() {
             battery: true,
             bell: true,
             media: true,
+            keyboard: true,
+            bluetooth: true,
+            stats: true,
         },
-    };
+    }
+}
+
+#[test]
+fn every_key_survives_a_round_trip() {
+    let mut s = Settings::default();
+    s.glass.mode = GlassMode::Refraction;
+    s.glass.appearance = 0.25;
+    s.glass.scheme = Scheme::Dark;
+    s.glass.opacity = 0.8;
+    s.glass.edge_dark = 0.3;
+    s.glass.blur = 1.5;
+    s.glass.refraction = 0.25;
+    s.top_bar = top_bar_with_every_key_changed();
     s.dock = Dock {
         enabled: false,
         scale: 0.9,

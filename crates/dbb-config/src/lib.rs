@@ -100,6 +100,8 @@ pub mod range {
     pub const MOTION_SPEED: Num = Num::new(0.5, 2.0, 1.0);
     /// Share of a monitor's refresh rate the animations may draw (`motion.fps_ratio`, per monitor); 1 is one frame per refresh of that monitor, the default is half.
     pub const MOTION_FPS_RATIO: Num = Num::new(0.25, 1.0, 0.5);
+    /// Seconds between two samples of the stats item (`top_bar.stats_interval`, whole seconds).
+    pub const TOP_BAR_STATS_INTERVAL: Num = Num::new(1.0, 5.0, 2.0);
 }
 
 /// The longest `clock.date_format`, in characters.
@@ -158,6 +160,26 @@ pub struct TopBar {
     /// The battery status item (icon and percentage; popover with the time left and the power mode) in the right group.
     /// Shown only on a machine that has a battery.
     pub battery: bool,
+    /// The keyboard layout status item (the input language, right of the battery). It hides itself while one layout is
+    /// installed.
+    pub keyboard: bool,
+    /// How the keyboard item names the layout. Used only while `keyboard` is on.
+    pub keyboard_label: KeyboardLabel,
+    /// The Bluetooth status item (radio switch and paired devices), on a PC with Bluetooth.
+    pub bluetooth: bool,
+    /// The system stats item (CPU, memory, GPU, GPU temperature, network speed). Off by default: it samples on a timer
+    /// while it is on screen.
+    pub stats: bool,
+    /// CPU load in the stats item. The `stats_*` values are used only while `stats` is on.
+    pub stats_cpu: bool,
+    pub stats_ram: bool,
+    pub stats_gpu: bool,
+    pub stats_gpu_temp: bool,
+    pub stats_net: bool,
+    /// Numbers or small graphs.
+    pub stats_style: StatsStyle,
+    /// Seconds between two samples while the item is on screen (`range::TOP_BAR_STATS_INTERVAL`, whole seconds).
+    pub stats_interval: u32,
     /// dbb hosts the notification area (off in the code defaults, on in the release defaults): apps' tray icons sit in the right group behind a
     /// chevron (and in a glass popover when they do not all fit). Needs the shell process to own a window of class
     /// `Shell_TrayWnd` (`docs/shell-design.md` 6.5).
@@ -221,6 +243,10 @@ pub struct ItemBackground {
     pub bell: bool,
     /// The media item.
     pub media: bool,
+    pub keyboard: bool,
+    pub bluetooth: bool,
+    /// The system stats item.
+    pub stats: bool,
 }
 
 impl ItemBackground {
@@ -235,6 +261,9 @@ impl ItemBackground {
             || self.battery
             || self.bell
             || self.media
+            || self.keyboard
+            || self.bluetooth
+            || self.stats
     }
 }
 
@@ -397,6 +426,17 @@ impl Default for TopBar {
             volume: true,
             network: true,
             battery: true,
+            keyboard: true,
+            keyboard_label: KeyboardLabel::default(),
+            bluetooth: true,
+            stats: false,
+            stats_cpu: true,
+            stats_ram: false,
+            stats_gpu: true,
+            stats_gpu_temp: true,
+            stats_net: false,
+            stats_style: StatsStyle::default(),
+            stats_interval: range::TOP_BAR_STATS_INTERVAL.default as u32,
             tray: false,
             tray_expanded: TrayExpanded::default(),
             background: false,
