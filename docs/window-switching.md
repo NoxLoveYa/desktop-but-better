@@ -930,7 +930,9 @@ and an Alt release for a session with no overlay are `info` lines too.
 content's event handler, **then** the popup closes with `gives_foreground()` true (the host must not hand the
 foreground back) and the thumbnails go. Selected window = the window in front already and not minimised: nothing to
 do, the popup closes and the host's restore is skipped. Cancel: the host's normal close, which gives the foreground back
-to the window that had it.
+to the window that had it. A close because the user went elsewhere (`CloseReason::Away`: the activation left the overlay)
+is never given back. The overlay's own switch activates inside the handler, before the host closes, and is `gives_foreground()`,
+so the switcher never restores over the window it switched to (checked against the log of 2026-12-11, sessions 8 and 9).
 
 **The raise** is the ladder of 2.5 (`dbb-activate`, `focus::bring_to_front_as(selected, Entitlement::Switch { commit }, "switcher")`):
 1. the plain `SetForegroundWindow` (our overlay is the foreground process, which Windows allows), checked with

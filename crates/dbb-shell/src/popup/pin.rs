@@ -160,14 +160,19 @@ pub fn fate(
 /// menu from a message posted in the same turn and takes the foreground for it): the restore would run between the grant and
 /// the app's `SetForegroundWindow`, or after it, and the menu opens behind the user's window or closes at once because its
 /// owner lost the activation.
+///
+/// Never when the user went elsewhere (`away`: a press landed on another program's window, or the activation left the
+/// popup): the choice stands. A press is seen before the window under it takes the foreground, so the restore would put the
+/// window the user just left (a game) back in front of the one they clicked.
 pub fn should_restore(
     previous: isize,
     handed_over: bool,
     to_app: bool,
+    away: bool,
     foreground_is_ours: bool,
     nobody_in_front: bool,
 ) -> bool {
-    previous != 0 && !handed_over && !to_app && (foreground_is_ours || nobody_in_front)
+    previous != 0 && !handed_over && !to_app && !away && (foreground_is_ours || nobody_in_front)
 }
 
 /// What names a host in the list: the pin id of its content (the widget it shows).

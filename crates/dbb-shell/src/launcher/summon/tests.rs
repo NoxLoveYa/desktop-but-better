@@ -2,10 +2,13 @@ use super::*;
 
 #[test]
 fn only_a_click_on_our_windows_or_a_pick_that_gives_the_foreground_keeps_the_bars() {
-    use CloseReason::{Content, Dismissed};
+    use CloseReason::{Away, Content, Dismissed};
     // The outside click that dismissed the panel: on a bar, or elsewhere (the game).
     assert!(keeps_bars(Dismissed, false, true));
     assert!(!keeps_bars(Dismissed, false, false));
+    // The activation that went to another program closes the same way.
+    assert!(keeps_bars(Away, false, true));
+    assert!(!keeps_bars(Away, false, false));
     // A pick that opens an app, and Esc or a pick that does not.
     assert!(keeps_bars(Content, true, false));
     assert!(!keeps_bars(Content, false, false));

@@ -29,6 +29,7 @@ impl Host {
             self.previous,
             false,
             false,
+            false,
             self.foreground_is_ours(),
             nobody_in_front,
         ) {

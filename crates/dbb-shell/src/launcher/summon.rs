@@ -53,7 +53,8 @@ pub(super) fn keeps_bars(
     gives_foreground: bool,
     pressed_on_ours: bool,
 ) -> bool {
-    gives_foreground || (reason == CloseReason::Dismissed && pressed_on_ours)
+    gives_foreground
+        || (matches!(reason, CloseReason::Dismissed | CloseReason::Away) && pressed_on_ours)
 }
 
 #[cfg(test)]

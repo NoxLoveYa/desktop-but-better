@@ -45,15 +45,12 @@ impl Host {
     /// The messages that end the popup (or are ignored by a pinned one) without the content hearing of them. `None`:
     /// not one of them.
     fn closing(&mut self, raw: Raw) -> Option<Outcome> {
+        if let Some(outcome) = dismissal(raw, self.mode.is_pinned()) {
+            return Some(outcome);
+        }
         match raw {
-            Raw::Dismiss => Some(Outcome::Close(CloseReason::Dismissed)),
             // The app's key goes to the active popup only.
             Raw::ToActive(_) if self.mode.is_pinned() => Some(Outcome::Stay),
-            Raw::DismissActive => Some(if self.mode.is_pinned() {
-                Outcome::Stay
-            } else {
-                Outcome::Close(CloseReason::Dismissed)
-            }),
             Raw::System(dpi) => Some(
                 if self.mode.system_change_closes() && !self.content.expects_system_change(dpi) {
                     Outcome::Close(CloseReason::Dismissed)
@@ -138,9 +135,11 @@ impl Host {
                 Err(Outcome::Stay)
             }
             // Answered by `closing` before (`DismissWidget`: by `step`, which never hands it to a host).
-            Raw::Dismiss | Raw::DismissActive | Raw::DismissWidget(_) | Raw::System(_) => {
-                Err(Outcome::Stay)
-            }
+            Raw::Dismiss
+            | Raw::DismissActive
+            | Raw::DismissAway
+            | Raw::DismissWidget(_)
+            | Raw::System(_) => Err(Outcome::Stay),
         }
     }
 
@@ -178,7 +177,8 @@ impl Host {
             self.captured = false;
         }
         match self.mode.on_lost(self.foreground_is_ours()) {
-            Lost::Close => Err(Outcome::Close(CloseReason::Dismissed)),
+            // The activation went to another window: that is the user's choice, it is not given back.
+            Lost::Close => Err(Outcome::Close(CloseReason::Away)),
             // The user went to another program: a pinned popup lets the foreground go and stays.
             Lost::Disengage => {
                 self.disengage();
@@ -188,6 +188,19 @@ impl Host {
             // press or a drag may never arrive.
             Lost::Stay => Ok(self.content.event(Event::CaptureLost)),
         }
+    }
+}
+
+/// What the app's requests to close do to a popup (`pinned`: it is pinned): `Dismiss` ends it whatever it is; the others
+/// end an active popup only, a pinned one stays. The close of a press on another program's window is `Away`: the
+/// foreground is not given back.
+pub(super) fn dismissal(raw: Raw, pinned: bool) -> Option<Outcome> {
+    match raw {
+        Raw::Dismiss => Some(Outcome::Close(CloseReason::Dismissed)),
+        Raw::DismissActive if !pinned => Some(Outcome::Close(CloseReason::Dismissed)),
+        Raw::DismissAway if !pinned => Some(Outcome::Close(CloseReason::Away)),
+        Raw::DismissActive | Raw::DismissAway => Some(Outcome::Stay),
+        _ => None,
     }
 }
 

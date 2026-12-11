@@ -250,3 +250,25 @@ fn the_input_region_is_the_rounded_glass_inside_the_film() {
     }
     assert!(rounded_spans(0, 10, 4, 12).is_empty());
 }
+
+#[test]
+fn a_press_away_closes_an_active_popup_as_away_and_a_pinned_one_stays() {
+    use super::handle::dismissal;
+    // The launcher's panel over a game, a press on another monitor's window: it closes as `Away`, which never restores.
+    assert_eq!(
+        dismissal(Raw::DismissAway, false),
+        Some(Outcome::Close(CloseReason::Away))
+    );
+    assert_eq!(dismissal(Raw::DismissAway, true), Some(Outcome::Stay));
+    // The other requests keep their reasons (Esc is the content's own close, not one of these).
+    assert_eq!(
+        dismissal(Raw::DismissActive, false),
+        Some(Outcome::Close(CloseReason::Dismissed))
+    );
+    assert_eq!(dismissal(Raw::DismissActive, true), Some(Outcome::Stay));
+    assert_eq!(
+        dismissal(Raw::Dismiss, true),
+        Some(Outcome::Close(CloseReason::Dismissed))
+    );
+    assert!(dismissal(Raw::Lost, false).is_none());
+}

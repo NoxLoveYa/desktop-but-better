@@ -88,10 +88,10 @@ use windows::{
 };
 
 pub use control::{
-    backdrop_deadline, close_pinned, content_changed, dismiss, dismiss_all, dismiss_unheld,
-    dismiss_widget, drop_gpu, on_backdrop_deadline, on_backdrop_wake, open, open_pinned,
-    pinned_ids, redraw, retry_refraction, send_key, set_backdrop_facts, set_look, sync_pinned,
-    time_changed,
+    backdrop_deadline, close_pinned, content_changed, dismiss, dismiss_all, dismiss_away,
+    dismiss_unheld, dismiss_widget, drop_gpu, on_backdrop_deadline, on_backdrop_wake, open,
+    open_pinned, pinned_ids, redraw, retry_refraction, send_key, set_backdrop_facts, set_look,
+    sync_pinned, time_changed,
 };
 pub use dispatch::{any_open, is_open, return_handover};
 use pin::{Hosts, Mode, Windowed};
@@ -192,6 +192,9 @@ pub enum CloseReason {
     Content,
     /// The host did: an outside click, focus loss, display change, [`dismiss`].
     Dismissed,
+    /// The user went to another program: the activation left the popup, or a press landed on another program's window
+    /// ([`dismiss_away`]). Closes like `Dismissed`, but the foreground is never given back to the window the user had.
+    Away,
 }
 
 /// What a popup shows and how it reacts. One implementation per kind of popup.
@@ -352,6 +355,9 @@ enum Raw {
     Dismiss,
     /// A bar was clicked, or something asked for another popup: the active popup is over; pinned ones stay.
     DismissActive,
+    /// A press landed on another program's window: like `DismissActive`, but the foreground is not given back
+    /// (`dismiss_away`).
+    DismissAway,
     /// Like `DismissActive`, but only when the active popup is the one of this widget (`dismiss_widget`).
     DismissWidget(&'static str),
     /// A display, DPI or work-area change: an active popup is over, a pinned one is laid out again by the app. `Some(dpi)`:

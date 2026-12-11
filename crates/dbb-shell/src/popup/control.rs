@@ -84,6 +84,15 @@ pub fn dismiss() {
     }
 }
 
+/// A press landed on a window of another program (the mouse hook saw it before that window took the foreground): closes
+/// the active popup, and never gives the foreground back to the window the user had: the user is on their way to the
+/// window they clicked, and a restore now would put the one they left (a game) back in front of it. Pinned popups stay.
+pub fn dismiss_away() {
+    if is_open() {
+        dispatch(Raw::DismissAway);
+    }
+}
+
 /// A press landed on a bar (the top bar, the dock): closes the active popup when it does not hold the mouse
 /// (`Content::holds_mouse`; the launcher's panel), which would otherwise stay open under a click it never heard. `true`
 /// when it did, so the bar knows its click is the one that closed the popup. A popup that holds the mouse closes by the

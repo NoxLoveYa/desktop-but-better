@@ -130,14 +130,28 @@ fn a_click_engages_a_pinned_popup_and_losing_the_foreground_disengages_it_withou
 #[test]
 fn pinning_gives_the_foreground_back_only_when_the_popup_still_holds_it_or_nobody_does() {
     // The window the user had is known and the popup is in front: back to it.
-    assert!(should_restore(0x1234, false, false, true, false));
+    assert!(should_restore(0x1234, false, false, false, true, false));
     // Nobody is in front (the popup's window went away): back too.
-    assert!(should_restore(0x1234, false, false, false, true));
-    // The user already went to another program: it stays there.
-    assert!(!should_restore(0x1234, false, false, false, false));
+    assert!(should_restore(0x1234, false, false, false, false, true));
+    // The user already went to another program (another window took the foreground first): it stays there.
+    assert!(!should_restore(0x1234, false, false, false, false, false));
     // There was no window to go back to, or a pick opens another popup at once.
-    assert!(!should_restore(0, false, false, true, false));
-    assert!(!should_restore(0x1234, true, false, true, false));
+    assert!(!should_restore(0, false, false, false, true, false));
+    assert!(!should_restore(0x1234, true, false, false, true, false));
+}
+
+#[test]
+fn a_close_because_the_user_went_elsewhere_never_gives_the_foreground_back() {
+    // A press on another monitor's window (Discord) while the panel, opened over a game, still holds the foreground: the
+    // press is seen before Discord takes it, so the panel is "in front" or nobody is, and the game must not come back.
+    for (ours, nobody) in [(true, false), (false, true), (true, true), (false, false)] {
+        assert!(
+            !should_restore(0x1234, false, false, true, ours, nobody),
+            "ours {ours}, nobody in front {nobody}"
+        );
+    }
+    // Esc over the game (no one went elsewhere, nobody else took the foreground): back to the game.
+    assert!(should_restore(0x1234, false, false, false, true, false));
 }
 
 #[test]
@@ -145,12 +159,12 @@ fn a_pick_that_hands_the_foreground_to_a_tray_app_is_never_given_back_to_the_win
     // The right-click bug: the popover closed and gave the foreground back while the app was about to take it for its menu.
     for (ours, nobody) in [(true, false), (false, true), (true, true), (false, false)] {
         assert!(
-            !should_restore(0x1234, false, true, ours, nobody),
+            !should_restore(0x1234, false, true, false, ours, nobody),
             "ours {ours}, nobody in front {nobody}"
         );
     }
     // The same close without the hand-over still restores.
-    assert!(should_restore(0x1234, false, false, true, false));
+    assert!(should_restore(0x1234, false, false, false, true, false));
 }
 
 #[test]

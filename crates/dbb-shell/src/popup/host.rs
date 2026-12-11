@@ -411,11 +411,15 @@ impl Host {
         // A pick that hands the foreground to an app (its tray menu) is not given back: the app takes it itself, and a
         // restore here would run between its grant and its `SetForegroundWindow`, or after it.
         let to_app = reason == CloseReason::Content && self.content.gives_foreground();
+        // The user went to another program (a press on its window, the activation left us): never given back, however
+        // little of the foreground change is visible yet.
+        let away = reason == CloseReason::Away;
         let announce = self.content.announces_close();
         if pin::should_restore(
             self.previous,
             handed_over,
             to_app,
+            away,
             self.foreground_is_ours(),
             nobody_in_front,
         ) {
