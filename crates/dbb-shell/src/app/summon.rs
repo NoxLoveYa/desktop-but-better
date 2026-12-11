@@ -242,9 +242,11 @@ impl App {
         let facts = self.summon_facts();
         // The mouse hook, which runs while the panel is open, saw a press away from our windows: a topmost overlay of
         // another program that never takes the foreground leaves nothing else to close the panel. A press on a window that
-        // does take it has closed the panel already (`Mode::on_lost`): `close` does nothing for a panel that is not open.
+        // does take it has closed the panel already (`Mode::on_lost`): `close_away` does nothing for a panel that is not
+        // open. The hook sees the press before the window under it takes the foreground, so this close never gives the
+        // foreground back to the window the user had (a game): their click decides.
         if press_away_closes_panel(&facts) {
-            self.launcher.close();
+            self.launcher.close_away();
         }
         let judged: Vec<Judged> = self
             .monitors

@@ -705,6 +705,16 @@ around the click, set from that answer: `open_start` does nothing), so Start is 
 foreground (a topmost overlay) is seen by the mouse hook, which runs while the panel is open (`press_away`): the judging
 closes the panel then (`app::summon::press_away_closes_panel`; a panel that is closed already ignores it).
 
+**The foreground after a close (owner, 2026-12-11).** dbb never gives the foreground to a window the user just left. A
+close the user's choice causes ends with `CloseReason::Away` and no restore at all: the loss of the activation
+(`Mode::on_lost`) and the press away from our windows (`Launcher::close_away` → `popup::dismiss_away`). The press is seen by
+the mouse hook *before* the window under it takes the foreground, so the panel is still in front when the judging runs; a
+restore then put the game back in front of the Discord window the user was clicking (Valorant took the focus back). Only
+a close with nothing else going on gives the foreground back to the window the panel took it from: Esc, the toggle, and
+a pick that hands it to nobody (`pin::should_restore`: previous known, no hand-over, no pick that gives the foreground to an
+app, not away, and the panel's window still in front or nobody in front: a window that became the foreground first
+cancels the restore). A click on a bar (`dismiss_unheld`) keeps its restore; the bar's own action (an activation) follows it.
+
 ### 8.2 Glass and motion
 
 Decided (owner, decision 6): **the panel's glass follows the user's glass style**, the same `glass.mode` the bars, the

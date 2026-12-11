@@ -488,6 +488,12 @@ impl Launcher {
         panel::close(self);
     }
 
+    /// Closes the panel if it is open, for a press on another program's window: closes only, the foreground goes where
+    /// the user's click takes it and is never given back to the window they had.
+    pub(crate) fn close_away(&mut self) {
+        panel::close_away(self);
+    }
+
     /// Closes an open panel, else opens it (a Win tap, the logo, the dock's Start item).
     pub(crate) fn toggle(
         &mut self,

@@ -181,6 +181,14 @@ pub(super) fn close(l: &mut Launcher) {
     sync(l);
 }
 
+/// [`close`] for a press on another program's window: the foreground is not given back to the window the user had.
+pub(super) fn close_away(l: &mut Launcher) {
+    if link::is_open() {
+        popup::dismiss_away();
+    }
+    sync(l);
+}
+
 /// The cursor is at `at` (screen pixels): an open panel on another monitor follows it (`follow`). Nothing without an open
 /// panel. Not from inside a message of a popup window: the app's handler calls it.
 pub(super) fn follow_cursor(at: (i32, i32)) {
